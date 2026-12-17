@@ -5,11 +5,11 @@ import type { ModelEditor } from "@opencode/plugin/promise/model"
 import { clearModelsDevCache, discoverAndEnrich, enrichManualModel, type ApiStyle, type DisplayStyle, type EnrichedModel } from "./discover.js"
 import { applyNativeModel, toNativeModels, type NativeModel } from "./model.js"
 import type { PluginOptions, ProviderOptions } from "./options.js"
-import { ConfigError, persistManualModels, persistProvider, readProviders } from "./persist.js"
-import type { AddModelResult, AddProviderResult, ProviderStatus, RefreshResult } from "./rpc.js"
+import { ConfigError, persistAutoRefresh, persistManualModels, persistProvider, readProviders } from "./persist.js"
+import type { AddModelResult, AddProviderResult, ProviderStatus, RefreshResult, SetAutoRefreshResult } from "./rpc.js"
 import { CancelledError, SafeError, checkBaseURL, displayURL, fingerprint, isHttpUrl, safeMessage, urlSecrets } from "./secure.js"
 
-export type { AddModelResult, AddProviderResult, ProviderStatus, RefreshResult } from "./rpc.js"
+export type { AddModelResult, AddProviderResult, ProviderStatus, RefreshResult, SetAutoRefreshInput, SetAutoRefreshResult } from "./rpc.js"
 
 export const NATIVE_PACKAGE = "@opencode/ai/providers/openai-compatible"
 /** Native Anthropic Messages-style package: same discovery, different wire protocol. */
@@ -36,6 +36,14 @@ const CONFIG_SETTLE = 1_000
 
 /** Upper bound for cleanup to wait on in-flight work (which is aborted first). */
 const DISPOSE_TIMEOUT = 10_000
+
+/** Auto refresh interval for opted-in providers (5 hours). */
+export const AUTO_REFRESH_INTERVAL_MS = 5 * 60 * 60 * 1000
+
+/** Test/runtime seam: the auto refresh interval is injectable so tests need not wait hours. */
+export interface ServiceRuntime {
+  readonly autoRefreshMs?: number
+}
 
 export type Host = Pick<Plugin.Context, "location" | "provider" | "integration" | "model"> & Partial<Pick<Plugin.Context, "event">>
 
@@ -178,7 +186,8 @@ function checkpoint(signal: AbortSignal) {
  * discovery happens on startup, explicit refresh/add, and provider source or
  * connection changes — never on a timer.
  */
-export function createService(host: Host, options: PluginOptions) {
+export function createService(host: Host, options: PluginOptions, runtime: ServiceRuntime = {}) {
+  const autoRefreshMs = runtime.autoRefreshMs ?? AUTO_REFRESH_INTERVAL_MS
   const inventory = new Map<string, Inventory>()
   const lastErrors = new Map<string, string>()
   // Per-provider option overrides this plugin wrote during the session (e.g. `discover: true`
@@ -212,6 +221,8 @@ export function createService(host: Host, options: PluginOptions) {
   let flags: Reconcile = { reload: false, discover: false, verify: false, pending: false, ownership: false }
   let timer: ReturnType<typeof setTimeout> | undefined
   let followUp: ReturnType<typeof setTimeout> | undefined
+  // One timer per provider with `autoRefresh: true`; never a global poll.
+  const autoTimers = new Map<string, ReturnType<typeof setTimeout>>()
 
   const attemptKey = (candidate: Candidate) => `${candidate.id}\n${candidate.source}`
 
@@ -403,6 +414,7 @@ export function createService(host: Host, options: PluginOptions) {
         ownershipStale = true
         patch.ownership = true
       }
+      syncAutoRefresh()
       if (Object.keys(patch).length > 0) scheduleReconcile(patch)
     } catch {
       // See transformProviders.
@@ -675,6 +687,7 @@ export function createService(host: Host, options: PluginOptions) {
         ...(entry ? { refreshedAt: entry.refreshedAt } : {}),
         ...(error !== undefined ? { lastError: error } : {}),
         ...(pending.has(id) ? { pending: true } : {}),
+        ...(providerOptions(options, optionOverrides, id)?.autoRefresh === true ? { autoRefresh: true } : {}),
       }
     })
   }
@@ -793,6 +806,44 @@ export function createService(host: Host, options: PluginOptions) {
   ): Promise<RefreshResult> {
     const signal = link(call.signal)
     return serialize(signal, () => refreshLocked(input, signal), cancelledRefresh)
+  }
+
+  /** Providers that currently qualify for auto refresh: eligible candidates opted in. */
+  function autoRefreshDesired(): string[] {
+    const ids: string[] = []
+    for (const id of candidates.keys()) {
+      if (providerOptions(options, optionOverrides, id)?.autoRefresh === true) ids.push(id)
+    }
+    return ids
+  }
+
+  /** One recurring timer per opted-in provider; a fired timer re-arms itself via `syncAutoRefresh`. */
+  function scheduleAutoRefresh(id: string) {
+    const handle = setTimeout(() => {
+      autoTimers.delete(id)
+      if (lifetime.signal.aborted) return
+      // Targeted refresh only: other providers are never polled on this timer.
+      void track(
+        serialize(lifetime.signal, () => refreshLocked({ providerID: id, clearCache: true }, lifetime.signal), cancelledRefresh),
+      )
+        .catch(() => undefined)
+        .finally(() => syncAutoRefresh())
+    }, autoRefreshMs)
+    handle.unref?.()
+    autoTimers.set(id, handle)
+  }
+
+  /** Alignes the timer set with the desired providers: adds missing, removes disabled/gone ones. */
+  function syncAutoRefresh() {
+    if (lifetime.signal.aborted) return
+    const desired = new Set(autoRefreshDesired())
+    for (const [id, handle] of [...autoTimers]) {
+      if (!desired.has(id)) {
+        clearTimeout(handle)
+        autoTimers.delete(id)
+      }
+    }
+    for (const id of desired) if (!autoTimers.has(id)) scheduleAutoRefresh(id)
   }
 
   /** Origins an agent may point a new provider at: configured dynamic providers plus `agentOrigins`. */
@@ -1274,6 +1325,72 @@ export function createService(host: Host, options: PluginOptions) {
   }
 
   /**
+   * Toggles the per-provider 5-hour auto refresh (default off). The session override applies
+   * immediately; the setting is persisted under this plugin's options in the project config
+   * when that config declares the plugin (`persisted: false` means session-only).
+   */
+  async function setAutoRefreshLocked(input: { readonly providerID: string; readonly enabled: boolean }, signal: AbortSignal): Promise<SetAutoRefreshResult> {
+    const idError = validateProviderId(input.providerID)
+    if (idError) return { ok: false, code: "invalid", message: idError }
+    const id = input.providerID
+    await ensureObserved(signal)
+    await ensureOwnership(signal)
+    checkpoint(signal)
+    // Only providers this plugin knows about (configured or session-added) can be toggled;
+    // this keeps a typo from silently creating a dangling option entry.
+    const known =
+      facts.has(id) || candidates.has(id) || pending.has(id) || inventory.has(id) || lastErrors.has(id)
+    if (!known) {
+      return { ok: false, code: "invalid", message: `Provider '${id}' is not a configured dynamic provider in this project.` }
+    }
+    // Session override first: the toggle works even when persistence is unavailable.
+    optionOverrides.set(id, { ...optionOverrides.get(id), autoRefresh: input.enabled })
+    syncAutoRefresh()
+    let persisted: boolean
+    let configPath: string | undefined
+    try {
+      const result = await persistAutoRefresh(host.location.directory, id, input.enabled, { signal })
+      persisted = result.persisted
+      configPath = result.path
+    } catch (error) {
+      if (signal.aborted || error instanceof CancelledError) throw new CancelledError()
+      return {
+        ok: false,
+        code: "config_error",
+        message: `Auto refresh for '${id}' applies to this session, but saving the setting failed: ${safeMessage(error)}`,
+      }
+    }
+    checkpoint(signal)
+    const lines = [`Auto refresh ${input.enabled ? "enabled" : "disabled"} for '${id}' (every 5 hours).`]
+    if (!persisted) {
+      lines.push(
+        "Session only: this project's config does not declare this plugin as an object entry, so the setting was not saved. " +
+          `Use "plugins": [{ "package": "@plangto/opencode_fc_additionals_v2", "options": {} }] to persist per-provider settings.`,
+      )
+    }
+    return {
+      ok: true,
+      message: lines.join(" "),
+      providerID: id,
+      enabled: input.enabled,
+      persisted,
+      ...(persisted ? { configPath } : {}),
+    }
+  }
+
+  function setAutoRefresh(
+    input: { readonly providerID: string; readonly enabled: boolean },
+    call: CallOptions = {},
+  ): Promise<SetAutoRefreshResult> {
+    const signal = link(call.signal)
+    return serialize(
+      signal,
+      () => setAutoRefreshLocked(input, signal),
+      () => ({ ok: false, code: "cancelled", message: "Cancelled: the request was aborted or the plugin was unloaded. Nothing was changed." }),
+    )
+  }
+
+  /**
    * OpenCode's config changed (any layer). Its own config plugin reloads in response, and that
    * fold may interleave with one of this plugin's reloads (where it would count as self), so
    * ownership is re-checked now and once more shortly after, independent of fold timing.
@@ -1317,10 +1434,14 @@ export function createService(host: Host, options: PluginOptions) {
     refresh,
     addProvider,
     addModel,
+    setAutoRefresh,
     status,
+    /** Providers that currently have an auto refresh timer armed (inspection seam). */
+    scheduledAutoRefresh: (): readonly string[] => [...autoTimers.keys()].sort(),
     /** Starts the one startup discovery and credential change tracking. */
     start() {
       watchConnections()
+      syncAutoRefresh()
       scheduleReconcile({ discover: true })
     },
     /** Status after any in-flight or queued work settles. */
@@ -1338,6 +1459,8 @@ export function createService(host: Host, options: PluginOptions) {
       timer = undefined
       if (followUp) clearTimeout(followUp)
       followUp = undefined
+      for (const [, handle] of autoTimers) clearTimeout(handle)
+      autoTimers.clear()
       let bound: ReturnType<typeof setTimeout> | undefined
       await Promise.race([
         Promise.allSettled([queue, ...background]),

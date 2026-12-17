@@ -341,7 +341,10 @@ export async function discoverAndEnrich(baseURL: string, options: DiscoverOption
       model.attachment = meta.attachment
       model.family = meta.family
       model.release_date = meta.release_date
-      model.status = meta.status
+      // `status: "deprecated"` (e.g. models.dev enrichment for still-served IDs) makes
+      // OpenCode hide the model from every listing; discovery only mirrors non-deprecated
+      // statuses and lets `toNativeModel` default such models to "active".
+      if (meta.status !== undefined && meta.status !== "deprecated") model.status = meta.status
       model.cost = {
         input: meta.cost?.input ?? 0,
         output: meta.cost?.output ?? 0,
@@ -406,7 +409,9 @@ export async function enrichManualModel(
     model.attachment = meta.attachment
     model.family = meta.family
     model.release_date = meta.release_date
-    model.status = meta.status
+    // Same rule as discovery: "deprecated" from models.dev would hide a model the user
+    // asked for by ID, so it is never propagated (manual models persist status to config).
+    if (meta.status !== undefined && meta.status !== "deprecated") model.status = meta.status
     model.cost = {
       input: meta.cost?.input ?? 0,
       output: meta.cost?.output ?? 0,

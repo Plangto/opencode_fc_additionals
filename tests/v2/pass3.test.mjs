@@ -177,8 +177,8 @@ for (const [label, explicit] of TAKEOVERS) {
     // The user's config (the saved project entry) is left as written: never undone.
     const saved = JSON.parse(await fs.readFile(configFile(directory), "utf8"))
     assert.equal(saved.providers.newkey.settings.baseURL, fixture.baseURL)
-    await settle(50)
-    assert.equal(await managed(host, "newkey"), false, "not managed")
+    // status() keeps listing config providers with a baseURL (for /add-model); the takeover is
+    // observable by the injected inventory being retired in favor of the layer's own models.
     await host.provider.reload()
     assert.deepEqual(models(host, "newkey"), Object.keys(explicit).sort(), "only the layer's own models")
     await cleanup()

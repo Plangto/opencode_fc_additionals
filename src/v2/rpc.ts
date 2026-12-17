@@ -18,6 +18,7 @@ const providerStatus = {
     refreshedAt: { type: "number" },
     lastError: { type: "string" },
     pending: { type: "boolean" },
+    autoRefresh: { type: "boolean" },
   },
   required: ["id", "baseURL", "models", "modelIDs"],
   additionalProperties: false,
@@ -83,6 +84,24 @@ const statusOutput = {
   additionalProperties: false,
 } as const
 
+export const AUTO_REFRESH_ERROR_CODES = ["invalid", "config_error", "cancelled"] as const
+
+const setAutoRefreshOutput = {
+  type: "object",
+  properties: {
+    ok: { type: "boolean" },
+    code: { type: "string", enum: AUTO_REFRESH_ERROR_CODES },
+    message: { type: "string" },
+    providerID: { type: "string" },
+    enabled: { type: "boolean" },
+    /** False when the project config does not declare this plugin: the toggle applies to the session only. */
+    persisted: { type: "boolean" },
+    configPath: { type: "string" },
+  },
+  required: ["ok", "message"],
+  additionalProperties: false,
+} as const
+
 export const DynamicProvidersRpc = {
   id: RPC_ID,
   methods: {
@@ -126,6 +145,18 @@ export const DynamicProvidersRpc = {
       },
       output: addModelOutput,
     },
+    setAutoRefresh: {
+      input: {
+        type: "object",
+        properties: {
+          providerID,
+          enabled: { type: "boolean" },
+        },
+        required: ["providerID", "enabled"],
+        additionalProperties: false,
+      },
+      output: setAutoRefreshOutput,
+    },
   },
   events: {},
 } as const satisfies Rpc.PortableDefinition
@@ -142,6 +173,8 @@ export interface ProviderStatus {
   readonly lastError?: string
   /** Added in this session and not yet acknowledged by a config reload. */
   readonly pending?: boolean
+  /** Per-provider 5-hour auto refresh is on (default off). */
+  readonly autoRefresh?: boolean
 }
 
 export interface StatusResult {
@@ -193,6 +226,28 @@ export type AddModelResult =
       readonly message: string
     }
 
+export type AutoRefreshErrorCode = (typeof AUTO_REFRESH_ERROR_CODES)[number]
+
+export type SetAutoRefreshInput = {
+  readonly providerID: string
+  readonly enabled: boolean
+}
+
+export type SetAutoRefreshResult =
+  | {
+      readonly ok: true
+      readonly message: string
+      readonly providerID: string
+      readonly enabled: boolean
+      readonly persisted: boolean
+      readonly configPath?: string
+    }
+  | {
+      readonly ok: false
+      readonly code: AutoRefreshErrorCode
+      readonly message: string
+    }
+
 function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === "object" && value !== null && !Array.isArray(value)
 }
@@ -212,7 +267,8 @@ export function isProviderStatus(value: unknown): value is ProviderStatus {
     isStrings(value.modelIDs) &&
     optional(value.refreshedAt, (v) => typeof v === "number" && Number.isFinite(v)) &&
     optional(value.lastError, (v) => typeof v === "string") &&
-    optional(value.pending, (v) => typeof v === "boolean")
+    optional(value.pending, (v) => typeof v === "boolean") &&
+    optional(value.autoRefresh, (v) => typeof v === "boolean")
   )
 }
 
@@ -259,4 +315,17 @@ export function isAddModelResult(value: unknown): value is AddModelResult {
     )
   }
   return value.ok === false && typeof value.code === "string" && (ADD_MODEL_ERROR_CODES as readonly string[]).includes(value.code)
+}
+
+export function isSetAutoRefreshResult(value: unknown): value is SetAutoRefreshResult {
+  if (!isRecord(value) || typeof value.message !== "string") return false
+  if (value.ok === true) {
+    return (
+      typeof value.providerID === "string" &&
+      typeof value.enabled === "boolean" &&
+      typeof value.persisted === "boolean" &&
+      optional(value.configPath, (v) => typeof v === "string")
+    )
+  }
+  return value.ok === false && typeof value.code === "string" && (AUTO_REFRESH_ERROR_CODES as readonly string[]).includes(value.code)
 }

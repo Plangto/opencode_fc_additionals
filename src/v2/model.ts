@@ -4,8 +4,6 @@ import type { EnrichedModel } from "./discover.js"
 
 type MutableModel = DeepMutable<Model.Info>
 
-const STATUSES = new Set(["alpha", "beta", "deprecated", "active"])
-
 const DEFAULT_CONTEXT = 128_000
 const DEFAULT_OUTPUT = 4096
 
@@ -30,7 +28,8 @@ export interface NativeModel {
     readonly cache: { readonly read: number; readonly write: number }
   }>
   readonly released: number
-  readonly status: "alpha" | "beta" | "deprecated" | "active"
+  /** Never "deprecated": OpenCode hides deprecated models from every listing. */
+  readonly status: "alpha" | "beta" | "active"
 }
 
 function positiveInt(value: unknown): number | undefined {
@@ -79,9 +78,9 @@ export function toNativeModel(id: string, model: EnrichedModel): NativeModel | u
   }
 
   const released = model.release_date ? Date.parse(model.release_date) : Number.NaN
-  const status = typeof model.status === "string" && STATUSES.has(model.status)
-    ? (model.status as NativeModel["status"])
-    : "active"
+  // Defensive mapping: a "deprecated" status (persisted by older versions or mirrored from
+  // models.dev) makes OpenCode hide the model entirely; such models stay "active" here.
+  const status = model.status === "alpha" || model.status === "beta" ? model.status : "active"
 
   return {
     id,

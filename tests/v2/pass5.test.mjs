@@ -9,7 +9,7 @@ import path from "node:path"
 import { syncBuiltinESMExports } from "node:module"
 import plugin from "../../packages/v2/dist/v2/server.js"
 import { clearModelsDevCache } from "../../packages/v2/dist/v2/discover.js"
-import { createHost, settle, startFixture, stubModelsDev, tempDir } from "./helpers.mjs"
+import { createHost, settle, startFixture, stubModelsDev, tempDir, until } from "./helpers.mjs"
 
 const NATIVE = "@opencode/ai/providers/openai-compatible"
 const KEY = "fake-pass5-key-012345"
@@ -32,6 +32,12 @@ const rpc = (host) => host.rpcs.at(-1).handlers
 const configFile = (directory) => path.join(directory, "opencode.jsonc")
 const readSaved = async (directory) => JSON.parse(await fs.readFile(configFile(directory), "utf8"))
 const managed = async (host, id) => (await rpc(host).status({})).providers.some((p) => p.id === id)
+// Injected/discovered inventory retirement is observed on the host's model records: a config
+// layer takeover leaves only the layer's own explicit models.
+const models = (host, id) => {
+  const record = host.records().get(id)
+  return record ? [...record.models.keys()].sort() : undefined
+}
 
 async function boot({ existing, options = {} }) {
   const directory = await tempDir()
@@ -126,8 +132,9 @@ for (const existing of [false, true]) {
       assert.deepEqual(host.calls.connectKey, [])
       // The saved project entry stays exactly as written.
       assert.deepEqual(await readSaved(directory), { providers: { [id]: savedEntry() } })
-      await settle(50)
-      assert.equal(await managed(host, id), false, "discovered inventory retired")
+      // status() keeps listing config providers with a baseURL (for /add-model); the takeover is
+      // observable by the discovered inventory being retired in favor of the layer's own models.
+      await until(() => (models(host, id) ?? []).join() === "alpha", 2000, "discovered inventory retired")
       await host.provider.reload()
       assert.deepEqual([...host.records().get(id).models.keys()], ["alpha"], "only the layer-owned model remains")
       await cleanup()
@@ -182,8 +189,7 @@ test("P4-M1: a takeover folded while the key action is in flight is still applie
   const result = await rpc(host).addProvider({ providerID: "newkey", baseURL: fixture.baseURL, apiKey: KEY })
   assert.equal(result.ok, true, JSON.stringify(result))
   assert.equal(host.calls.connectKey.length, 1)
-  await settle(50)
-  assert.equal(await managed(host, "newkey"), false, "takeover observed, inventory retired")
+  await until(() => (models(host, "newkey") ?? []).join() === "alpha", 2000, "takeover observed, inventory retired")
   await host.provider.reload()
   assert.deepEqual([...host.records().get("newkey").models.keys()], ["alpha"])
   await cleanup()

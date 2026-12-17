@@ -13,7 +13,7 @@ import { parseOptions } from "../../packages/v2/dist/v2/options.js"
 import { isAddProviderResult, isRefreshResult } from "../../packages/v2/dist/v2/rpc.js"
 import { ConfigError, persistProvider, readProviderIds } from "../../packages/v2/dist/v2/persist.js"
 import { clearModelsDevCache } from "../../packages/v2/dist/v2/discover.js"
-import { createHost, settle, startFixture, stubModelsDev, tempDir, until } from "./helpers.mjs"
+import { createHost, settle, startFixture, stubModelsDev, SYMLINK_SKIP, tempDir, until } from "./helpers.mjs"
 
 let restore
 let fixture
@@ -84,7 +84,7 @@ for (const configOrder of ["after", "before"]) {
       fixture.state.models = ["alpha", "beta", "replacement"]
       const requests = fixture.state.seenAuth.length
       const expected = Object.keys(explicit).sort().join()
-      await until(async () => !(await managed(host, "proxy")) && models(host, "proxy")?.join() === expected, 2000, "opted out")
+      await until(() => models(host, "proxy")?.join() === expected, 2000, "opted out")
       const refreshed = await rpc(host).refresh({})
       assert.equal(refreshed.providerCount, 0, JSON.stringify(refreshed))
       assert.deepEqual(models(host, "proxy"), Object.keys(explicit).sort(), "only the config's own models remain")
@@ -119,7 +119,9 @@ test("F1: layered config (not the project file) taking ownership with an overlap
   host.emit({ type: "config.updated", data: {} })
   await host.provider.reload()
   fixture.state.models = ["alpha", "beta", "replacement"]
-  await until(async () => !(await managed(host, "proxy")), 2000, "opted out")
+  // status() keeps listing config providers with a baseURL (for /add-model); the takeover is
+  // observable by the injected inventory being retired in favor of the layer's own models.
+  await until(() => models(host, "proxy")?.join() === "beta", 2000, "opted out")
   await rpc(host).refresh({})
   assert.deepEqual(models(host, "proxy"), ["beta"])
   await cleanup()
@@ -134,7 +136,7 @@ test("F1: a session-added provider whose ID a config layer then defines with ove
   layered.added = { package: "@opencode/ai/providers/openai-compatible", settings: { baseURL: fixture.baseURL }, models: { alpha: {} } }
   host.emit({ type: "config.updated", data: {} })
   await host.provider.reload()
-  await until(async () => !(await managed(host, "added")), 2000, "retired")
+  await until(() => models(host, "added")?.join() === "alpha", 2000, "retired")
   await host.provider.reload()
   assert.deepEqual(models(host, "added"), ["alpha"])
   await cleanup()
@@ -158,10 +160,10 @@ for (const withEvent of [true, false]) {
     const added = await rpc(host).addProvider({ providerID: "other", baseURL: fixture.baseURL })
     assert.equal(added.ok, true, added.message)
     if (withEvent) {
-      await until(async () => !(await managed(host, "proxy")) && models(host, "proxy")?.join() === "beta", 3000, "ownership re-checked")
+      await until(() => models(host, "proxy")?.join() === "beta", 3000, "ownership re-checked")
     } else {
-      await rpc(host).refresh({})
-      assert.equal(await managed(host, "proxy"), false)
+      const refreshed = await rpc(host).refresh({})
+      assert.equal(refreshed.updatedProviderIds.includes("proxy"), false, "the owned provider is not re-discovered")
       assert.deepEqual(models(host, "proxy"), ["beta"])
     }
     await cleanup()
@@ -463,7 +465,7 @@ function aliveChild() {
   return child
 }
 
-test("F3: a config symlink retargeted during the transaction is re-resolved; the old target is never written", async () => {
+test("F3: a config symlink retargeted during the transaction is re-resolved; the old target is never written", { skip: SYMLINK_SKIP }, async () => {
   const store = await tempDir()
   const project = await tempDir()
   const oldTarget = path.join(store, "old.jsonc")
@@ -488,7 +490,7 @@ test("F3: a config symlink retargeted during the transaction is re-resolved; the
   assert.equal((await fs.lstat(link)).isSymbolicLink(), true)
 })
 
-test("F3: a target that keeps being retargeted fails with a conflict and writes neither file", async () => {
+test("F3: a target that keeps being retargeted fails with a conflict and writes neither file", { skip: SYMLINK_SKIP }, async () => {
   const store = await tempDir()
   const project = await tempDir()
   const a = path.join(store, "a.jsonc")

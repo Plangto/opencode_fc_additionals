@@ -3,8 +3,10 @@ import assert from "node:assert/strict"
 import fs from "node:fs/promises"
 import path from "node:path"
 import plugin, { id as pluginID } from "../../packages/v2/dist/v2/server.js"
-import { DynamicProvidersRpc, RPC_ID, isAddModelResult, isAddProviderResult, isRefreshResult, isStatusResult } from "../../packages/v2/dist/v2/rpc.js"
+import { DynamicProvidersRpc, RPC_ID, isAddModelResult, isAddProviderResult, isRefreshResult, isSetAutoRefreshResult, isStatusResult } from "../../packages/v2/dist/v2/rpc.js"
 import { clearModelsDevCache } from "../../packages/v2/dist/v2/discover.js"
+import { createService } from "../../packages/v2/dist/v2/service.js"
+import { parseOptions } from "../../packages/v2/dist/v2/options.js"
 import {
   assertNoSecret,
   createHost,
@@ -15,6 +17,7 @@ import {
   startFixture,
   stubModelsDev,
   tempDir,
+  until,
 } from "./helpers.mjs"
 
 const NATIVE = "@opencode/ai/providers/openai-compatible"
@@ -71,7 +74,7 @@ test("default export matches the V2 loader contract { id, setup } and is not a V
   assert.equal(typeof plugin.setup, "function")
   assert.equal("server" in plugin, false)
   assert.equal(DynamicProvidersRpc.id, RPC_ID)
-  assert.deepEqual(Object.keys(DynamicProvidersRpc.methods).sort(), ["addModel", "addProvider", "refresh", "status"])
+  assert.deepEqual(Object.keys(DynamicProvidersRpc.methods).sort(), ["addModel", "addProvider", "refresh", "setAutoRefresh", "status"])
 })
 
 test("RPC and tool schemas avoid JSON Schema keywords the 2.0.21 host rejects (pattern)", async () => {
@@ -214,8 +217,164 @@ test("RPC outputs match their declared JSON Schemas and client guards (2.5.1 rej
     const saved = JSON.parse(await fs.readFile(configPath, "utf8"))
     assert.deepEqual(Object.keys(saved.providers.proxy.models), ["manual-1", "manual-2"])
     assert.equal(saved.plugins[0].options.providers.proxy.discover, true)
+
+    // The per-provider auto refresh toggle shares the strict output validation.
+    const enabled = await handlers.setAutoRefresh({ providerID: "proxy", enabled: true })
+    assert.equal(enabled.ok, true)
+    assert.equal(enabled.persisted, true, "the config declares the plugin as an object entry")
+    assert.equal(enabled.configPath, configPath)
+    assert.deepEqual(jsonSchemaErrors(methods.setAutoRefresh.output, enabled), [])
+    assert.equal(isSetAutoRefreshResult(enabled), true)
+    const savedToggle = JSON.parse(await fs.readFile(configPath, "utf8"))
+    assert.equal(savedToggle.plugins[0].options.providers.proxy.autoRefresh, true)
+    const disabled = await handlers.setAutoRefresh({ providerID: "proxy", enabled: false })
+    assert.equal(disabled.ok, true)
+    assert.equal(JSON.parse(await fs.readFile(configPath, "utf8")).plugins[0].options.providers.proxy.autoRefresh, false)
+    assert.deepEqual(jsonSchemaErrors(methods.setAutoRefresh.output, disabled), [])
+    assert.equal(isSetAutoRefreshResult(disabled), true)
+
+    const unknownToggle = await handlers.setAutoRefresh({ providerID: "ghost", enabled: true })
+    assert.equal(unknownToggle.ok, false)
+    assert.equal(unknownToggle.code, "invalid")
+    assert.deepEqual(jsonSchemaErrors(methods.setAutoRefresh.output, unknownToggle), [])
+    assert.equal(isSetAutoRefreshResult(unknownToggle), true)
   } finally {
     await cleanup()
+  }
+})
+
+test("setAutoRefresh persists per provider under the plugin's options and status reports it", async () => {
+  const directory = await tempDir()
+  const configPath = path.join(directory, "opencode.jsonc")
+  await fs.writeFile(
+    configPath,
+    JSON.stringify(
+      { plugins: [{ package: "@plangto/opencode_fc_additionals_v2" }], providers: { proxy: { settings: { baseURL: fixture.baseURL } } } },
+      null,
+      2,
+    ),
+  )
+  const host = createHost({ directory, configFromFile: true })
+  host.options = {}
+  const cleanup = await plugin.setup(host)
+  await settle()
+  try {
+    const before = JSON.parse(await fs.readFile(configPath, "utf8"))
+    assert.equal(before.plugins[0].options, undefined, "no options are invented before the first toggle")
+    const result = await rpc(host).setAutoRefresh({ providerID: "proxy", enabled: true })
+    assert.equal(result.ok, true, result.message)
+    assert.equal(result.persisted, true)
+    assert.match(result.message, /enabled/)
+    const saved = JSON.parse(await fs.readFile(configPath, "utf8"))
+    assert.equal(saved.plugins[0].options.providers.proxy.autoRefresh, true)
+    const status = await rpc(host).status({})
+    assert.equal(status.providers.find((p) => p.id === "proxy").autoRefresh, true)
+
+    const off = await rpc(host).setAutoRefresh({ providerID: "proxy", enabled: false })
+    assert.equal(off.ok, true)
+    assert.equal(JSON.parse(await fs.readFile(configPath, "utf8")).plugins[0].options.providers.proxy.autoRefresh, false)
+    const statusAfter = await rpc(host).status({})
+    assert.equal(statusAfter.providers.find((p) => p.id === "proxy").autoRefresh, undefined)
+  } finally {
+    await cleanup()
+  }
+})
+
+test("setAutoRefresh without a plugin entry stays session-only and says so", async () => {
+  const directory = await tempDir()
+  await fs.writeFile(path.join(directory, "opencode.jsonc"), JSON.stringify({ providers: { proxy: { settings: { baseURL: fixture.baseURL } } } }, null, 2))
+  const host = createHost({ directory, configFromFile: true })
+  host.options = {}
+  const cleanup = await plugin.setup(host)
+  await settle()
+  try {
+    const result = await rpc(host).setAutoRefresh({ providerID: "proxy", enabled: true })
+    assert.equal(result.ok, true)
+    assert.equal(result.persisted, false, "the config does not declare the plugin")
+    assert.equal("configPath" in result, false)
+    assert.match(result.message, /Session only/)
+    const saved = JSON.parse(await fs.readFile(path.join(directory, "opencode.jsonc"), "utf8"))
+    assert.equal(saved.plugins, undefined, "no plugin registration is invented")
+    const status = await rpc(host).status({})
+    assert.equal(status.providers.find((p) => p.id === "proxy").autoRefresh, true, "session override still applies")
+  } finally {
+    await cleanup()
+  }
+})
+
+test("setAutoRefresh accepts string plugin entries (converted in place) and rejects malformed/unknown input", async () => {
+  const directory = await tempDir()
+  const configPath = path.join(directory, "opencode.jsonc")
+  await fs.writeFile(
+    configPath,
+    ['{', `  "plugins": ["@plangto/opencode_fc_additionals_v2@1.0.2"],`, `  "providers": { "proxy": { "settings": { "baseURL": "${fixture.baseURL}" } } }`, '}'].join("\n"),
+  )
+  const host = createHost({ directory, configFromFile: true })
+  host.options = {}
+  const cleanup = await plugin.setup(host)
+  await settle()
+  try {
+    const result = await rpc(host).setAutoRefresh({ providerID: "proxy", enabled: true })
+    assert.equal(result.ok, true, result.message)
+    assert.equal(result.persisted, true)
+    const saved = JSON.parse(await fs.readFile(configPath, "utf8"))
+    assert.deepEqual(saved.plugins, [{ package: "@plangto/opencode_fc_additionals_v2@1.0.2", options: { providers: { proxy: { autoRefresh: true } } } }])
+
+    const malformed = await rpc(host).setAutoRefresh({ providerID: "proxy" })
+    assert.equal(malformed.ok, false)
+    assert.equal(malformed.code, "invalid")
+    const ghost = await rpc(host).setAutoRefresh({ providerID: "ghost", enabled: true })
+    assert.equal(ghost.ok, false)
+    assert.equal(ghost.code, "invalid")
+    assert.match(ghost.message, /not a configured dynamic provider/)
+  } finally {
+    await cleanup()
+  }
+})
+
+test("auto refresh timers fire only for opted-in providers, repeat, and stop when disabled or disposed", async () => {
+  const other = await startFixture({ models: ["other-1"] })
+  try {
+    const directory = await tempDir()
+    const host = createHost({
+      directory,
+      configProviders: {
+        proxy: { settings: { baseURL: fixture.baseURL } },
+        quiet: { settings: { baseURL: other.baseURL } },
+      },
+    })
+    const service = createService(host, parseOptions({}), { autoRefreshMs: 20 })
+    await host.integration.transform((editor) => service.transformIntegrations(editor))
+    await host.provider.transform((editor) => service.transformProviders(editor))
+    await host.model.transform((editor) => service.observeModels(editor))
+    service.start()
+    await settle(50)
+    assert.deepEqual(service.scheduledAutoRefresh(), [], "nothing polls by default")
+
+    const on = await service.setAutoRefresh({ providerID: "proxy", enabled: true })
+    assert.equal(on.ok, true, on.message)
+    assert.deepEqual(service.scheduledAutoRefresh(), ["proxy"])
+    const baseline = fixture.state.seenAuth.length
+    await until(() => fixture.state.seenAuth.length > baseline, 2000, "first auto refresh")
+    await until(() => fixture.state.seenAuth.length > baseline + 1, 2000, "auto refresh repeats")
+    assert.equal(other.state.seenAuth.length, 1, "the non-opted-in provider was never polled again")
+
+    const off = await service.setAutoRefresh({ providerID: "proxy", enabled: false })
+    assert.equal(off.ok, true)
+    assert.deepEqual(service.scheduledAutoRefresh(), [])
+    const after = fixture.state.seenAuth.length
+    await settle(80)
+    assert.equal(fixture.state.seenAuth.length, after, "no discovery after disabling")
+
+    await service.setAutoRefresh({ providerID: "proxy", enabled: true })
+    assert.deepEqual(service.scheduledAutoRefresh(), ["proxy"])
+    await service.dispose()
+    assert.deepEqual(service.scheduledAutoRefresh(), [], "dispose clears timers")
+    const disposed = fixture.state.seenAuth.length
+    await settle(80)
+    assert.equal(fixture.state.seenAuth.length, disposed, "no discovery after disposal")
+  } finally {
+    await other.close()
   }
 })
 

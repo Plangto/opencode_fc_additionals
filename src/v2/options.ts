@@ -13,6 +13,12 @@ export interface ProviderOptions {
    * the duplicates do not all show up in the model picker.
    */
   readonly modelPrefix?: string
+  /**
+   * Per-provider auto refresh: re-discover this provider's models every 5 hours
+   * (default off). Toggled from the Providers+ TUI; persisted under this plugin's
+   * `options.providers.<id>.autoRefresh`.
+   */
+  readonly autoRefresh?: boolean
 }
 
 export interface PluginOptions {
@@ -71,6 +77,7 @@ export function parseOptions(raw: unknown): PluginOptions {
         ...(displayStyle(value.displayStyle) ? { displayStyle: displayStyle(value.displayStyle) } : {}),
         ...(apiStyle(value.apiStyle) ? { apiStyle: apiStyle(value.apiStyle) } : {}),
         ...(modelPrefix(value.modelPrefix) ? { modelPrefix: modelPrefix(value.modelPrefix) } : {}),
+        ...(typeof value.autoRefresh === "boolean" ? { autoRefresh: value.autoRefresh } : {}),
       }
     }
   }

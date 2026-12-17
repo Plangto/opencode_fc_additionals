@@ -85,7 +85,8 @@ absent from OpenCode's model lists.
         "other": { "discover": false },        // never discover this provider
         "named": { "displayStyle": "name" },
         "anthropic-upstream": { "apiStyle": "anthropic" },  // discovery speaks the Anthropic Messages wire protocol
-        "dupes": { "modelPrefix": "dupes" }    // inject "dupes-gpt-4o" instead of "gpt-4o"
+        "dupes": { "modelPrefix": "dupes" },   // inject "dupes-gpt-4o" instead of "gpt-4o"
+        "watched": { "autoRefresh": true }     // re-discover this provider every 5 hours (default off)
       },
       // Extra origins the agent `add-provider` tool may probe (see Security model). Exact
       // origins only: scheme://host[:port], no path, query or credentials.
@@ -108,6 +109,15 @@ requesting `<baseURL>/models` with `x-api-key` + `anthropic-version` headers ins
 not show up or are ambiguous in the model picker): models are injected under
 `<prefix>-<modelID>` — unique per provider — while requests still send the real upstream model
 ID (`modelID` is kept). Prefixes are 1–32 chars of letters, digits, `-` and `_`.
+
+`autoRefresh` (`true`/`false`, default off) opts a single provider into periodic re-discovery
+every **5 hours**. It never polls other providers: each opted-in provider gets its own timer, a
+fired timer re-arms itself, and disabling the toggle (or removing the provider) clears it. Toggle
+it in the Providers+ UI (select a provider → "Auto refresh (5h)") or over RPC
+(`setAutoRefresh`); the setting is persisted per provider under this plugin's
+`options.providers.<id>.autoRefresh`. When the project config does not declare this plugin as an
+object entry, the toggle applies to the current session only and says so — the plugin never
+invents a second registration of itself.
 
 ### Credentials
 
@@ -134,12 +144,13 @@ they are never kept for a different account, even if the new discovery fails.
 
 | Surface | Name | What it does |
 |---|---|---|
+| TUI | `/providers` (palette: "Providers+") + the clickable `providers+` status-bar entry | Opens the Providers+ dialog: lists configured providers (always with an "Add provider…" action), opens a provider detail view with its model IDs, add-model flow, per-provider reload and the 5-hour auto refresh toggle. Keyboard: `enter` open, `a` add provider, `m` add models, `t` auto refresh, `r` reload, `←` back, `esc` close. |
 | TUI | `/add-provider` (palette: "Add provider") | Wizard: ID → base URL → optional API key → **API style** (OpenAI-compatible or Anthropic Messages); discovers first, then saves. Duplicate IDs ask before updating the base URL. |
 | TUI | `/add-model` (alias `/add-models`, palette: "Add model IDs to a provider") | Pick a provider, enter one or more model IDs (comma/space separated); they are enriched with models.dev metadata and saved to `providers.<id>.models` in the project config. If the config declares this plugin, the provider is also opted into `discover: true` so discovery keeps running alongside the manual models. |
 | TUI | `/reload-models` (alias `/refresh-models`) | Re-discovers every dynamic provider. |
 | Agent tool | `refresh-models` | Same as `/reload-models`; optional `providerID`. |
 | Agent tool | `add-provider` | Restricted add on already approved origins (see Security model): new-provider adds are credential-free; updates of an existing provider on its same approved origin use its active credential. Accepts `apiStyle` (`"openai"`/`"anthropic"`). Anything else returns `approval_required` without contacting the endpoint. |
-| RPC | `@plangto/opencode_fc_additionals_v2` → `status`, `refresh`, `addProvider`, `addModel` | Shared server contract used by the TUI (exported from `@plangto/opencode_fc_additionals_v2/rpc`). |
+| RPC | `@plangto/opencode_fc_additionals_v2` → `status`, `refresh`, `addProvider`, `addModel`, `setAutoRefresh` | Shared server contract used by the TUI (exported from `@plangto/opencode_fc_additionals_v2/rpc`). `status` providers carry `autoRefresh: true` when opted in; `setAutoRefresh({ providerID, enabled })` toggles the per-provider 5-hour timer and reports `persisted: false` when the config does not declare the plugin (session-only). |
 
 In OpenCode 2.0.21 agent tools from plugins are exposed through Code Mode
 (`tools["refresh-models"]({})` inside `execute`), not as top-level function tools.
@@ -181,7 +192,12 @@ credential-bearing setting.
 
 - One discovery per eligible provider when the plugin starts, and once more whenever a provider
   newly becomes eligible or its source changes — base URL, package, integration, or the active
-  connection (see Credentials). There is **no polling**.
+  connection (see Credentials). Other than the per-provider opt-in below there is **no polling**.
+- **Per-provider auto refresh (opt-in, default off):** a provider with `autoRefresh: true` (plugin
+  option or Providers+ toggle) is re-discovered every **5 hours** with a targeted
+  `refresh({ providerID, clearCache: true })` — its own timer only; other providers are never
+  contacted on it. The timer survives refreshes (it re-arms after each firing), is cleared when
+  the toggle turns off or the provider leaves the config, and is disposed with the plugin.
 - A successful, non-empty refresh replaces the provider's discovered inventory: removed model IDs
   disappear, new ones appear.
 - Failed or empty refreshes keep the last good inventory **only for the same source and

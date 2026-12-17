@@ -1,7 +1,8 @@
 import { test } from "node:test"
 import assert from "node:assert/strict"
+import { clearModelsDevCache, enrichManualModel } from "../../packages/v2/dist/v2/discover.js"
 import { toNativeModel, toNativeModels, applyNativeModel } from "../../packages/v2/dist/v2/model.js"
-import { Model, Schema } from "./helpers.mjs"
+import { Model, Schema, stubModelsDev } from "./helpers.mjs"
 
 function apply(id, enriched, providerID = "proxy") {
   const native = toNativeModel(id, enriched)
@@ -87,4 +88,48 @@ test("invalid IDs are skipped instead of producing broken references", () => {
     "bad#x": { name: "bad", limit: { context: 1, output: 1 } },
   })
   assert.deepEqual(list.map((m) => m.id), ["good"])
+})
+
+test("a deprecated status from models.dev is mapped to active so the model stays listed (deepseek-v4.1-flash regression)", () => {
+  // OpenCode hides `status: "deprecated"` models from every listing; models.dev marks
+  // still-served IDs (e.g. deepseek-v4.1-flash on RodasRouter) as deprecated.
+  const model = apply("deepseek-v4.1-flash", {
+    name: "DeepSeek V4.1 Flash",
+    status: "deprecated",
+    tool_call: true,
+    limit: { context: 128000, output: 8192 },
+  })
+  assert.equal(model.status, "active")
+  assert.equal(model.enabled, true)
+})
+
+test("enrichManualModel does not persist a deprecated status", async () => {
+  const restore = stubModelsDev({
+    openai: {
+      models: {
+        "legacy-model": {
+          id: "legacy-model",
+          name: "Legacy Model",
+          release_date: "2024-01-01",
+          attachment: false,
+          reasoning: false,
+          temperature: false,
+          tool_call: true,
+          cost: { input: 1, output: 2 },
+          limit: { context: 8000, output: 1000 },
+          status: "deprecated",
+        },
+      },
+    },
+  })
+  try {
+    const result = await enrichManualModel("legacy-model")
+    assert.equal("error" in result, false)
+    if (!("error" in result)) {
+      assert.equal(result.model.status, undefined, "no deprecated status reaches the persisted config model")
+    }
+  } finally {
+    restore()
+    clearModelsDevCache()
+  }
 })

@@ -30,22 +30,28 @@ An interactive TUI wizard for adding new providers:
 - Discovers models to confirm the endpoint works before saving
 - Writes `dynamic: true` so models are re-discovered on each startup
 
-### 5. `/add-model` Slash Command (TUI) — Manual Model IDs
+### 5. `providers+` TUI (V2)
+Open `/providers` (palette: "Providers+") or click the `providers+` entry in the status footer:
+- Lists your configured providers (always with an "Add provider…" action) with their base URLs, model counts and status badges
+- Opens a provider detail view showing its model IDs, with actions to add model IDs to that provider, reload just that provider, and toggle **auto refresh** (re-discovery every 5 hours, default off; persisted per provider under the V2 plugin options)
+- Keyboard: `enter` open, `a` add provider, `m` add models, `t` auto refresh, `r` reload, `←` back, `esc` close
+
+### 6. `/add-model` Slash Command (TUI) — Manual Model IDs
 Add model IDs **per provider** by hand, for endpoints that do not list every model they serve:
 - Pick a provider, enter one or more model IDs (comma or space separated)
 - Each ID is validated and enriched with models.dev metadata (limits, cost, capabilities)
 - Saved to the provider's `models` in your config; discovery keeps running alongside them
 
-### 6. `/reload-models` Slash Command (TUI)
+### 7. `/reload-models` Slash Command (TUI)
 A TUI slash command (also available as `/refresh-models`) that re-discovers models from all providers with a `baseURL` without restarting OpenCode. Clears the models.dev cache and updates the live config in one step. Manually added models are kept.
 
-### 7. `add-provider` Agent Tool (Web / Desktop / TUI)
+### 8. `add-provider` Agent Tool (Web / Desktop / TUI)
 A server-side tool the AI agent can call to add a new provider programmatically. Works in all interfaces (web, desktop, and TUI). Accepts provider ID, base URL, API key, display style, API style, and name prefix as arguments, validates the endpoint, discovers models, and persists the provider config.
 
-### 8. `refresh-models` Agent Tool (Web / Desktop / TUI)
+### 9. `refresh-models` Agent Tool (Web / Desktop / TUI)
 A server-side tool the AI agent can call to re-discover models from all dynamic providers and update the live config. Clears the models.dev metadata cache, fetches `/models` from every provider with a baseURL, enriches them, and persists the updated config. Works in all interfaces without restarting.
 
-### 9. Duplicate Model ID Disambiguation
+### 10. Duplicate Model ID Disambiguation
 When two providers expose the same model IDs and they collide in the model picker, give one provider a `modelPrefix` (config key on V1, plugin option on V2): its models are listed with a prefixed display name (V1) or a prefixed, provider-unique model ID (V2 — requests still send the real upstream model ID).
 
 ## Installation

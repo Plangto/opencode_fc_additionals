@@ -5,6 +5,16 @@ All notable changes to `@plangto/opencode_fc_additionals_v2` are documented here
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [1.0.2] - 2026-12-17
+
+### Added
+- **Providers+ TUI** (`/providers` palette command plus a clickable `providers+` entry in the status footer): a dialog listing the configured dynamic providers — always with an "Add provider…" action — and a per-provider detail view showing its base URL and model IDs, with actions to add model IDs (per provider), reload just that provider, and toggle **auto refresh**.
+- **Per-provider auto refresh (default off):** `options.providers.<id>.autoRefresh: true` re-discovers that provider every **5 hours** via a targeted `refresh({ providerID, clearCache: true })`. Each opted-in provider gets its own timer (no global polling); timers are cleared when toggled off, when the provider leaves the config, and on plugin dispose. New RPC method `setAutoRefresh({ providerID, enabled })` toggles it; `status` reports `autoRefresh: true` per provider. The toggle is persisted under the plugin's options in the project config when that config declares the plugin (a string entry is converted in place); otherwise it applies to the session only and the result says so — the plugin never registers itself twice.
+- Tests for the Providers+ model/flows, `setAutoRefresh` persistence and session-only behavior, string-entry conversion, auto refresh timer scheduling (fire, repeat, stop, dispose), and deprecated-status mapping.
+
+### Fixed
+- Models that models.dev marks `status: "deprecated"` (e.g. `deepseek-v4.1-flash` on RodasRouter) are no longer hidden: discovery does not propagate a deprecated status, `toNativeModel` maps any deprecated input to `active`, and manual models never persist a deprecated status. OpenCode hides `deprecated` models from every listing, which made still-served IDs vanish from the model picker.
+
 ## [1.0.1] - 2026-12-17
 
 ### Fixed

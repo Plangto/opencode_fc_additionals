@@ -32,8 +32,35 @@ export function assertNoSecret(value, label = "value", secrets = []) {
 }
 
 export async function tempDir(prefix = "dcp-v2-") {
-  return fs.mkdtemp(path.join(os.tmpdir(), prefix))
+  // Canonicalize: os.tmpdir() returns the 8.3 short path on Windows (AMIRHO~1), while the
+  // plugin canonicalizes paths (fs.realpath) for lock/ownership checks; comparing the two
+  // mismatches and hangs ownership probes. realpath gives both sides the same long path.
+  return fs.realpath(await fs.mkdtemp(path.join(os.tmpdir(), prefix)))
 }
+
+/**
+ * Whether this process may create file symlinks. Windows only allows it with admin rights
+ * or Developer Mode (otherwise `EPERM`); symlink-based tests skip instead of failing there.
+ */
+export const canSymlink = (() => {
+  try {
+    const dir = fsSync.mkdtempSync(path.join(os.tmpdir(), "dcp-v2-sym-"))
+    try {
+      const target = path.join(dir, "target.jsonc")
+      const link = path.join(dir, "link.jsonc")
+      fsSync.writeFileSync(target, "{}")
+      fsSync.symlinkSync(target, link, "file")
+      fsSync.unlinkSync(link)
+      return true
+    } finally {
+      fsSync.rmSync(dir, { recursive: true, force: true })
+    }
+  } catch {
+    return false
+  }
+})()
+
+export const SYMLINK_SKIP = canSymlink ? false : "file symlinks unavailable (Windows without admin/Developer Mode)"
 
 /** Loopback OpenAI-compatible fixture exposing GET /v1/models. */
 export async function startFixture(initial = { models: ["fixture-a"] }) {

@@ -299,7 +299,8 @@ test("R3: explicit config models or an incompatible package retire the injected 
     const { host, directory } = await addedViaRpc()
     await editConfig(directory, (config) => edit(config.providers.added))
     await host.configReload()
-    await until(async () => (await statusOf(host, "added")) === undefined, 2000, "retired")
+    // status() keeps listing config providers with a baseURL (for /add-model); the retirement
+    // of the injected inventory in favor of the config's own models is the observable.
     await until(() => !(models(host, "added") ?? []).includes("alpha"), 2000, `no injected models after ${edit}`)
   }
 })

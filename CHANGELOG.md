@@ -8,9 +8,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ## [Unreleased]
 
 ### Added
-- Anthropic Messages API style: choose `openai` (OpenAI-compatible) or `anthropic` wire protocol per provider — in the `/add-provider` TUI wizard, the `add-provider` agent tool, or provider config (`apiStyle`). Anthropic-style discovery authenticates with `x-api-key` + `anthropic-version` and reads `display_name`.
+- Anthropic Messages API style: choose `openai` (OpenAI-compatible) or `anthropic` wire protocol per provider - in the `/add-provider` TUI wizard, the `add-provider` agent tool, or provider config (`apiStyle`). Anthropic-style discovery authenticates with `x-api-key` + `anthropic-version` and reads `display_name`.
 - `/add-model` TUI command (aliases `/add-models`): manually add model IDs per provider; IDs are validated, enriched with models.dev metadata and saved to the provider's `models` in config. Discovery keeps running alongside (`dynamic: true` is set automatically).
 - `modelPrefix` provider config key: prefixes discovered models' display names so duplicate model IDs from different providers stay distinguishable in the model picker.
+- **V2 package 1.0.2**: Providers+ TUI (`/providers` command and a clickable `providers+` status-bar entry) listing configured providers with an add-provider action, per-provider model IDs, add-model, reload and a per-provider **5-hour auto refresh toggle** (default off, `setAutoRefresh` RPC, persisted per provider under the plugin options). Also fixes models.dev `status: "deprecated"` hiding still-served models (e.g. `deepseek-v4.1-flash`). See `packages/v2/CHANGELOG.md`.
 
 ### Changed
 - Discovery now MERGES into a provider's `models` instead of replacing them: manually added models survive every discovery and reload.

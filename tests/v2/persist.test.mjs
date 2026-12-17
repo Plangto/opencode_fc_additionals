@@ -7,7 +7,7 @@ import fsSync from "node:fs"
 import { persistProvider, readProviderIds, resolveConfigPath, ConfigError } from "../../packages/v2/dist/v2/persist.js"
 import { createRequire } from "node:module"
 import { spawn } from "node:child_process"
-import { tempDir } from "./helpers.mjs"
+import { SYMLINK_SKIP, tempDir } from "./helpers.mjs"
 
 const { parse: parseJsonc } = createRequire(import.meta.url)("../../packages/v2/node_modules/jsonc-parser")
 
@@ -131,7 +131,7 @@ test("concurrent writes are serialized and none are lost", async () => {
   assert.deepEqual(await listFiles(dir), ["opencode.json"])
 })
 
-test("never writes secrets and preserves file mode", async () => {
+test("never writes secrets and preserves file mode", { skip: process.platform === "win32" ? "POSIX file modes are not enforced on Windows" : false }, async () => {
   const dir = await tempDir()
   const file = path.join(dir, "opencode.json")
   await fs.writeFile(file, "{}\n", { mode: 0o600 })
@@ -143,7 +143,7 @@ test("never writes secrets and preserves file mode", async () => {
   assert.equal((await fs.stat(file)).mode & 0o777, 0o600)
 })
 
-test("writes through a symlinked config without replacing the link", async () => {
+test("writes through a symlinked config without replacing the link", { skip: SYMLINK_SKIP }, async () => {
   const dir = await tempDir()
   const realDir = await tempDir()
   const real = path.join(realDir, "shared.jsonc")
@@ -162,7 +162,7 @@ test("relative directories are rejected", async () => {
 
 const padded = (providers = {}) => JSON.stringify({ padding: "x".repeat(1_500_000), providers })
 
-test("R6 review repro: concurrent writes through a symlinked directory alias are not lost", async () => {
+test("R6 review repro: concurrent writes through a symlinked directory alias are not lost", { skip: SYMLINK_SKIP }, async () => {
   const dir = await tempDir()
   const alias = `${dir}-alias`
   await fs.symlink(dir, alias)
@@ -172,7 +172,7 @@ test("R6 review repro: concurrent writes through a symlinked directory alias are
   assert.deepEqual(await listFiles(dir), ["opencode.jsonc"], "no lock or temp files left")
 })
 
-test("R6: two project directories whose configs link to one file share the lock", async () => {
+test("R6: two project directories whose configs link to one file share the lock", { skip: SYMLINK_SKIP }, async () => {
   const shared = await tempDir()
   const real = path.join(shared, "shared.jsonc")
   await fs.writeFile(real, padded())

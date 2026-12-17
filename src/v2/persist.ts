@@ -596,3 +596,117 @@ function editModels(
 function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === "object" && value !== null && !Array.isArray(value)
 }
+
+/** Package specifier of a `plugins` entry when it declares one of this plugin's packages (version suffix tolerated). */
+function pluginEntryPackage(entry: unknown): string | undefined {
+  const raw = typeof entry === "string" ? entry : isRecord(entry) && typeof entry.package === "string" ? entry.package : undefined
+  if (raw === undefined) return undefined
+  const at = raw.startsWith("@") ? raw.indexOf("@", raw.indexOf("/") + 1) : raw.lastIndexOf("@")
+  const base = at > 0 ? raw.slice(0, at) : raw
+  return PLUGIN_PACKAGE_NAMES.includes(base) ? raw : undefined
+}
+
+export interface AutoRefreshPersistResult {
+  readonly path: string
+  /** False when this config does not declare this plugin: the toggle applies to the session only. */
+  readonly persisted: boolean
+}
+
+/**
+ * Writes `plugins[<entry>].options.providers.<id>.autoRefresh = enabled` into the project
+ * config, so the per-provider auto refresh survives restarts. The last `plugins` entry that
+ * declares one of this plugin's packages is the effective one (OpenCode resolves later
+ * entries over earlier ones); an object entry is updated in place and a string entry is
+ * converted to an object entry carrying the option. When the config does not declare this
+ * plugin at all, nothing is written (`persisted: false`) — creating a second registration
+ * here could override options the user configured elsewhere (e.g. in the global config).
+ */
+export async function persistAutoRefresh(
+  directory: string,
+  providerID: string,
+  enabled: boolean,
+  options: {
+    readonly signal?: AbortSignal
+    /** Test seam: how long to wait for a live lock owner (default 10 s). */
+    readonly lockTimeout?: number
+  } = {},
+): Promise<AutoRefreshPersistResult> {
+  if (!path.isAbsolute(directory)) throw new ConfigError("Location directory must be absolute", "invalid")
+  for (let attempt = 0; attempt < MAX_ATTEMPTS; attempt++) {
+    throwIfAborted(options.signal)
+    const target = await canonicalTarget(directory)
+    const sameTarget = async () => {
+      const again = await canonicalTarget(directory)
+      return again.path === target.path && again.canonical === target.canonical && again.exists === target.exists
+    }
+    const outcome = await withLock(target.canonical, () =>
+      withFileLock(target.canonical, options.signal, options.lockTimeout ?? LOCK_TIMEOUT, async (held) => {
+        if (!(await sameTarget())) return undefined
+        const original = target.exists ? await fs.readFile(target.canonical, "utf8") : undefined
+        let persisted = false
+        const next = editAutoRefresh(original ?? "{}\n", target.path, providerID, enabled, (written) => {
+          persisted = written
+        })
+        if (!persisted) return { path: target.path, persisted }
+        const precommit = async () => {
+          await held.verify()
+          if (!(await sameTarget())) throw new Conflict()
+        }
+        try {
+          await atomicWrite(target.canonical, next, original, options.signal, undefined, precommit)
+        } catch (error) {
+          if (error instanceof Conflict) return undefined
+          throw error
+        }
+        return { path: target.path, persisted }
+      }),
+    )
+    if (outcome) return outcome
+  }
+  throw new ConfigError(`Config ${directory} kept changing while saving; nothing was overwritten. Try again.`, "conflict")
+}
+
+function editAutoRefresh(
+  text: string,
+  file: string,
+  providerID: string,
+  enabled: boolean,
+  reportPersisted: (persisted: boolean) => void,
+): string {
+  const config = parseConfig(text, file)
+  const plugins = config.plugins
+  reportPersisted(false)
+  if (!Array.isArray(plugins)) return text
+  // The last entry declaring this plugin wins in OpenCode's plugin resolution.
+  let index = -1
+  let entryPackage: string | undefined
+  let entryIsObject = false
+  for (let i = plugins.length - 1; i >= 0; i--) {
+    const pkg = pluginEntryPackage(plugins[i])
+    if (pkg === undefined) continue
+    index = i
+    entryPackage = pkg
+    entryIsObject = isRecord(plugins[i])
+    break
+  }
+  if (index < 0 || entryPackage === undefined) return text
+
+  let next = text
+  const apply = (jsonPath: (string | number)[], value: unknown) => {
+    next = applyEdits(next, modify(next, jsonPath, value, FORMAT))
+  }
+  if (entryIsObject) {
+    apply(["plugins", index, "options", "providers", providerID, "autoRefresh"], enabled)
+  } else {
+    // Convert a bare string entry in place: same registration, now with options.
+    apply(["plugins", index], {
+      package: entryPackage,
+      options: { providers: { [providerID]: { autoRefresh: enabled } } },
+    })
+  }
+  reportPersisted(true)
+
+  // Validate our own output before it can replace a working file.
+  parseConfig(next, file)
+  return next.endsWith("\n") ? next : `${next}\n`
+}

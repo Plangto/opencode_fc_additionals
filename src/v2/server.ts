@@ -1,12 +1,12 @@
 ﻿import type { Plugin } from "@opencode/plugin"
 import { parseOptions } from "./options.js"
 import { DynamicProvidersRpc } from "./rpc.js"
-import { createService, legacyEnvName, type AddModelInput, type AddProviderInput, type RefreshResult } from "./service.js"
+import { createService, legacyEnvName, type AddModelInput, type AddProviderInput, type RefreshResult, type SetAutoRefreshInput, type SetAutoRefreshResult } from "./service.js"
 
 export const id = "opencode-fc-additionals-v2"
 
 export { DynamicProvidersRpc, RPC_ID } from "./rpc.js"
-export type { AddModelResult, AddProviderResult, ProviderStatus, RefreshResult } from "./rpc.js"
+export type { AddModelResult, AddProviderResult, ProviderStatus, RefreshResult, SetAutoRefreshResult } from "./rpc.js"
 
 function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === "object" && value !== null && !Array.isArray(value)
@@ -45,6 +45,14 @@ export function parseAddModelInput(raw: unknown): AddModelInput | string {
   if (!providerID) return "Invalid input: providerID is required."
   if (modelIDs.length === 0) return "Invalid input: at least one model ID is required."
   return { providerID, modelIDs }
+}
+
+export function parseSetAutoRefreshInput(raw: unknown): SetAutoRefreshInput | string {
+  if (!isRecord(raw)) return "Invalid input: expected an object."
+  const providerID = optionalString(raw.providerID)?.trim()
+  if (!providerID) return "Invalid input: providerID is required."
+  if (typeof raw.enabled !== "boolean") return "Invalid input: enabled must be a boolean."
+  return { providerID, enabled: raw.enabled }
 }
 
 export function formatRefresh(result: RefreshResult): string {
@@ -142,6 +150,11 @@ const setup: Plugin.Plugin["setup"] = async (ctx) => {
       const parsed = parseAddModelInput(input)
       if (typeof parsed === "string") return { ok: false, code: "invalid", message: parsed }
       return service.addModel(parsed, { signal: context?.signal })
+    },
+    setAutoRefresh: async (input, context) => {
+      const parsed = parseSetAutoRefreshInput(input)
+      if (typeof parsed === "string") return { ok: false, code: "invalid", message: parsed }
+      return service.setAutoRefresh(parsed, { signal: context?.signal })
     },
   })
 
