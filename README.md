@@ -5,7 +5,7 @@ This plugin extends OpenCode with dynamic model discovery for OpenAI-compatible 
 npm: [`@plangto/opencode_fc_additionals`](https://www.npmjs.com/package/@plangto/opencode_fc_additionals) (OpenCode V1) · [`@plangto/opencode_fc_additionals_v2`](https://www.npmjs.com/package/@plangto/opencode_fc_additionals_v2) (OpenCode V2)
 
 > **OpenCode V2:** this package targets OpenCode V1. For OpenCode V2 (`2.0.21`) install
-> [`@plangto/opencode_fc_additionals_v2`](https://github.com/Plangto/opencode-dynamic-custom-providers-update/blob/main/packages/v2/README.md) instead:
+> [`@plangto/opencode_fc_additionals_v2`](https://github.com/Plangto/opencode_fc_additionals/blob/main/packages/v2/README.md) instead:
 >
 > | OpenCode | Package | Config |
 > |---|---|---|
@@ -84,8 +84,8 @@ or add it to the `plugins` array of `opencode.json(c)`:
 #### Alternative: Local Clone (for Development)
 
 ```bash
-git clone https://github.com/Plangto/opencode-dynamic-custom-providers-update
-cd opencode-dynamic-custom-providers-update/packages/v2
+git clone https://github.com/Plangto/opencode_fc_additionals
+cd opencode_fc_additionals/packages/v2
 npm ci --ignore-scripts
 npm run build
 ```
@@ -95,11 +95,11 @@ file; OpenCode V2 loads `server.js`, `tui.js` and `rpc.js` from it):
 
 ```jsonc
 {
-  "plugins": ["file:///absolute/path/to/opencode-dynamic-custom-providers-update/packages/v2/dist/v2"]
+  "plugins": ["file:///absolute/path/to/opencode_fc_additionals/packages/v2/dist/v2"]
 }
 ```
 
-See the [V2 README](https://github.com/Plangto/opencode-dynamic-custom-providers-update/blob/main/packages/v2/README.md) for V2 configuration (`providers.<id>.settings.baseURL`).
+See the [V2 README](https://github.com/Plangto/opencode_fc_additionals/blob/main/packages/v2/README.md) for V2 configuration (`providers.<id>.settings.baseURL`).
 
 ## Configuration
 
@@ -219,13 +219,13 @@ Some OpenAI-compatible proxies return model IDs that overlap with OpenCode's bui
 ## Development
 
 ```bash
-git clone https://github.com/Plangto/opencode-dynamic-custom-providers-update
-cd opencode-dynamic-custom-providers-update
+git clone https://github.com/Plangto/opencode_fc_additionals
+cd opencode_fc_additionals
 npm ci
 npm run build
 ```
 
-CI and the tag-driven npm release process for both packages are described in [RELEASING.md](https://github.com/Plangto/opencode-dynamic-custom-providers-update/blob/main/RELEASING.md).
+CI and the tag-driven npm release process for both packages are described in [RELEASING.md](https://github.com/Plangto/opencode_fc_additionals/blob/main/RELEASING.md).
 
 ## Credits
 

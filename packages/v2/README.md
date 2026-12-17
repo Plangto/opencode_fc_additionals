@@ -2,7 +2,7 @@
 
 Dynamic model discovery for OpenAI-compatible providers in **OpenCode V2**, enriched with
 [models.dev](https://models.dev) metadata. This is the V2 companion of
-[`@plangto/opencode_fc_additionals`](https://github.com/Plangto/opencode-dynamic-custom-providers-update#readme), which keeps serving OpenCode V1.
+[`@plangto/opencode_fc_additionals`](https://github.com/Plangto/opencode_fc_additionals#readme), which keeps serving OpenCode V1.
 
 > Status: `1.0.x`, built and tested against the released `@opencode/plugin@2.0.21` /
 > `@opencode/cli@2.0.21`. The V2 plugin API is still evolving; pin this package.
@@ -309,4 +309,4 @@ npm pack         # prepack builds dist/
 ```
 
 Releases are tag-driven (`v2-plugin-v<version>`); see
-[RELEASING.md](https://github.com/Plangto/opencode-dynamic-custom-providers-update/blob/main/RELEASING.md).
+[RELEASING.md](https://github.com/Plangto/opencode_fc_additionals/blob/main/RELEASING.md).

@@ -19,7 +19,7 @@ import { fileURLToPath, pathToFileURL } from "node:url"
 import { gunzipSync } from "node:zlib"
 
 export const REPO_ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "../..")
-export const REPOSITORY_URL = "git+https://github.com/Plangto/opencode-dynamic-custom-providers-update.git"
+export const REPOSITORY_URL = "git+https://github.com/Plangto/opencode_fc_additionals.git"
 
 // The only two publishable units. Anything not listed here can never be selected.
 export const TRACKS = Object.freeze({

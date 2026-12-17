@@ -17,7 +17,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Provider endpoint requests use `Accept: application/json` auth styles per API style; Anthropic-style endpoints list models via `display_name`.
 
 ### Added (renamed package)
-- Package and repository renamed: npm `@plangto/opencode_fc_additionals`, repo `Plangto/opencode-dynamic-custom-providers-update` (previously `b3nw/opencode-dynamic-custom-providers`).
+- Package and repository renamed: npm `@plangto/opencode_fc_additionals`, repo `Plangto/opencode_fc_additionals` (previously `b3nw/opencode-dynamic-custom-providers`).
 - OpenCode V2 support ships as a separate package, `@plangto/opencode_fc_additionals_v2`, in `packages/v2` (see its README and CHANGELOG). This package remains the OpenCode V1 plugin.
 
 ### Security

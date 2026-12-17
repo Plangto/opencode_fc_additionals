@@ -139,8 +139,8 @@ One GitHub Actions trusted publisher per package (fields are case-sensitive):
 
 | Package | Organization or user | Repository | Workflow filename | Environment |
 |---|---|---|---|---|
-| `@plangto/opencode_fc_additionals` | `Plangto` | `Plangto/opencode-dynamic-custom-providers-update` | `publish.yml` | `npm-release-v1` |
-| `@plangto/opencode_fc_additionals_v2` | `Plangto` | `Plangto/opencode-dynamic-custom-providers-update` | `publish.yml` | `npm-release-v2` |
+| `@plangto/opencode_fc_additionals` | `Plangto` | `opencode_fc_additionals` | `publish.yml` | `npm-release-v1` |
+| `@plangto/opencode_fc_additionals_v2` | `Plangto` | `opencode_fc_additionals` | `publish.yml` | `npm-release-v2` |
 
 - **Allowed actions**: publishers created after 2026-09-03 only allow `npm stage publish` by default.
   This workflow uses direct `npm publish`, so explicitly allow **npm publish**. (Leave dist-tag
@@ -150,7 +150,7 @@ One GitHub Actions trusted publisher per package (fields are case-sensitive):
   expires (delete and recreate it, then release again).
 - npm does not validate the configuration when saved; mistakes show up as `ENEEDAUTH` at publish.
 - `repository.url` in each `package.json` must stay
-  `git+https://github.com/Plangto/opencode-dynamic-custom-providers-update.git` (provenance is checked against
+  `git+https://github.com/Plangto/opencode_fc_additionals.git` (provenance is checked against
   it; the helper enforces this).
 - After the first OIDC release works: package → Settings → Publishing access → *Require two-factor
   authentication and disallow tokens*, and revoke unused automation tokens.

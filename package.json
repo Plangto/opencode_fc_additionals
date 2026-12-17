@@ -41,7 +41,7 @@
   "license": "MIT",
   "repository": {
     "type": "git",
-    "url": "git+https://github.com/Plangto/opencode-dynamic-custom-providers-update.git"
+    "url": "git+https://github.com/Plangto/opencode_fc_additionals.git"
   },
   "dependencies": {
     "@opencode-ai/plugin": "^1.14.0"
