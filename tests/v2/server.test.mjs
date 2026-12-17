@@ -32,6 +32,7 @@ afterEach(async () => {
   restore()
   await fixture.close()
   delete process.env.OPENCODE_LOCAL_PROXY_API_KEY
+  delete process.env.OPENCODE_LOCAL_ANTHROPICISH_API_KEY
 })
 
 async function boot(hostOptions, options = {}) {
@@ -69,7 +70,7 @@ test("default export matches the V2 loader contract { id, setup } and is not a V
   assert.equal(typeof plugin.setup, "function")
   assert.equal("server" in plugin, false)
   assert.equal(DynamicProvidersRpc.id, RPC_ID)
-  assert.deepEqual(Object.keys(DynamicProvidersRpc.methods).sort(), ["addProvider", "refresh", "status"])
+  assert.deepEqual(Object.keys(DynamicProvidersRpc.methods).sort(), ["addModel", "addProvider", "refresh", "status"])
 })
 
 test("RPC and tool schemas avoid JSON Schema keywords the 2.0.21 host rejects (pattern)", async () => {
@@ -108,7 +109,7 @@ test("skips explicit-model, native-discovery, incompatible-package and opted-out
       configProviders: {
         pinned: { settings: { baseURL: fixture.baseURL }, models: { manual: {} } },
         ollama: { settings: { baseURL: fixture.baseURL } },
-        anthropicish: { package: "@opencode/ai/providers/anthropic", settings: { baseURL: fixture.baseURL } },
+        anthropicish: { package: "@ai-sdk/google", settings: { baseURL: fixture.baseURL } },
         optedout: { settings: { baseURL: fixture.baseURL } },
         nourl: { settings: {} },
         badurl: { settings: { baseURL: "ftp://example.invalid" } },
@@ -122,7 +123,28 @@ test("skips explicit-model, native-discovery, incompatible-package and opted-out
   assert.deepEqual(models(host, "optedout"), [])
   assert.equal(fixture.state.seenAuth.length, 0, "no discovery requests for ineligible providers")
   const status = await rpc(host).status({})
-  assert.deepEqual(status.providers, [])
+  // status() lists every config provider with a baseURL (so /add-model can offer them);
+  // ineligible ones simply carry no discovered models.
+  assert.deepEqual(
+    status.providers.map((p) => p.id).sort(),
+    ["anthropicish", "badurl", "ollama", "optedout", "pinned"],
+  )
+  assert.equal(status.providers.every((p) => p.models === 0), true)
+})
+
+test("anthropic-package providers are discovered with the Anthropic wire protocol (x-api-key, no Bearer)", async () => {
+  process.env.OPENCODE_LOCAL_ANTHROPICISH_API_KEY = "sk-ant-fixture"
+  const { host } = await boot({
+    configProviders: {
+      anthropicish: { package: "@opencode/ai/providers/anthropic", settings: { baseURL: fixture.baseURL } },
+    },
+  })
+  assert.deepEqual(models(host, "anthropicish"), ["fixture-a", "vendor/gpt-4o"])
+  assert.deepEqual(fixture.state.seenXApiKey, ["sk-ant-fixture"], "authenticated via x-api-key")
+  assert.deepEqual(fixture.state.seenAuth, [null], "no Authorization header for anthropic style")
+  const status = await rpc(host).status({})
+  assert.equal(status.providers.length, 1)
+  assert.equal(status.providers[0].models, 2)
 })
 
 test("explicit opt-in adds discovered models alongside explicit ones; aisdk package specifier is compatible", async () => {

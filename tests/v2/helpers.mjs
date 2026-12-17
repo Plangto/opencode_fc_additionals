@@ -42,9 +42,11 @@ export async function startFixture(initial = { models: ["fixture-a"] }) {
     status: 200,
     requireKey: initial.requireKey,
     seenAuth: [],
+    seenXApiKey: [],
   }
   const server = http.createServer((req, res) => {
     state.seenAuth.push(req.headers.authorization ?? null)
+    state.seenXApiKey.push(req.headers["x-api-key"] ?? null)
     state.seenPaths = [...(state.seenPaths ?? []), req.url]
     if (state.hold) {
       // Holds the response until the test releases it (in-flight cancellation tests).
