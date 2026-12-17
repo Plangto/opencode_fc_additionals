@@ -1,6 +1,6 @@
-# Tag-triggered npm releases, one track per tag:
-#   v1-plugin-vX.Y.Z[-pre]  ->  opencode-dynamic-custom-providers     (repo root)
-#   v2-plugin-vX.Y.Z[-pre]  ->  opencode-dynamic-custom-providers-v2  (packages/v2)
+﻿# Tag-triggered npm releases, one track per tag:
+#   v1-plugin-vX.Y.Z[-pre]  ->  @plangto/opencode_fc_additionals     (repo root)
+#   v2-plugin-vX.Y.Z[-pre]  ->  @plangto/opencode_fc_additionals_v2  (packages/v2)
 # The unprivileged `verify` job selects the track, tests, packs once and validates the tarball.
 # Only the matching publish job runs; it holds id-token: write (npm trusted publishing / OIDC),
 # runs no repository code and publishes the exact verified tarball. See RELEASING.md for the
@@ -125,18 +125,18 @@ jobs:
           retention-days: 30
 
   publish-v1:
-    name: Publish opencode-dynamic-custom-providers
+    name: Publish @plangto/opencode_fc_additionals
     needs: verify
     if: needs.verify.outputs.track == 'v1' && startsWith(github.ref, 'refs/tags/v1-plugin-v')
     runs-on: ubuntu-24.04
     timeout-minutes: 15
     environment:
       name: npm-release-v1
-      url: https://www.npmjs.com/package/opencode-dynamic-custom-providers
+      url: https://www.npmjs.com/package/@plangto/opencode_fc_additionals
     permissions:
       id-token: write # npm trusted publishing (OIDC); no npm token is used
     env:
-      EXPECTED_NAME: opencode-dynamic-custom-providers
+      EXPECTED_NAME: @plangto/opencode_fc_additionals
       VERSION: ${{ needs.verify.outputs.version }}
       DIST_TAG: ${{ needs.verify.outputs.dist_tag }}
       TARBALL: ${{ needs.verify.outputs.tarball }}
@@ -228,18 +228,18 @@ jobs:
           npm publish "./${TARBALL}" --access public --tag "${DIST_TAG}" --registry "${NPM_REGISTRY}" --provenance --ignore-scripts
 
   publish-v2:
-    name: Publish opencode-dynamic-custom-providers-v2
+    name: Publish @plangto/opencode_fc_additionals_v2
     needs: verify
     if: needs.verify.outputs.track == 'v2' && startsWith(github.ref, 'refs/tags/v2-plugin-v')
     runs-on: ubuntu-24.04
     timeout-minutes: 15
     environment:
       name: npm-release-v2
-      url: https://www.npmjs.com/package/opencode-dynamic-custom-providers-v2
+      url: https://www.npmjs.com/package/@plangto/opencode_fc_additionals_v2
     permissions:
       id-token: write # npm trusted publishing (OIDC); no npm token is used
     env:
-      EXPECTED_NAME: opencode-dynamic-custom-providers-v2
+      EXPECTED_NAME: @plangto/opencode_fc_additionals_v2
       VERSION: ${{ needs.verify.outputs.version }}
       DIST_TAG: ${{ needs.verify.outputs.dist_tag }}
       TARBALL: ${{ needs.verify.outputs.tarball }}

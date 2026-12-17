@@ -1,4 +1,4 @@
-import type { Plugin } from "@opencode-ai/plugin"
+﻿import type { Plugin } from "@opencode-ai/plugin"
 import { tool } from "@opencode-ai/plugin"
 import { discoverAndEnrich } from "./discovery.js"
 import { sanitizeErrorMessage, sanitizeUrl } from "./security.js"
@@ -6,7 +6,7 @@ import { reloadAllProviders, addProvider, validateAddProviderParams, persistProv
 import { persistProvidersToLocalConfig } from "./persist.js"
 import { shouldDiscover, getApiKey, type ProviderConfig, type OpenCodeConfig } from "./types.js"
 
-export const id = "opencode-dynamic-custom-providers"
+export const id = "opencode-fc-additionals"
 
 export type { ProviderConfig, OpenCodeConfig } from "./types.js"
 export { getApiKey } from "./types.js"
@@ -40,7 +40,8 @@ export const server: Plugin = async ({ client }) => {
           })
 
           const displayStyle = providerConfig.displayStyle ?? "slug"
-          const models = await discoverAndEnrich(baseURL, apiKey, displayStyle)
+          const style = providerConfig.apiStyle ?? "openai"
+          const models = await discoverAndEnrich(baseURL, apiKey, displayStyle, style)
           const count = Object.keys(models).length
 
           if (count === 0) {
@@ -54,8 +55,16 @@ export const server: Plugin = async ({ client }) => {
             continue
           }
 
-          providerConfig.models = models
-          providerConfig.npm = providerConfig.npm ?? "@ai-sdk/openai-compatible"
+          // Merge with existing config models instead of replacing them: manually added
+          // models (/add-model) survive every discovery, config overrides keep precedence.
+          const prefix = providerConfig.modelPrefix
+          if (prefix) {
+            for (const [modelId, model] of Object.entries(models)) {
+              models[modelId] = { ...model, name: `${prefix}: ${model.name}` }
+            }
+          }
+          providerConfig.models = { ...providerConfig.models, ...models }
+          providerConfig.npm = providerConfig.npm ?? (style === "anthropic" ? "@ai-sdk/anthropic" : "@ai-sdk/openai-compatible")
           providerConfig.api = providerConfig.api ?? baseURL
 
           await client.app.log({
@@ -135,6 +144,14 @@ export const server: Plugin = async ({ client }) => {
             .enum(["slug", "name"])
             .optional()
             .describe("How to display model names: 'slug' for full ID (default), 'name' for friendly name"),
+          apiStyle: tool.schema
+            .enum(["openai", "anthropic"])
+            .optional()
+            .describe("Wire protocol: 'openai' (default, OpenAI-compatible) or 'anthropic' (Anthropic Messages API)"),
+          modelPrefix: tool.schema
+            .string()
+            .optional()
+            .describe("Prefix for discovered models' display names, e.g. 'myproxy' shows 'myproxy: gpt-4o' (disambiguates duplicate model IDs)"),
           overwrite: tool.schema
             .boolean()
             .optional()

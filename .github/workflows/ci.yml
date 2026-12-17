@@ -1,6 +1,6 @@
-# Independent CI for the two npm packages in this repository:
-#   V1: opencode-dynamic-custom-providers     (repo root,    src/*.ts, tests/*.test.mjs)
-#   V2: opencode-dynamic-custom-providers-v2  (packages/v2,  src/v2/*.ts, tests/v2/*.test.mjs)
+﻿# Independent CI for the two npm packages in this repository:
+#   V1: @plangto/opencode_fc_additionals     (repo root,    src/*.ts, tests/*.test.mjs)
+#   V2: @plangto/opencode_fc_additionals_v2  (packages/v2,  src/v2/*.ts, tests/v2/*.test.mjs)
 # V2 compiles sources and runs tests that live outside packages/v2, so every job checks out the
 # whole repository. Each job installs only its own lockfile and packs only its own package.
 # Releases are handled by publish.yml; nothing here has registry credentials or OIDC.
@@ -49,7 +49,7 @@ jobs:
         run: node --test scripts/ci/release.test.mjs
 
   v1:
-    name: V1 package (opencode-dynamic-custom-providers)
+    name: V1 package (@plangto/opencode_fc_additionals)
     runs-on: ubuntu-24.04
     timeout-minutes: 20
     steps:
@@ -89,7 +89,7 @@ jobs:
           retention-days: 14
 
   v2:
-    name: V2 package (opencode-dynamic-custom-providers-v2)
+    name: V2 package (@plangto/opencode_fc_additionals_v2)
     runs-on: ubuntu-24.04
     timeout-minutes: 20
     defaults:

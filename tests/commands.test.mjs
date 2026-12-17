@@ -4,7 +4,7 @@ import { reloadAllProviders } from "../dist/commands.js"
 
 const originalFetch = globalThis.fetch
 
-test("reloadAllProviders replaces stale provider models", async () => {
+test("reloadAllProviders merges discovered models and keeps manually added ones", async () => {
   globalThis.fetch = async (url) => {
     const value = String(url)
     if (value === "https://models.dev/api.json") {
@@ -34,9 +34,9 @@ test("reloadAllProviders replaces stale provider models", async () => {
 
     assert.strictEqual(result.providerCount, 1)
     assert.strictEqual(result.failures, 0)
-    assert.strictEqual(result.totalModels, 1)
+    assert.strictEqual(result.totalModels, 2)
     assert.deepStrictEqual(result.updatedProviderIds, ["custom"])
-    assert.deepStrictEqual(Object.keys(providers.custom.models), ["fresh-model"])
+    assert.deepStrictEqual(Object.keys(providers.custom.models), ["stale-model", "fresh-model"])
   } finally {
     globalThis.fetch = originalFetch
   }
@@ -72,7 +72,7 @@ test("reloadAllProviders includes providers with baseURL even without dynamic fl
     assert.strictEqual(result.providerCount, 1)
     assert.strictEqual(result.failures, 0)
     assert.deepStrictEqual(result.updatedProviderIds, ["custom"])
-    assert.deepStrictEqual(Object.keys(providers.custom.models), ["fresh-model"])
+    assert.deepStrictEqual(Object.keys(providers.custom.models), ["stale-model", "fresh-model"])
   } finally {
     globalThis.fetch = originalFetch
   }

@@ -11,6 +11,11 @@ import { CancelledError, SafeError, containsSecret } from "./secure.js"
 
 export type DisplayStyle = "name" | "slug"
 
+/** Wire protocol a provider endpoint speaks. */
+export type ApiStyle = "openai" | "anthropic"
+
+export const ANTHROPIC_VERSION = "2023-06-01"
+
 export interface EnrichedModel {
   name: string
   family?: string
@@ -43,6 +48,8 @@ interface ModelsDevModel {
 interface EndpointModel {
   id: string
   name?: string
+  /** Anthropic-style display name (`display_name` maps onto `name`). */
+  display_name?: string
   context_length?: number
   max_completion_tokens?: number
   max_output_tokens?: number
@@ -58,6 +65,8 @@ export interface DiscoverOptions {
   readonly apiKey?: string
   readonly signal?: AbortSignal
   readonly displayStyle?: DisplayStyle
+  /** Wire protocol of the endpoint (default `openai`). */
+  readonly style?: ApiStyle
   /** Secrets that must never appear in returned model IDs/names (e.g. the key, URL query values). */
   readonly secrets?: readonly string[]
 }
@@ -66,7 +75,7 @@ const MODELS_DEV_URL = "https://models.dev/api.json"
 /** models.dev cache under `$XDG_CACHE_HOME` (default `~/.cache`), resolved per use. */
 function cacheFile(): string {
   const root = process.env.XDG_CACHE_HOME || path.join(os.homedir() || os.tmpdir(), ".cache")
-  return path.join(root, "opencode-dynamic-providers-v2", "models-dev.json")
+  return path.join(root, "opencode-fc-additionals-v2", "models-dev.json")
 }
 const CACHE_TTL = 6 * 60 * 60 * 1000
 const ENDPOINT_TIMEOUT = 15_000
@@ -137,7 +146,7 @@ async function loadCatalog(signal?: AbortSignal): Promise<Record<string, { model
   try {
     const timeout = AbortSignal.timeout(CATALOG_TIMEOUT)
     const res = await fetch(MODELS_DEV_URL, {
-      headers: { "User-Agent": "opencode-dynamic-custom-providers-v2" },
+      headers: { "User-Agent": "opencode-fc-additionals-v2" },
       signal: signal ? AbortSignal.any([signal, timeout]) : timeout,
     })
     if (res.ok) {
@@ -217,7 +226,13 @@ export async function fetchEndpointModels(baseURL: string, options: DiscoverOpti
   const timeout = AbortSignal.timeout(ENDPOINT_TIMEOUT)
   const signal = options.signal ? AbortSignal.any([options.signal, timeout]) : timeout
   const headers: Record<string, string> = { Accept: "application/json" }
-  if (options.apiKey) headers.Authorization = `Bearer ${options.apiKey}`
+  if (options.style === "anthropic") {
+    // Anthropic Messages-style authentication: key header plus a pinned API version.
+    if (options.apiKey) headers["x-api-key"] = options.apiKey
+    headers["anthropic-version"] = ANTHROPIC_VERSION
+  } else if (options.apiKey) {
+    headers.Authorization = `Bearer ${options.apiKey}`
+  }
 
   let target = start
   let res: Response | undefined
@@ -307,7 +322,9 @@ export async function discoverAndEnrich(baseURL: string, options: DiscoverOption
     if (secrets.length > 0 && (containsSecret(item.id, secrets) || containsSecret(id, secrets))) continue
     const meta = table.get(normalizeModelId(id))
     const caps = capabilities(item)
-    const remoteName = typeof item.name === "string" && item.name !== item.id && !containsSecret(item.name, secrets) ? item.name : undefined
+    const remoteName = typeof item.name === "string" && item.name !== item.id && !containsSecret(item.name, secrets) ? item.name
+      : typeof item.display_name === "string" && item.display_name !== item.id && !containsSecret(item.display_name, secrets) ? item.display_name
+      : undefined
     const model: EnrichedModel = {
       name: options.displayStyle === "name" ? remoteName ?? meta?.name ?? id : id,
       limit: {
@@ -349,4 +366,59 @@ export async function discoverAndEnrich(baseURL: string, options: DiscoverOption
     result[id] = model
   }
   return result
+}
+
+/**
+ * Enriches a manually specified model ID with models.dev metadata (limits, cost,
+ * capabilities), falling back to the same safe defaults as discovery. Used by the
+ * add-model flow for endpoints that do not list the model.
+ */
+export async function enrichManualModel(
+  rawID: string,
+  options: DiscoverOptions = {},
+): Promise<{ id: string; model: EnrichedModel } | { id: string; error: string }> {
+  const id = sanitizeModelId(rawID)
+  if (!id || id !== rawID.trim()) {
+    return { id, error: `Invalid model ID '${rawID}'. Use letters, digits and - _ / : . only.` }
+  }
+  if (id.includes("#")) {
+    return { id, error: `Invalid model ID '${rawID}': '#' is not allowed.` }
+  }
+  const secrets = [options.apiKey, ...(options.secrets ?? [])].filter((value): value is string => !!value)
+  if (secrets.some((secret) => containsSecret(id, secret) || containsSecret(rawID, secret))) {
+    return { id, error: "Model ID looks like a credential; it was rejected." }
+  }
+  const table = await getLookup(options.signal)
+  const meta = table.get(normalizeModelId(id))
+  const model: EnrichedModel = {
+    name: meta?.name ?? id,
+    limit: {
+      context: meta?.limit?.context ?? 128_000,
+      input: meta?.limit?.input,
+      output: meta?.limit?.output ?? 4096,
+    },
+    modalities: meta?.modalities ?? { input: ["text"], output: ["text"] },
+  }
+  if (meta) {
+    if (meta.reasoning) model.reasoning = true
+    if (meta.temperature) model.temperature = true
+    if (meta.tool_call) model.tool_call = true
+    model.attachment = meta.attachment
+    model.family = meta.family
+    model.release_date = meta.release_date
+    model.status = meta.status
+    model.cost = {
+      input: meta.cost?.input ?? 0,
+      output: meta.cost?.output ?? 0,
+      cache_read: meta.cost?.cache_read,
+      cache_write: meta.cost?.cache_write,
+    }
+  }
+  if (!model.reasoning) delete model.reasoning
+  if (!model.temperature) delete model.temperature
+  if (!model.attachment) delete model.attachment
+  if (model.family === undefined) delete model.family
+  if (model.release_date === undefined) delete model.release_date
+  if (model.status === undefined) delete model.status
+  return { id, model }
 }

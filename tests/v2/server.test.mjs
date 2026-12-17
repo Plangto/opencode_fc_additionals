@@ -1,4 +1,4 @@
-import { test, beforeEach, afterEach } from "node:test"
+﻿import { test, beforeEach, afterEach } from "node:test"
 import assert from "node:assert/strict"
 import fs from "node:fs/promises"
 import path from "node:path"
@@ -65,7 +65,7 @@ function models(host, id) {
 test("default export matches the V2 loader contract { id, setup } and is not a V1 { id, server }", () => {
   assert.equal(typeof plugin.id, "string")
   assert.equal(plugin.id, pluginID)
-  assert.equal(pluginID, "opencode-dynamic-custom-providers-v2")
+  assert.equal(pluginID, "opencode-fc-additionals-v2")
   assert.equal(typeof plugin.setup, "function")
   assert.equal("server" in plugin, false)
   assert.equal(DynamicProvidersRpc.id, RPC_ID)

@@ -1,84 +1,91 @@
-# OpenCode Dynamic Custom Providers
+﻿# OpenCode FC Additionals
 
-This plugin extends OpenCode with dynamic model discovery for OpenAI-compatible providers, enriched with metadata from [models.dev](https://models.dev).
+This plugin extends OpenCode with dynamic model discovery for OpenAI-compatible **and Anthropic-style** providers, enriched with metadata from [models.dev](https://models.dev).
+
+npm: [`@plangto/opencode_fc_additionals`](https://www.npmjs.com/package/@plangto/opencode_fc_additionals) (OpenCode V1) · [`@plangto/opencode_fc_additionals_v2`](https://www.npmjs.com/package/@plangto/opencode_fc_additionals_v2) (OpenCode V2)
 
 > **OpenCode V2:** this package targets OpenCode V1. For OpenCode V2 (`2.0.21`) install
-> [`opencode-dynamic-custom-providers-v2`](https://github.com/b3nw/opencode-dynamic-custom-providers/blob/main/packages/v2/README.md) instead:
+> [`@plangto/opencode_fc_additionals_v2`](https://github.com/Plangto/opencode-dynamic-custom-providers-update/blob/main/packages/v2/README.md) instead:
 >
 > | OpenCode | Package | Config |
 > |---|---|---|
-> | V1 (`>=1.14`) | `opencode-dynamic-custom-providers` (this package) | `"plugin"`, `provider.<id>.options.baseURL` |
-> | V2 (`2.0.21`) | `opencode-dynamic-custom-providers-v2` | `"plugins"`, `providers.<id>.settings.baseURL` |
+> | V1 (`>=1.14`) | `@plangto/opencode_fc_additionals` (this package) | `"plugin"`, `provider.<id>.options.baseURL` |
+> | V2 (`2.0.21`) | `@plangto/opencode_fc_additionals_v2` | `"plugins"`, `providers.<id>.settings.baseURL` |
 
 ## Features
 
 ### 1. Automatic Model Discovery at Startup
 The server plugin's `config` hook discovers models from any provider with a `baseURL` on every OpenCode startup. Models are always up-to-date without manual intervention.
 
-### 2. models.dev Metadata Enrichment
+### 2. OpenAI-compatible **and** Anthropic Message Style APIs
+Pick the wire protocol per provider — `openai` (OpenAI-compatible, Bearer auth) or `anthropic` (Anthropic Messages API, `x-api-key` + `anthropic-version` headers). Choose it in the `/add-provider` TUI wizard, or set `"apiStyle": "anthropic"` in the provider config. Discovery adapts its request style (auth headers, `display_name` field) automatically.
+
+### 3. models.dev Metadata Enrichment
 Discovered models are cross-referenced against the [models.dev](https://models.dev) catalog (the same source OpenCode uses natively) to enrich them with accurate context windows, output limits, costs, capabilities (tool calling, reasoning, temperature), and input/output modalities.
 
-### 3. `/add-provider` Slash Command (TUI)
+### 4. `/add-provider` Slash Command (TUI)
 An interactive TUI wizard for adding new providers:
-- Prompts for Provider ID, Base URL, and API Key
+- Prompts for Provider ID, Base URL, API Key, **API Style** (OpenAI-compatible or Anthropic Messages) and an optional display-name prefix
 - Validates inputs and checks for duplicates
 - Discovers models to confirm the endpoint works before saving
 - Writes `dynamic: true` so models are re-discovered on each startup
 
-### 4. `/reload-models` Slash Command (TUI)
-A TUI slash command (also available as `/refresh-models`) that re-discovers models from all providers with a `baseURL` without restarting OpenCode. Clears the models.dev cache and updates the live config in one step.
+### 5. `/add-model` Slash Command (TUI) — Manual Model IDs
+Add model IDs **per provider** by hand, for endpoints that do not list every model they serve:
+- Pick a provider, enter one or more model IDs (comma or space separated)
+- Each ID is validated and enriched with models.dev metadata (limits, cost, capabilities)
+- Saved to the provider's `models` in your config; discovery keeps running alongside them
 
-### 5. `add-provider` Agent Tool (Web / Desktop / TUI)
-A server-side tool the AI agent can call to add a new provider programmatically. Works in all interfaces (web, desktop, and TUI). Accepts provider ID, base URL, API key, and display style as arguments, validates the endpoint, discovers models, and persists the provider config.
+### 6. `/reload-models` Slash Command (TUI)
+A TUI slash command (also available as `/refresh-models`) that re-discovers models from all providers with a `baseURL` without restarting OpenCode. Clears the models.dev cache and updates the live config in one step. Manually added models are kept.
 
-### 6. `refresh-models` Agent Tool (Web / Desktop / TUI)
+### 7. `add-provider` Agent Tool (Web / Desktop / TUI)
+A server-side tool the AI agent can call to add a new provider programmatically. Works in all interfaces (web, desktop, and TUI). Accepts provider ID, base URL, API key, display style, API style, and name prefix as arguments, validates the endpoint, discovers models, and persists the provider config.
+
+### 8. `refresh-models` Agent Tool (Web / Desktop / TUI)
 A server-side tool the AI agent can call to re-discover models from all dynamic providers and update the live config. Clears the models.dev metadata cache, fetches `/models` from every provider with a baseURL, enriches them, and persists the updated config. Works in all interfaces without restarting.
+
+### 9. Duplicate Model ID Disambiguation
+When two providers expose the same model IDs and they collide in the model picker, give one provider a `modelPrefix` (config key on V1, plugin option on V2): its models are listed with a prefixed display name (V1) or a prefixed, provider-unique model ID (V2 — requests still send the real upstream model ID).
 
 ## Installation
 
 Install exactly one track, matching your OpenCode version. The V1 and V2 plugins have different
 package names and config keys (`"plugin"` vs `"plugins"`).
 
-### OpenCode V1 (`>=1.14`): `opencode-dynamic-custom-providers`
+### OpenCode V1 (`>=1.14`): `@plangto/opencode_fc_additionals`
 
 ```bash
-opencode plugin opencode-dynamic-custom-providers
+opencode plugin add @plangto/opencode_fc_additionals
 ```
 
-#### Alternative: Install from GitHub
-```bash
-opencode plugin git+ssh://git@github.com/b3nw/opencode-dynamic-custom-providers.git
+or add it to the `plugin` array of `opencode.json(c)`:
+
+```jsonc
+{
+  "plugin": ["@plangto/opencode_fc_additionals"]
+}
 ```
 
-#### Alternative: Local Clone (for Development)
-```bash
-git clone https://github.com/b3nw/opencode-dynamic-custom-providers
-opencode plugin ./opencode-dynamic-custom-providers
-```
-
-The GitHub and local-clone commands above install the V1 plugin only. Do not use them for OpenCode V2.
-
-### OpenCode V2 (`2.0.21`): `opencode-dynamic-custom-providers-v2`
-
-Install the V2 plugin:
+### OpenCode V2 (`2.0.21`): `@plangto/opencode_fc_additionals_v2`
 
 ```bash
-opencode plugin add opencode-dynamic-custom-providers-v2@1.0.0
+opencode plugin add @plangto/opencode_fc_additionals_v2
 ```
 
 or add it to the `plugins` array of `opencode.json(c)`:
 
 ```jsonc
 {
-  "plugins": ["opencode-dynamic-custom-providers-v2@1.0.0"]
+  "plugins": ["@plangto/opencode_fc_additionals_v2"]
 }
 ```
 
 #### Alternative: Local Clone (for Development)
 
 ```bash
-git clone https://github.com/b3nw/opencode-dynamic-custom-providers
-cd opencode-dynamic-custom-providers/packages/v2
+git clone https://github.com/Plangto/opencode-dynamic-custom-providers-update
+cd opencode-dynamic-custom-providers-update/packages/v2
 npm ci --ignore-scripts
 npm run build
 ```
@@ -88,19 +95,22 @@ file; OpenCode V2 loads `server.js`, `tui.js` and `rpc.js` from it):
 
 ```jsonc
 {
-  "plugins": ["file:///absolute/path/to/opencode-dynamic-custom-providers/packages/v2/dist/v2"]
+  "plugins": ["file:///absolute/path/to/opencode-dynamic-custom-providers-update/packages/v2/dist/v2"]
 }
 ```
 
-See the [V2 README](https://github.com/b3nw/opencode-dynamic-custom-providers/blob/main/packages/v2/README.md) for V2 configuration (`providers.<id>.settings.baseURL`).
+See the [V2 README](https://github.com/Plangto/opencode-dynamic-custom-providers-update/blob/main/packages/v2/README.md) for V2 configuration (`providers.<id>.settings.baseURL`).
 
 ## Configuration
 
 ### Adding a Provider via TUI
-Run `/add-provider` in the OpenCode TUI and follow the interactive prompts. The provider will be added with `dynamic: true` so models are discovered automatically on each startup.
+Run `/add-provider` in the OpenCode TUI and follow the interactive prompts. Choose the API style when prompted (OpenAI-compatible or Anthropic Messages). The provider will be added with `dynamic: true` so models are discovered automatically on each startup.
+
+### Adding Model IDs Manually via TUI
+Run `/add-model` in the OpenCode TUI, pick a provider, and enter one or more model IDs. They are validated, enriched with models.dev metadata, and saved to that provider's `models` in your config. `/reload-models` (or a restart) brings them into the model picker; dynamic discovery keeps running for that provider.
 
 ### Adding a Provider via the Agent (Web / Desktop)
-Ask the AI agent to add a provider. The agent will use the `add-provider` tool with the parameters you provide. For example: *"Add an OpenAI-compatible provider called my-proxy at https://api.proxy.com/v1 with API key sk-..."*
+Ask the AI agent to add a provider. The agent will use the `add-provider` tool with the parameters you provide. For example: *"Add an Anthropic-style provider called my-proxy at https://api.proxy.com/v1 with API key sk-..."*
 
 ### Adding a Provider Manually
 Add a provider to `opencode.json` with a `baseURL`. Models will be discovered automatically:
@@ -118,21 +128,42 @@ Add a provider to `opencode.json` with a `baseURL`. Models will be discovered au
 }
 ```
 
-For explicit opt-in, set `"dynamic": true`:
+For an Anthropic Messages-style endpoint, set the API style:
 
 ```json
 {
   "provider": {
     "my-proxy": {
       "name": "My Proxy",
-      "dynamic": true,
+      "apiStyle": "anthropic",
       "options": {
-        "baseURL": "https://api.proxy.com/v1"
+        "baseURL": "https://api.anthropic.com/v1"
       }
     }
   }
 }
 ```
+
+For explicit opt-in, set `"dynamic": true`.
+
+### Duplicate Model IDs Across Providers
+
+If two providers expose the same model IDs and they collide in the model picker, set a display-name
+prefix on one of them:
+
+```json
+{
+  "provider": {
+    "my-proxy": {
+      "modelPrefix": "myproxy",
+      "options": { "baseURL": "https://api.proxy.com/v1" }
+    }
+  }
+}
+```
+
+Its models are then listed as `myproxy: <model name>` (V2 additionally gives them provider-unique
+model IDs while still sending the real upstream ID to the endpoint).
 
 ### API Key Authentication
 
@@ -160,11 +191,11 @@ API keys can be set in three ways:
 ## How It Works
 
 1. On startup, the server plugin's `config` hook iterates all providers with a `baseURL`
-2. For each eligible provider (no models defined, or `dynamic: true`), it fetches `/v1/models`
+2. For each eligible provider (no models defined, or `dynamic: true`), it fetches `<baseURL>/models` with the auth style matching the provider's API style
 3. Each discovered model ID is cross-referenced against the models.dev catalog
 4. Matching models get enriched metadata (context window, costs, capabilities, modalities)
-5. Enriched models are injected into the live config before OpenCode loads providers
-6. The provider is set to use `@ai-sdk/openai-compatible` as the SDK package
+5. Enriched models are merged into the live config before OpenCode loads providers; manually added models are preserved
+6. The provider uses `@ai-sdk/openai-compatible` (or `@ai-sdk/anthropic` for Anthropic-style endpoints) as the SDK package
 
 ## Discovery Trigger
 
@@ -178,7 +209,7 @@ Providers that already have models defined in config are left unchanged unless `
 
 ### Built-in Providers Appear Alongside a Proxy
 
-Some OpenAI-compatible proxies return model IDs that overlap with OpenCode's built-in provider namespaces. If OpenCode auto-displays built-in providers you do not intend to use, suppress them with the `disabled_providers` config key. After changing config, restart OpenCode so the provider list is rebuilt.
+Some OpenAI-compatible proxies return model IDs that overlap with OpenCode's built-in provider namespaces. If OpenCode auto-displays built-in providers you do not intend to use, suppress them with the `disabled_providers` config key. After changing config, restart OpenCode so the provider list is rebuilt. If a model from your provider is hidden because another provider lists the same ID, set `modelPrefix` (see above).
 
 ## Limitations
 - **Startup latency**: Each dynamic provider adds a network request at startup (15s timeout per endpoint, plus models.dev fetch on first run)
@@ -188,10 +219,10 @@ Some OpenAI-compatible proxies return model IDs that overlap with OpenCode's bui
 ## Development
 
 ```bash
-git clone https://github.com/b3nw/opencode-dynamic-custom-providers
-cd opencode-dynamic-custom-providers
+git clone https://github.com/Plangto/opencode-dynamic-custom-providers-update
+cd opencode-dynamic-custom-providers-update
 npm ci
 npm run build
 ```
 
-CI and the tag-driven npm release process for both packages are described in [RELEASING.md](https://github.com/b3nw/opencode-dynamic-custom-providers/blob/main/RELEASING.md).
+CI and the tag-driven npm release process for both packages are described in [RELEASING.md](https://github.com/Plangto/opencode-dynamic-custom-providers-update/blob/main/RELEASING.md).

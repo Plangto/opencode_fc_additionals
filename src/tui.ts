@@ -1,16 +1,18 @@
-import type { TuiPlugin, TuiPluginApi } from "@opencode-ai/plugin/tui"
-import type { DisplayStyle } from "./discovery.js"
+﻿import type { TuiPlugin, TuiPluginApi } from "@opencode-ai/plugin/tui"
+import type { ApiStyle, DisplayStyle } from "./discovery.js"
 import type { ProviderConfig } from "./types.js"
 import {
   reloadAllProviders,
   addProvider,
   validateAddProviderParams,
   validateProviderId,
+  validateModelIds,
   persistProviderApiKey,
 } from "./commands.js"
+import { enrichManualModel } from "./discovery.js"
 import { persistProvidersToLocalConfig } from "./persist.js"
 
-export const id = "opencode-dynamic-custom-providers"
+export const id = "opencode-fc-additionals"
 
 function showPrompt(api: TuiPluginApi, title: string, placeholder?: string): Promise<string | null> {
   return new Promise((resolve) => {
@@ -165,7 +167,24 @@ export const tui: TuiPlugin = async (api: TuiPluginApi) => {
         ])
         if (!displayStyle) return
 
-        const params = { providerId, baseURL, apiKey, displayStyle, overwrite }
+        const apiStyle = await showSelect<ApiStyle>(api, "API Style", [
+          {
+            title: "OpenAI Compatible",
+            value: "openai",
+            description: "GET /v1/models, Bearer auth, chat/completions",
+          },
+          {
+            title: "Anthropic Messages",
+            value: "anthropic",
+            description: "x-api-key auth, Anthropic Messages API (e.g. api.anthropic.com/v1)",
+          },
+        ])
+        if (!apiStyle) return
+
+        const rawModelPrefix = await showPrompt(api, "Model Name Prefix (Optional)", "e.g. myproxy - disambiguates duplicate model IDs; leave empty for none")
+        const modelPrefix = rawModelPrefix?.trim() || undefined
+
+        const params = { providerId, baseURL, apiKey, displayStyle, apiStyle, modelPrefix, overwrite }
         const validationError = validateAddProviderParams(params, providers)
         if (validationError) {
           api.ui.toast({ message: validationError, variant: "error" })
@@ -195,6 +214,78 @@ export const tui: TuiPlugin = async (api: TuiPluginApi) => {
         await persistProvidersToLocalConfig(api.client, providers, [providerId])
 
         api.ui.toast({ message: result.message, variant: "success" })
+      },
+    },
+    {
+      title: "Add Model IDs",
+      value: "add-model",
+      description: "Manually add model IDs to an existing provider (saved to config, per provider)",
+      slash: {
+        name: "add-model",
+        aliases: ["add-models"],
+      },
+      onSelect: async () => {
+        const { data: config } = await api.client.config.get()
+        const providers = (config?.provider as Record<string, ProviderConfig>) ?? {}
+
+        const eligible = Object.entries(providers).filter(([, p]) => Boolean(p.options?.baseURL))
+        if (eligible.length === 0) {
+          api.ui.toast({ message: "No providers with a baseURL configured. Use /add-provider first.", variant: "warning" })
+          return
+        }
+
+        const providerId = await showSelect<string>(
+          api,
+          "Provider",
+          eligible.map(([pid, p]) => ({
+            title: pid,
+            value: pid,
+            description: `${p.options?.baseURL ?? ""}${p.models ? ` - ${Object.keys(p.models).length} model(s)` : ""}`,
+          })),
+        )
+        if (!providerId) return
+
+        const rawIDs = await showPrompt(api, "Model IDs", "Comma or space separated, e.g. claude-sonnet-4-5, gpt-5.2")
+        if (!rawIDs) return
+
+        const { valid, invalid } = validateModelIds(rawIDs.split(/[\s,]+/))
+        if (invalid.length > 0) {
+          api.ui.toast({ message: `Skipped invalid model ID(s): ${invalid.join(", ")}`, variant: "warning" })
+        }
+        if (valid.length === 0) return
+
+        const provider = providers[providerId]
+        const existing = provider.models && typeof provider.models === "object" ? (provider.models as Record<string, unknown>) : {}
+        const added: string[] = []
+        const skipped: string[] = []
+        for (const id of valid) {
+          if (id in existing) {
+            skipped.push(id)
+            continue
+          }
+          const result = await enrichManualModel(id)
+          if ("error" in result) {
+            skipped.push(`${result.id} (${result.error})`)
+            continue
+          }
+          existing[result.id] = result.model
+          added.push(result.id)
+        }
+
+        if (added.length === 0) {
+          api.ui.toast({ message: `No model was added. Skipped: ${skipped.join(", ") || "all already defined"}`, variant: "warning" })
+          return
+        }
+
+        // Manual models are config-owned: keep discovery running alongside them.
+        provider.models = existing
+        provider.dynamic = true
+        await persistProvidersToLocalConfig(api.client, providers, [providerId])
+
+        const lines = [`Added ${added.length} model(s) to '${providerId}'.`]
+        if (skipped.length > 0) lines.push(`Skipped: ${skipped.join(", ")}.`)
+        lines.push("Run /reload-models (or restart) to see them in the model picker.")
+        api.ui.toast({ message: lines.join(" "), variant: "success" })
       },
     },
   ])

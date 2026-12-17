@@ -2,23 +2,28 @@ import type { Plugin } from "@opencode/plugin"
 import type { ProviderEditor, ProviderRecord } from "@opencode/plugin/promise/provider"
 import type { IntegrationEditor } from "@opencode/plugin/promise/integration"
 import type { ModelEditor } from "@opencode/plugin/promise/model"
-import { clearModelsDevCache, discoverAndEnrich, type DisplayStyle } from "./discover.js"
+import { clearModelsDevCache, discoverAndEnrich, enrichManualModel, type ApiStyle, type DisplayStyle, type EnrichedModel } from "./discover.js"
 import { applyNativeModel, toNativeModels, type NativeModel } from "./model.js"
-import type { PluginOptions } from "./options.js"
-import { ConfigError, persistProvider, readProviders } from "./persist.js"
-import type { AddProviderResult, ProviderStatus, RefreshResult } from "./rpc.js"
+import type { PluginOptions, ProviderOptions } from "./options.js"
+import { ConfigError, persistManualModels, persistProvider, readProviders } from "./persist.js"
+import type { AddModelResult, AddProviderResult, ProviderStatus, RefreshResult } from "./rpc.js"
 import { CancelledError, SafeError, checkBaseURL, displayURL, fingerprint, isHttpUrl, safeMessage, urlSecrets } from "./secure.js"
 
-export type { AddProviderResult, ProviderStatus, RefreshResult } from "./rpc.js"
+export type { AddModelResult, AddProviderResult, ProviderStatus, RefreshResult } from "./rpc.js"
 
 export const NATIVE_PACKAGE = "@opencode/ai/providers/openai-compatible"
+/** Native Anthropic Messages-style package: same discovery, different wire protocol. */
+export const ANTHROPIC_PACKAGE = "@opencode/ai/providers/anthropic"
 
 /** Runtime packages this plugin knows how to discover for (core rewrites the AI SDK names to native). */
 const COMPATIBLE_PACKAGES = new Set([
   "",
   NATIVE_PACKAGE,
+  ANTHROPIC_PACKAGE,
   "@ai-sdk/openai-compatible",
   "aisdk:@ai-sdk/openai-compatible",
+  "@ai-sdk/anthropic",
+  "aisdk:@ai-sdk/anthropic",
 ])
 
 /** Providers with their own native discovery in OpenCode; only touched on explicit opt-in. */
@@ -60,7 +65,13 @@ export interface AddProviderInput {
   readonly baseURL: string
   readonly name?: string
   readonly apiKey?: string
+  readonly apiStyle?: ApiStyle
   readonly overwrite?: boolean
+}
+
+export interface AddModelInput {
+  readonly providerID: string
+  readonly modelIDs: readonly string[]
 }
 
 /** What the host would authenticate a provider with; see `credentialIdentity`. */
@@ -73,6 +84,8 @@ interface CredentialTarget {
 interface Candidate extends CredentialTarget {
   readonly baseURL: string
   readonly displayStyle: DisplayStyle
+  readonly style: ApiStyle
+  readonly modelPrefix?: string
   /** Source identity: normalized base URL, runtime package and integration. */
   readonly source: string
 }
@@ -124,6 +137,21 @@ function normalizeBaseURL(raw: string): string {
   return raw.trim().replace(/\/+$/, "")
 }
 
+/** Wire protocol used to discover a provider: explicit option, else derived from its package, else OpenAI-compatible. */
+function styleOf(id: string, pkg: string | undefined, opts: PluginOptions): ApiStyle {
+  const explicit = opts.providers[id]?.apiStyle
+  if (explicit) return explicit
+  return pkg !== undefined && /anthropic/.test(pkg) ? "anthropic" : "openai"
+}
+
+/** Merged per-provider options: startup options plus session overrides written by this plugin. */
+function providerOptions(options: PluginOptions, overrides: ReadonlyMap<string, ProviderOptions>, id: string): ProviderOptions | undefined {
+  const base = options.providers[id]
+  const override = overrides.get(id)
+  if (!base && !override) return undefined
+  return { ...(base ?? {}), ...(override ?? {}) }
+}
+
 function sourceOf(baseURL: string, pkg: string | undefined, integrationID: string): string {
   // The transform fills a missing package with the native one, so both mean the same source.
   return JSON.stringify([normalizeBaseURL(baseURL), pkg || NATIVE_PACKAGE, integrationID])
@@ -151,6 +179,9 @@ function checkpoint(signal: AbortSignal) {
 export function createService(host: Host, options: PluginOptions) {
   const inventory = new Map<string, Inventory>()
   const lastErrors = new Map<string, string>()
+  // Per-provider option overrides this plugin wrote during the session (e.g. `discover: true`
+  // added alongside manual models); the parsed startup options only update on plugin reload.
+  const optionOverrides = new Map<string, ProviderOptions>()
   // Eligible providers observed after the complete provider fold. Plugin fold order relative
   // to core's config provider plugin is not part of the contract, so candidates are observed
   // from the model transform (which always sees every provider transform's output).
@@ -231,7 +262,7 @@ export function createService(host: Host, options: PluginOptions) {
         ...(pkg ? { package: pkg } : {}),
         ...(settingsKey ? { settingsKey } : {}),
       })
-      const opt = options.providers[id]
+      const opt = providerOptions(options, optionOverrides, id)
       if (opt?.discover === false) continue
       if (!baseURL || !isHttpUrl(baseURL)) continue
       if (!COMPATIBLE_PACKAGES.has(record.provider.package ?? "")) continue
@@ -246,6 +277,8 @@ export function createService(host: Host, options: PluginOptions) {
         integrationID,
         ...(settingsKey ? { settingsKey } : {}),
         displayStyle: opt?.displayStyle ?? options.displayStyle,
+        style: styleOf(id, record.provider.package, options),
+        ...(opt?.modelPrefix ? { modelPrefix: opt.modelPrefix } : {}),
         source: sourceOf(baseURL, record.provider.package, integrationID),
       })
     }
@@ -292,11 +325,16 @@ export function createService(host: Host, options: PluginOptions) {
         }
         // The fold replays from initial state on every reload, so models missing from the
         // latest successful discovery are simply never re-added. Explicit config models and
-        // late config model overrides keep their precedence.
+        // late config model overrides keep their precedence. A `modelPrefix` option injects
+        // under a provider-unique ID (`<prefix>-<id>`) while `modelID` keeps the real
+        // upstream ID, so duplicate model IDs from different providers all show up in the
+        // picker and requests still send the real name.
+        const prefix = providerOptions(options, optionOverrides, id)?.modelPrefix
         const ids = new Set<string>()
         for (const model of entry.models) {
-          editor.models.update(id, model.id, (draft) => applyNativeModel(draft, model))
-          ids.add(model.id)
+          const key = prefix ? `${prefix}-${model.id}` : model.id
+          editor.models.update(id, key, (draft) => applyNativeModel(draft, model))
+          ids.add(key)
         }
         next.set(id, ids)
       }
@@ -472,7 +510,7 @@ export function createService(host: Host, options: PluginOptions) {
         baseURL !== undefined &&
         normalizeBaseURL(baseURL) === added.baseURL &&
         COMPATIBLE_PACKAGES.has(pkg) &&
-        (models === 0 || options.providers[id]?.discover === true)
+        (models === 0 || providerOptions(options, optionOverrides, id)?.discover === true)
       if (!same) {
         retirePending(id)
         retired = true
@@ -484,7 +522,7 @@ export function createService(host: Host, options: PluginOptions) {
   /** Whether any injected provider's ownership depends on what config alone defines. */
   function needsOwnershipProbe(): boolean {
     if (pending.size > 0) return true
-    for (const id of inventory.keys()) if (options.providers[id]?.discover !== true) return true
+    for (const id of inventory.keys()) if (providerOptions(options, optionOverrides, id)?.discover !== true) return true
     return false
   }
 
@@ -614,9 +652,12 @@ export function createService(host: Host, options: PluginOptions) {
 
   function status(): ProviderStatus[] {
     const ids = new Set([...candidates.keys(), ...pending.keys()])
+    // Providers that exist in config with a base URL but are not (yet) eligible still
+    // belong in the TUI provider pickers (e.g. /add-model).
+    for (const [id, fact] of facts) if (fact.baseURL) ids.add(id)
     return [...ids].sort().map((id) => {
       const entry = inventory.get(id)
-      const baseURL = candidates.get(id)?.baseURL ?? pending.get(id)?.baseURL ?? ""
+      const baseURL = candidates.get(id)?.baseURL ?? pending.get(id)?.baseURL ?? facts.get(id)?.baseURL ?? ""
       const error = lastErrors.get(id)
       return {
         id,
@@ -643,6 +684,7 @@ export function createService(host: Host, options: PluginOptions) {
           ...(credential.key ? { apiKey: credential.key } : {}),
           signal,
           displayStyle: candidate.displayStyle,
+          style: candidate.style,
           secrets: secrets.filter((value): value is string => !!value),
         }),
       )
@@ -773,7 +815,7 @@ export function createService(host: Host, options: PluginOptions) {
     if (!checked.ok) return { ok: false, code: "invalid", message: checked.message }
     const baseURL = normalizeBaseURL(checked.url.href)
     const targetOrigin = checked.url.origin
-    const opt = options.providers[id]
+    const opt = providerOptions(options, optionOverrides, id)
     if (opt?.discover === false) {
       return { ok: false, code: "invalid", message: `Dynamic discovery is disabled for '${id}' in the plugin options.` }
     }
@@ -888,6 +930,8 @@ export function createService(host: Host, options: PluginOptions) {
     checkpoint(signal)
 
     const secrets = [apiKey, input.apiKey, target.settingsKey]
+    // Wire protocol: explicit input wins, else the provider's configured package, else OpenAI-compatible.
+    const style: ApiStyle = input.apiStyle ?? styleOf(id, isRecord(fileEntry) && typeof fileEntry.package === "string" ? fileEntry.package : undefined, options)
     let models: NativeModel[]
     try {
       models = toNativeModels(
@@ -895,6 +939,7 @@ export function createService(host: Host, options: PluginOptions) {
           ...(apiKey ? { apiKey } : {}),
           signal,
           displayStyle: opt?.displayStyle ?? options.displayStyle,
+          style,
           secrets: secrets.filter((value): value is string => !!value),
         }),
       )
@@ -921,7 +966,12 @@ export function createService(host: Host, options: PluginOptions) {
       const result = await persistProvider(
         directory,
         id,
-        { name: input.name?.trim() || undefined, package: NATIVE_PACKAGE, baseURL },
+        {
+          name: input.name?.trim() || undefined,
+          // New entries get the package matching the chosen wire protocol; existing entries keep theirs.
+          package: style === "anthropic" ? ANTHROPIC_PACKAGE : NATIVE_PACKAGE,
+          baseURL,
+        },
         // The file entry must still be exactly what this operation started from.
         { overwrite: input.overwrite, signal, expect: { entry: fileEntry } },
       )
@@ -940,7 +990,11 @@ export function createService(host: Host, options: PluginOptions) {
       message: `Cancelled after '${id}' was saved to ${configPath}; ${step} OpenCode picks it up on its next config reload.`,
     })
     if (signal.aborted) return saved("the API key was not stored and models were not loaded.")
-    const source = sourceOf(baseURL, NATIVE_PACKAGE, target.integrationID)
+    // The source of what was written: a new entry carries the chosen protocol's package,
+    // an existing entry keeps its own package (see persist).
+    const savedPackage = isRecord(fileEntry) && typeof fileEntry.package === "string" ? fileEntry.package : style === "anthropic" ? ANTHROPIC_PACKAGE : NATIVE_PACKAGE
+    const savedSource = sourceOf(baseURL, savedPackage, target.integrationID)
+    const source = savedSource
     const changedAfterSave = (): AddProviderResult => ({
       ok: false,
       code: "conflict",
@@ -954,8 +1008,6 @@ export function createService(host: Host, options: PluginOptions) {
       // Compared by URL: an existing provider keeps its own (compatible) package on update.
       return fact?.baseURL !== undefined && normalizeBaseURL(fact.baseURL) === baseURL && (!candidate || normalizeBaseURL(candidate.baseURL) === baseURL)
     }
-    // The source of what was written: an existing entry keeps its own package (see persist).
-    const savedSource = sourceOf(baseURL, isRecord(fileEntry) && typeof fileEntry.package === "string" ? fileEntry.package : NATIVE_PACKAGE, target.integrationID)
     /** Whether the project file still holds exactly the written source, without explicit models. */
     const fileSaved = async () => {
       try {
@@ -1113,6 +1165,107 @@ export function createService(host: Host, options: PluginOptions) {
   }
 
   /**
+   * Manually adds model IDs to an existing provider, writing them into the project config
+   * (`providers.<id>.models`) enriched with models.dev metadata. Manual models are
+   * config-owned: they work even with discovery disabled, and when this config declares the
+   * plugin, the provider is opted into `discover: true` so discovery keeps running alongside.
+   */
+  async function addModelLocked(input: AddModelInput, signal: AbortSignal): Promise<AddModelResult> {
+    const idError = validateProviderId(input.providerID)
+    if (idError) return { ok: false, code: "invalid", message: idError }
+    const id = input.providerID
+    const rawIDs = [...new Set(input.modelIDs.map((value) => value.trim()).filter((value) => value.length > 0))]
+    if (rawIDs.length === 0) {
+      return { ok: false, code: "invalid", message: "No model IDs given. Enter at least one model ID." }
+    }
+
+    await ensureObserved(signal)
+    await ensureOwnership(signal)
+    const directory = host.location.directory
+    let entry: unknown
+    try {
+      entry = (await readProviders(directory))[id]
+    } catch (error) {
+      return { ok: false, code: "config_error", message: safeMessage(error) }
+    }
+    checkpoint(signal)
+    if (entry === undefined || !isRecord(entry)) {
+      return { ok: false, code: "invalid", message: `Provider '${id}' does not exist in this project's config. Add it with /add-provider first.` }
+    }
+
+    const existingModels = isRecord(entry.models) ? Object.keys(entry.models) : []
+    const added: string[] = []
+    const skipped: string[] = []
+    const models: Record<string, EnrichedModel> = {}
+    let lookupError: string | undefined
+    for (const raw of rawIDs) {
+      checkpoint(signal)
+      const result = await enrichManualModel(raw, { signal })
+      if ("error" in result) {
+        skipped.push(`${result.id} (${result.error})`)
+        lookupError = result.error
+        continue
+      }
+      if (existingModels.includes(result.id) || added.includes(result.id)) {
+        skipped.push(`${result.id} (already defined)`)
+        continue
+      }
+      models[result.id] = result.model
+      added.push(result.id)
+    }
+
+    if (added.length === 0) {
+      return {
+        ok: false,
+        code: "invalid",
+        message: `No model was added.${lookupError ? ` Last error: ${lookupError}` : ""}${skipped.length > 0 ? ` Skipped: ${skipped.join(", ")}.` : ""}`,
+      }
+    }
+
+    let configPath: string
+    let discoveryKept: boolean
+    try {
+      const result = await persistManualModels(directory, id, models, { signal })
+      configPath = result.path
+      discoveryKept = result.pluginConfigured
+      // Honor the option this plugin just wrote without waiting for a plugin reload.
+      if (discoveryKept) optionOverrides.set(id, { ...optionOverrides.get(id), discover: true })
+    } catch (error) {
+      if (signal.aborted || error instanceof ConfigError && error.code === "cancelled") throw new CancelledError()
+      return { ok: false, code: "config_error", message: safeMessage(error) }
+    }
+    if (signal.aborted) {
+      return { ok: false, code: "cancelled", message: `Cancelled after the model(s) were saved to ${configPath}; OpenCode picks them up on its next config reload.` }
+    }
+
+    // Reload so the config fold serves the new models immediately.
+    try {
+      await reloadHost(signal)
+    } catch (error) {
+      if (!(error instanceof CancelledError)) throw error
+      return { ok: false, code: "cancelled", message: `Cancelled after the model(s) were saved to ${configPath}.` }
+    }
+
+    const lines = [`Added ${added.length} model(s) to '${id}' in ${configPath}.`]
+    if (skipped.length > 0) lines.push(`Skipped: ${skipped.join(", ")}.`)
+    if (!discoveryKept) {
+      lines.push(
+        `Note: manual models make '${id}' config-owned, so dynamic discovery stops for it. ` +
+          `To keep both, add "discover": true for '${id}' under this plugin's options (plugins[].options.providers).`,
+      )
+    }
+    return { ok: true, message: lines.join(" "), added, skipped, configPath, discoveryKept }
+  }
+  function addModel(input: AddModelInput, call: CallOptions = {}): Promise<AddModelResult> {
+    const signal = link(call.signal)
+    return serialize(
+      signal,
+      () => addModelLocked(input, signal),
+      () => ({ ok: false, code: "cancelled", message: "Cancelled: the request was aborted or the plugin was unloaded. Nothing was saved." }),
+    )
+  }
+
+  /**
    * OpenCode's config changed (any layer). Its own config plugin reloads in response, and that
    * fold may interleave with one of this plugin's reloads (where it would count as self), so
    * ownership is re-checked now and once more shortly after, independent of fold timing.
@@ -1155,6 +1308,7 @@ export function createService(host: Host, options: PluginOptions) {
     observeModels,
     refresh,
     addProvider,
+    addModel,
     status,
     /** Starts the one startup discovery and credential change tracking. */
     start() {

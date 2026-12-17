@@ -1,12 +1,12 @@
-import type { Plugin } from "@opencode/plugin"
+﻿import type { Plugin } from "@opencode/plugin"
 import { parseOptions } from "./options.js"
 import { DynamicProvidersRpc } from "./rpc.js"
-import { createService, legacyEnvName, type AddProviderInput, type RefreshResult } from "./service.js"
+import { createService, legacyEnvName, type AddModelInput, type AddProviderInput, type RefreshResult } from "./service.js"
 
-export const id = "opencode-dynamic-custom-providers-v2"
+export const id = "opencode-fc-additionals-v2"
 
 export { DynamicProvidersRpc, RPC_ID } from "./rpc.js"
-export type { AddProviderResult, ProviderStatus, RefreshResult } from "./rpc.js"
+export type { AddModelResult, AddProviderResult, ProviderStatus, RefreshResult } from "./rpc.js"
 
 function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === "object" && value !== null && !Array.isArray(value)
@@ -16,6 +16,10 @@ function optionalString(value: unknown): string | undefined {
   return typeof value === "string" ? value : undefined
 }
 
+function optionalApiStyle(value: unknown): "openai" | "anthropic" | undefined {
+  return value === "openai" || value === "anthropic" ? value : undefined
+}
+
 export function parseAddProviderInput(raw: unknown, allowApiKey: boolean): AddProviderInput | string {
   if (!isRecord(raw)) return "Invalid input: expected an object."
   const providerID = optionalString(raw.providerID)?.trim()
@@ -23,13 +27,24 @@ export function parseAddProviderInput(raw: unknown, allowApiKey: boolean): AddPr
   if (!providerID) return "Invalid input: providerID is required."
   if (!baseURL) return "Invalid input: baseURL is required."
   const apiKey = allowApiKey ? optionalString(raw.apiKey) : undefined
+  const apiStyle = optionalApiStyle(raw.apiStyle)
   return {
     providerID,
     baseURL,
     name: optionalString(raw.name),
     ...(apiKey ? { apiKey } : {}),
+    ...(apiStyle ? { apiStyle } : {}),
     overwrite: raw.overwrite === true,
   }
+}
+
+export function parseAddModelInput(raw: unknown): AddModelInput | string {
+  if (!isRecord(raw)) return "Invalid input: expected an object."
+  const providerID = optionalString(raw.providerID)?.trim()
+  const modelIDs = Array.isArray(raw.modelIDs) ? raw.modelIDs.filter((value): value is string => typeof value === "string") : []
+  if (!providerID) return "Invalid input: providerID is required."
+  if (modelIDs.length === 0) return "Invalid input: at least one model ID is required."
+  return { providerID, modelIDs }
 }
 
 export function formatRefresh(result: RefreshResult): string {
@@ -76,7 +91,7 @@ const setup: Plugin.Plugin["setup"] = async (ctx) => {
     tools.add({
       name: "add-provider",
       description:
-        "Add an OpenAI-compatible provider with dynamic model discovery to this project's opencode.json(c). " +
+        "Add an OpenAI-compatible or Anthropic-style provider with dynamic model discovery to this project's opencode.json(c). " +
         "Validates the endpoint and discovers models before saving. Does not accept API keys. A new provider is " +
         "added credential-free, and only on an origin that is already configured for a dynamic provider (or listed " +
         "in the plugin option agentOrigins); updating an existing provider on its same approved origin uses that " +
@@ -87,8 +102,9 @@ const setup: Plugin.Plugin["setup"] = async (ctx) => {
         type: "object",
         properties: {
           providerID: { type: "string", description: "Unique provider ID (alphanumeric, hyphens, underscores only)" },
-          baseURL: { type: "string", description: "Base URL of the OpenAI-compatible API (e.g. https://api.example.com/v1)" },
+          baseURL: { type: "string", description: "Base URL of the API endpoint (e.g. https://api.example.com/v1)" },
           name: { type: "string", description: "Display name (optional)" },
+          apiStyle: { type: "string", enum: ["openai", "anthropic"], description: "Wire protocol: 'openai' (default, OpenAI-compatible) or 'anthropic' (Anthropic Messages API)" },
           overwrite: { type: "boolean", description: "Update the base URL (same origin only) if the provider already exists (default: false)" },
         },
         required: ["providerID", "baseURL"],
@@ -121,6 +137,11 @@ const setup: Plugin.Plugin["setup"] = async (ctx) => {
       const parsed = parseAddProviderInput(input, true)
       if (typeof parsed === "string") return { ok: false, code: "invalid", message: parsed }
       return service.addProvider(parsed, { caller: "user", signal: context?.signal })
+    },
+    addModel: async (input, context) => {
+      const parsed = parseAddModelInput(input)
+      if (typeof parsed === "string") return { ok: false, code: "invalid", message: parsed }
+      return service.addModel(parsed, { signal: context?.signal })
     },
   })
 

@@ -1,6 +1,6 @@
-# Changelog
+﻿# Changelog
 
-All notable changes to `opencode-dynamic-custom-providers-v2` are documented here.
+All notable changes to `@plangto/opencode_fc_additionals_v2` are documented here.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
@@ -10,8 +10,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### Added
 - OpenCode V2 plugin (`@opencode/plugin` 2.0.21 Promise API) with separate `./server`, `./tui` and `./rpc` entrypoints.
 - Native provider/model transforms: discovered models are mapped to V2 `Model.Info` (capabilities, limits, cost tiers with cache pricing, release time, status) with models.dev enrichment.
+- **API style support**: `apiStyle` plugin option (`"openai"` default / `"anthropic"`) and the `apiStyle` argument on `/add-provider`, RPC `addProvider` and the `add-provider` agent tool; Anthropic-style packages (`@opencode/ai/providers/anthropic`, `@ai-sdk/anthropic`) are discovered with the Anthropic Messages wire protocol (`x-api-key` + `anthropic-version`, `display_name`).
+- **`/add-model` TUI command** (alias `/add-models`, RPC `addModel`): manually add model IDs per provider; IDs are validated, enriched with models.dev metadata and written to `providers.<id>.models` in the project config (transactional, comment-preserving). When the config declares this plugin, the provider is opted into `options.providers.<id>.discover = true` in the same write so discovery keeps running alongside the manual models.
+- **`modelPrefix` plugin option**: injects a provider's models under `<prefix>-<modelID>` (unique per provider) while requests still send the real upstream model ID — fixes duplicate model IDs from different providers not showing up or being ambiguous in the model picker.
+- Package and repository renamed: npm `@plangto/opencode_fc_additionals_v2`, repo `Plangto/opencode-dynamic-custom-providers-update`.
 - Startup and on-eligibility discovery with last-good inventory retention on outages/empty responses and stale-ID removal on successful refresh; no polling.
-- `refresh-models` and `add-provider` agent tools and the `opencode-dynamic-custom-providers-v2` RPC service (`status`, `refresh`, `addProvider`).
+- `refresh-models` and `add-provider` agent tools and the `@plangto/opencode_fc_additionals_v2` RPC service (`status`, `refresh`, `addProvider`).
 - Integration auth: key + legacy `OPENCODE_LOCAL_<ID>_API_KEY` env methods, credential resolution for discovery, key storage via `integration.connect.key`.
 - TUI `/add-provider` wizard and `/reload-models` (`/refresh-models`) commands over RPC.
 - JSONC-safe, atomic persistence of `providers.<id>` into the project `opencode.json(c)`, locked on the real config path across aliases and processes, with conflict detection against other writers.

@@ -1,6 +1,6 @@
 import { isValidUrl } from "./security.js"
 
-import type { DisplayStyle } from "./discovery.js"
+import type { ApiStyle, DisplayStyle } from "./discovery.js"
 
 export interface ProviderConfig {
   name?: string
@@ -8,6 +8,13 @@ export interface ProviderConfig {
   api?: string
   dynamic?: boolean
   displayStyle?: DisplayStyle
+  /** Wire protocol used for discovery (default `openai`). */
+  apiStyle?: ApiStyle
+  /**
+   * Prefix for discovered models' display names, e.g. `"myproxy"` shows "myproxy: gpt-4o".
+   * Use it when two providers expose the same model IDs and the duplicates are ambiguous.
+   */
+  modelPrefix?: string
   options?: {
     baseURL?: string
     apiKey?: string

@@ -1,4 +1,4 @@
-# Changelog
+﻿# Changelog
 
 All notable changes to this project will be documented in this file.
 
@@ -8,7 +8,17 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ## [Unreleased]
 
 ### Added
-- OpenCode V2 support ships as a separate package, `opencode-dynamic-custom-providers-v2`, in `packages/v2` (see its README and CHANGELOG). This package remains the OpenCode V1 plugin.
+- Anthropic Messages API style: choose `openai` (OpenAI-compatible) or `anthropic` wire protocol per provider — in the `/add-provider` TUI wizard, the `add-provider` agent tool, or provider config (`apiStyle`). Anthropic-style discovery authenticates with `x-api-key` + `anthropic-version` and reads `display_name`.
+- `/add-model` TUI command (aliases `/add-models`): manually add model IDs per provider; IDs are validated, enriched with models.dev metadata and saved to the provider's `models` in config. Discovery keeps running alongside (`dynamic: true` is set automatically).
+- `modelPrefix` provider config key: prefixes discovered models' display names so duplicate model IDs from different providers stay distinguishable in the model picker.
+
+### Changed
+- Discovery now MERGES into a provider's `models` instead of replacing them: manually added models survive every discovery and reload.
+- Provider endpoint requests use `Accept: application/json` auth styles per API style; Anthropic-style endpoints list models via `display_name`.
+
+### Added (renamed package)
+- Package and repository renamed: npm `@plangto/opencode_fc_additionals`, repo `Plangto/opencode-dynamic-custom-providers-update` (previously `b3nw/opencode-dynamic-custom-providers`).
+- OpenCode V2 support ships as a separate package, `@plangto/opencode_fc_additionals_v2`, in `packages/v2` (see its README and CHANGELOG). This package remains the OpenCode V1 plugin.
 
 ### Security
 - Model discovery now keeps the `/models` request on the base URL's origin. Before, a base URL path starting with `//` (for example `https://host//other.host/v1`) sent the request and API key to `other.host`.

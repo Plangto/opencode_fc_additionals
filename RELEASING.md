@@ -5,11 +5,11 @@ This repository publishes two independent, unscoped, public npm packages to
 
 | Track | Directory | Package | Targets | Source | Release tag |
 |---|---|---|---|---|---|
-| V1 | `/` | `opencode-dynamic-custom-providers` (`2.x`) | OpenCode V1 | `src/*.ts` (excludes `src/v2`) | `v1-plugin-v<version>` |
-| V2 | `packages/v2` | `opencode-dynamic-custom-providers-v2` (`1.x`) | OpenCode V2 (`@opencode/plugin` 2.0.21) | `src/v2/*.ts` only | `v2-plugin-v<version>` |
+| V1 | `/` | `@plangto/opencode_fc_additionals` (`2.x`) | OpenCode V1 | `src/*.ts` (excludes `src/v2`) | `v1-plugin-v<version>` |
+| V2 | `packages/v2` | `@plangto/opencode_fc_additionals_v2` (`1.x`) | OpenCode V2 (`@opencode/plugin` 2.0.21) | `src/v2/*.ts` only | `v2-plugin-v<version>` |
 
 Each package has its own version line, changelog, lockfile and `latest` dist-tag. Never move
-`latest` of `opencode-dynamic-custom-providers` to a V2-only build: unpinned V1 users would break.
+`latest` of `@plangto/opencode_fc_additionals` to a V2-only build: unpinned V1 users would break.
 Nothing is published to GitHub Packages, PyPI or any other registry, and no names are reserved
 ahead of time.
 
@@ -45,13 +45,13 @@ node --test scripts/ci/release.test.mjs
 
 npm ci --ignore-scripts && npm test
 node scripts/ci/release.mjs pack --track v1 --out-dir /tmp/pack-v1
-node scripts/ci/release.mjs verify-tarball --track v1 --tarball /tmp/pack-v1/opencode-dynamic-custom-providers-<version>.tgz
-node scripts/ci/release.mjs verify-consumer --track v1 --tarball /tmp/pack-v1/opencode-dynamic-custom-providers-<version>.tgz
+node scripts/ci/release.mjs verify-tarball --track v1 --tarball /tmp/pack-v1/@plangto/opencode_fc_additionals-<version>.tgz
+node scripts/ci/release.mjs verify-consumer --track v1 --tarball /tmp/pack-v1/@plangto/opencode_fc_additionals-<version>.tgz
 
 (cd packages/v2 && npm ci --ignore-scripts && npm run typecheck && npm test)
 node scripts/ci/release.mjs pack --track v2 --out-dir /tmp/pack-v2
-node scripts/ci/release.mjs verify-tarball --track v2 --tarball /tmp/pack-v2/opencode-dynamic-custom-providers-v2-<version>.tgz
-node scripts/ci/release.mjs verify-consumer --track v2 --tarball /tmp/pack-v2/opencode-dynamic-custom-providers-v2-<version>.tgz
+node scripts/ci/release.mjs verify-tarball --track v2 --tarball /tmp/pack-v2/@plangto/opencode_fc_additionals_v2-<version>.tgz
+node scripts/ci/release.mjs verify-consumer --track v2 --tarball /tmp/pack-v2/@plangto/opencode_fc_additionals_v2-<version>.tgz
 ```
 
 `pack` uses `npm pack --ignore-scripts`, so the tarball holds the build the tests just ran
@@ -124,7 +124,7 @@ they are configured in GitHub; npm trusts the workflow only after it is configur
 ### GitHub (repository → Settings)
 
 1. **Environments** → create `npm-release-v1` and `npm-release-v2`. For each:
-   - *Required reviewers*: add the maintainer(s) who approve releases (`b3nw`).
+   - *Required reviewers*: add the maintainer(s) who approve releases (`Plangto`).
    - *Deployment branches and tags*: **Selected branches and tags** → add a **tag** rule
      `v1-plugin-v*` (for `npm-release-v1`) or `v2-plugin-v*` (for `npm-release-v2`). No branch rules.
    - Add no secrets.
@@ -139,8 +139,8 @@ One GitHub Actions trusted publisher per package (fields are case-sensitive):
 
 | Package | Organization or user | Repository | Workflow filename | Environment |
 |---|---|---|---|---|
-| `opencode-dynamic-custom-providers` | `b3nw` | `opencode-dynamic-custom-providers` | `publish.yml` | `npm-release-v1` |
-| `opencode-dynamic-custom-providers-v2` | `b3nw` | `opencode-dynamic-custom-providers` | `publish.yml` | `npm-release-v2` |
+| `@plangto/opencode_fc_additionals` | `Plangto` | `Plangto/opencode-dynamic-custom-providers-update` | `publish.yml` | `npm-release-v1` |
+| `@plangto/opencode_fc_additionals_v2` | `Plangto` | `Plangto/opencode-dynamic-custom-providers-update` | `publish.yml` | `npm-release-v2` |
 
 - **Allowed actions**: publishers created after 2026-09-03 only allow `npm stage publish` by default.
   This workflow uses direct `npm publish`, so explicitly allow **npm publish**. (Leave dist-tag
@@ -150,7 +150,7 @@ One GitHub Actions trusted publisher per package (fields are case-sensitive):
   expires (delete and recreate it, then release again).
 - npm does not validate the configuration when saved; mistakes show up as `ENEEDAUTH` at publish.
 - `repository.url` in each `package.json` must stay
-  `git+https://github.com/b3nw/opencode-dynamic-custom-providers.git` (provenance is checked against
+  `git+https://github.com/Plangto/opencode-dynamic-custom-providers-update.git` (provenance is checked against
   it; the helper enforces this).
 - After the first OIDC release works: package → Settings → Publishing access → *Require two-factor
   authentication and disallow tokens*, and revoke unused automation tokens.
@@ -161,28 +161,28 @@ workflow pins Node 24.21.0 / npm 11.19.0). The repository is public, so npm atta
 ### Bootstrap: first V2 publish
 
 A trusted publisher can only be configured for a package that already exists on npm.
-`opencode-dynamic-custom-providers` exists, so its publisher can be configured right before its
-first workflow release (mind the 2-day window). `opencode-dynamic-custom-providers-v2` does not
+`@plangto/opencode_fc_additionals` exists, so its publisher can be configured right before its
+first workflow release (mind the 2-day window). `@plangto/opencode_fc_additionals_v2` does not
 exist yet: its first version needs one authenticated publish by the owner. Publish the tarball the
 workflow verified rather than a local rebuild:
 
 1. Configure the `npm-release-v2` environment with required reviewers first (so the publish job
    waits instead of failing).
 2. Merge the release commit to `main`, then tag and push it: `git tag -a v2-plugin-v1.0.0 -m
-   "opencode-dynamic-custom-providers-v2 1.0.0" <merge-commit> && git push origin v2-plugin-v1.0.0`.
+   "@plangto/opencode_fc_additionals_v2 1.0.0" <merge-commit> && git push origin v2-plugin-v1.0.0`.
 3. When `verify` is green and `publish-v2` waits for approval, download the verified tarball and
    check it against the SHA-256 printed by the `Pack once` step:
 
    ```bash
    gh run download <run-id> -n npm-release-tarball -D /tmp/v2-bootstrap
-   sha256sum /tmp/v2-bootstrap/opencode-dynamic-custom-providers-v2-1.0.0.tgz
-   node scripts/ci/release.mjs verify-tarball --track v2 --tarball /tmp/v2-bootstrap/opencode-dynamic-custom-providers-v2-1.0.0.tgz
+   sha256sum /tmp/v2-bootstrap/@plangto/opencode_fc_additionals_v2-1.0.0.tgz
+   node scripts/ci/release.mjs verify-tarball --track v2 --tarball /tmp/v2-bootstrap/@plangto/opencode_fc_additionals_v2-1.0.0.tgz
    ```
 
 4. Publish it from the owner's logged-in npm account (interactive 2FA):
 
    ```bash
-   npm publish /tmp/v2-bootstrap/opencode-dynamic-custom-providers-v2-1.0.0.tgz --access public \
+   npm publish /tmp/v2-bootstrap/@plangto/opencode_fc_additionals_v2-1.0.0.tgz --access public \
      --tag latest --registry https://registry.npmjs.org/ --ignore-scripts
    ```
 
@@ -202,9 +202,9 @@ V1 (repository root):
 ```bash
 npm version 2.3.0 --no-git-tag-version          # updates package.json + package-lock.json
 # edit CHANGELOG.md: move [Unreleased] under [2.3.0] - YYYY-MM-DD
-git commit -am "chore(release): opencode-dynamic-custom-providers 2.3.0"
+git commit -am "chore(release): @plangto/opencode_fc_additionals 2.3.0"
 # open PR, wait for CI, merge to main, then on the merged commit:
-git tag -a v1-plugin-v2.3.0 -m "opencode-dynamic-custom-providers 2.3.0" <merge-commit>
+git tag -a v1-plugin-v2.3.0 -m "@plangto/opencode_fc_additionals 2.3.0" <merge-commit>
 git push origin v1-plugin-v2.3.0
 ```
 
@@ -213,15 +213,15 @@ V2 (`packages/v2`):
 ```bash
 (cd packages/v2 && npm version 1.1.0 --no-git-tag-version)   # updates packages/v2 package.json + lock
 # edit packages/v2/CHANGELOG.md
-git commit -am "chore(release): opencode-dynamic-custom-providers-v2 1.1.0"
+git commit -am "chore(release): @plangto/opencode_fc_additionals_v2 1.1.0"
 # PR, CI, merge, then:
-git tag -a v2-plugin-v1.1.0 -m "opencode-dynamic-custom-providers-v2 1.1.0" <merge-commit>
+git tag -a v2-plugin-v1.1.0 -m "@plangto/opencode_fc_additionals_v2 1.1.0" <merge-commit>
 git push origin v2-plugin-v1.1.0
 ```
 
 Prereleases use a SemVer prerelease version and publish to `next`, never `latest`:
 `npm version 1.2.0-beta.1 --no-git-tag-version` → tag `v2-plugin-v1.2.0-beta.1`. Install with
-`npm install opencode-dynamic-custom-providers-v2@next`.
+`npm install @plangto/opencode_fc_additionals_v2@next`.
 
 Before tagging, the manual CI run (`Actions → CI → Run workflow`, `release_tag` =
 `v2-plugin-v1.1.0`) checks the planned tag without publishing. Approve the `npm-release-v*`
@@ -257,7 +257,7 @@ deployment when the `verify` job is green.
 
 Beyond CI, load the exact tarball in the targeted host: in an isolated HOME, reference it as
 `"plugins": ["file:/abs/path.tgz"]` and run `opencode serve` (`@opencode/cli` of the targeted
-version); `GET /api/plugin` must show `opencode-dynamic-custom-providers-v2` `active` with `server`,
+version); `GET /api/plugin` must show `@plangto/opencode_fc_additionals_v2` `active` with `server`,
 `tui`, `rpc` features, and the TUI `/plugins` dialog must not list a failed TUI plugin.
 
 ## Retargeting a new OpenCode V2 release

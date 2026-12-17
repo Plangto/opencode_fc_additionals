@@ -1,5 +1,5 @@
-{
-  "name": "opencode-dynamic-custom-providers-v2",
+﻿{
+  "name": "@plangto/opencode_fc_additionals_v2",
   "version": "1.0.0",
   "description": "Dynamic model discovery for OpenAI-compatible providers in OpenCode V2 (@opencode/plugin 2.0.21) with models.dev enrichment",
   "type": "module",
@@ -49,7 +49,7 @@
   "license": "MIT",
   "repository": {
     "type": "git",
-    "url": "git+https://github.com/b3nw/opencode-dynamic-custom-providers.git",
+    "url": "git+https://github.com/Plangto/opencode-dynamic-custom-providers-update.git",
     "directory": "packages/v2"
   },
   "dependencies": {

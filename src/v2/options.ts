@@ -1,10 +1,18 @@
-import type { DisplayStyle } from "./discover.js"
+import type { ApiStyle, DisplayStyle } from "./discover.js"
 
 /** Per-provider plugin-owned options, configured under the plugin entry's `options.providers`. */
 export interface ProviderOptions {
   /** `true` opts a provider in even if it has explicit models; `false` opts it out entirely. */
   readonly discover?: boolean
   readonly displayStyle?: DisplayStyle
+  /** Wire protocol used for discovery (default: derived from the provider package, else `openai`). */
+  readonly apiStyle?: ApiStyle
+  /**
+   * Prefix for injected model IDs, e.g. `"myproxy"` injects `myproxy-gpt-4o` while requests
+   * still send the real upstream ID. Use it when two providers expose the same model IDs and
+   * the duplicates do not all show up in the model picker.
+   */
+  readonly modelPrefix?: string
 }
 
 export interface PluginOptions {
@@ -20,6 +28,17 @@ export interface PluginOptions {
 
 function displayStyle(value: unknown): DisplayStyle | undefined {
   return value === "slug" || value === "name" ? value : undefined
+}
+
+function apiStyle(value: unknown): ApiStyle | undefined {
+  return value === "openai" || value === "anthropic" ? value : undefined
+}
+
+/** Model-ID prefix: short, safe for model references, and clearly separated. */
+function modelPrefix(value: unknown): string | undefined {
+  if (typeof value !== "string") return undefined
+  const trimmed = value.trim()
+  return /^[a-zA-Z0-9_-]{1,32}$/.test(trimmed) ? trimmed : undefined
 }
 
 function isRecord(value: unknown): value is Record<string, unknown> {
@@ -50,6 +69,8 @@ export function parseOptions(raw: unknown): PluginOptions {
       providers[id] = {
         ...(typeof value.discover === "boolean" ? { discover: value.discover } : {}),
         ...(displayStyle(value.displayStyle) ? { displayStyle: displayStyle(value.displayStyle) } : {}),
+        ...(apiStyle(value.apiStyle) ? { apiStyle: apiStyle(value.apiStyle) } : {}),
+        ...(modelPrefix(value.modelPrefix) ? { modelPrefix: modelPrefix(value.modelPrefix) } : {}),
       }
     }
   }

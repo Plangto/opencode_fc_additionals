@@ -4,7 +4,7 @@ import { server } from "../dist/server.js"
 
 const originalFetch = globalThis.fetch
 
-test("server config discovery replaces stale dynamic provider models", async () => {
+test("server config discovery merges discovered models and keeps manually added ones", async () => {
   globalThis.fetch = async (url) => {
     const value = String(url)
     if (value === "https://models.dev/api.json") {
@@ -40,7 +40,7 @@ test("server config discovery replaces stale dynamic provider models", async () 
 
     await plugin.config(config)
 
-    assert.deepStrictEqual(Object.keys(config.provider.custom.models), ["fresh-model"])
+    assert.deepStrictEqual(Object.keys(config.provider.custom.models), ["stale-model", "fresh-model"])
   } finally {
     globalThis.fetch = originalFetch
   }

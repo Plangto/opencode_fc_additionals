@@ -1,4 +1,4 @@
-#!/usr/bin/env node
+﻿#!/usr/bin/env node
 // CI/release helper for the two independent npm packages in this repository.
 // Node stdlib only: it runs before (and independently of) any dependency install.
 //
@@ -19,7 +19,7 @@ import { fileURLToPath, pathToFileURL } from "node:url"
 import { gunzipSync } from "node:zlib"
 
 export const REPO_ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "../..")
-export const REPOSITORY_URL = "git+https://github.com/b3nw/opencode-dynamic-custom-providers.git"
+export const REPOSITORY_URL = "git+https://github.com/Plangto/opencode-dynamic-custom-providers-update.git"
 
 // The only two publishable units. Anything not listed here can never be selected.
 export const TRACKS = Object.freeze({
@@ -27,7 +27,7 @@ export const TRACKS = Object.freeze({
     track: "v1",
     tagPrefix: "v1-plugin-v",
     dir: ".",
-    name: "opencode-dynamic-custom-providers",
+    name: "@plangto/opencode_fc_additionals",
     environment: "npm-release-v1",
     // Root package: flat dist/ only (never dist/v2 or any nested build output).
     files: [/^package\.json$/, /^README\.md$/, /^LICENSE$/, /^dist\/[A-Za-z0-9_-]+\.(js|d\.ts)$/],
@@ -39,7 +39,7 @@ export const TRACKS = Object.freeze({
     track: "v2",
     tagPrefix: "v2-plugin-v",
     dir: "packages/v2",
-    name: "opencode-dynamic-custom-providers-v2",
+    name: "@plangto/opencode_fc_additionals_v2",
     environment: "npm-release-v2",
     files: [
       /^package\.json$/,
@@ -286,9 +286,19 @@ export function pack(track, outDir, root = REPO_ROOT) {
   })
   const info = JSON.parse(out)
   const manifest = readManifest(track, root)
+  // npm writes scoped tarballs as `<dest>/@scope/name-version.tgz`; accept that or a flat file.
   const expected = `${manifest.name}-${manifest.version}.tgz`
-  if (info.length !== 1 || info[0].filename !== expected) throw new Error(`npm pack produced ${JSON.stringify(info.map((i) => i.filename))}, expected ${expected}`)
-  return path.join(dest, expected)
+  const base = `${manifest.name.split("/").pop()}-${manifest.version}.tgz`
+  const file = [
+    path.join(dest, expected),
+    path.join(dest, "@scope", base),
+    path.join(dest, manifest.name.split("/")[0], base),
+    path.join(dest, base),
+  ].find((p) => fs.existsSync(p))
+  if (info.length !== 1 || file === undefined) {
+    throw new Error(`npm pack produced ${JSON.stringify(info.map((i) => i.filename))}, expected ${expected}`)
+  }
+  return file
 }
 
 // Install the tarball like a consumer would (production deps only, no lifecycle scripts) into a

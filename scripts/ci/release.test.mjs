@@ -1,4 +1,4 @@
-// Tests for scripts/ci/release.mjs (node --test scripts/ci/). No network, no npm, no repo mutation.
+﻿// Tests for scripts/ci/release.mjs (node --test scripts/ci/). No network, no npm, no repo mutation.
 import assert from "node:assert/strict"
 import { execFileSync, spawn } from "node:child_process"
 import { createHash } from "node:crypto"
@@ -139,17 +139,17 @@ test("selectRelease maps each tag prefix to exactly its own package", () => {
   assert.deepEqual(v1, {
     track: "v1",
     dir: ".",
-    name: "opencode-dynamic-custom-providers",
+    name: "@plangto/opencode_fc_additionals",
     version: "2.2.0",
     prerelease: false,
     dist_tag: "latest",
     environment: "npm-release-v1",
-    tarball: "opencode-dynamic-custom-providers-2.2.0.tgz",
+    tarball: "@plangto/opencode_fc_additionals-2.2.0.tgz",
   })
   const v2 = selectRelease("v2-plugin-v0.1.0", { manifests: manifests() })
   assert.equal(v2.track, "v2")
   assert.equal(v2.dir, "packages/v2")
-  assert.equal(v2.name, "opencode-dynamic-custom-providers-v2")
+  assert.equal(v2.name, "opencode-fc-additionals-v2")
   assert.equal(v2.environment, "npm-release-v2")
   assert.equal(v2.dist_tag, "latest")
 })
@@ -207,7 +207,7 @@ test("manifest identity: wrong name, private, or non-canonical repository fails"
   assert.throws(() => selectRelease("v1-plugin-v2.2.0", { manifests: swapped }), /is not the v1 package/)
   const priv = { ...manifests(), v2: manifest("v2", "0.1.0", { private: true }) }
   assert.throws(() => selectRelease("v2-plugin-v0.1.0", { manifests: priv }), /private/)
-  const ssh = { ...manifests(), v1: manifest("v1", "2.2.0", { repository: { type: "git", url: "git+ssh://git@github.com/b3nw/opencode-dynamic-custom-providers.git" } }) }
+  const ssh = { ...manifests(), v1: manifest("v1", "2.2.0", { repository: { type: "git", url: "git+ssh://git@github.com:plangto/opencode_fc_additionals.git" } }) }
   assert.throws(() => selectRelease("v1-plugin-v2.2.0", { manifests: ssh }), /repository.url/)
 })
 
@@ -240,7 +240,7 @@ test("verifyTarball accepts minimal valid V1 and V2 packages", () => {
   const r1 = verifyTarball("v1", tgz(v1Files()), manifest("v1", "2.2.0"))
   assert.equal(r1.files.length, 7)
   const r2 = verifyTarball("v2", tgz(v2Files()), manifest("v2", "0.1.0"))
-  assert.deepEqual([r2.name, r2.version], ["opencode-dynamic-custom-providers-v2", "0.1.0"])
+  assert.deepEqual([r2.name, r2.version], ["@plangto/opencode_fc_additionals_v2", "0.1.0"])
 })
 
 test("verifyTarball: V1 must not contain V2 dist, sources, tests or scripts", () => {
@@ -262,7 +262,7 @@ test("verifyTarball: identity, exports and entry-type checks", () => {
   // Packed version differs from the selected manifest (e.g. stale or rebuilt tarball).
   assert.throws(() => verifyTarball("v1", tgz(v1Files(v1Pkg({ version: "2.1.0" }))), m1), /does not match/)
   // Other package's tarball handed to this track.
-  assert.throws(() => verifyTarball("v1", tgz(v2Files()), m1), /not allowed|is not opencode-dynamic-custom-providers/)
+  assert.throws(() => verifyTarball("v1", tgz(v2Files()), m1), /not allowed|is not @plangto\/opencode_fc_additionals/)
   assert.throws(() => verifyTarball("v2", tgz(v1Files()), manifest("v2", "0.1.0")), /not allowed/)
   // Missing export target.
   const noTui = v1Files().filter(([p]) => p !== "package/dist/tui.js")

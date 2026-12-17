@@ -5,7 +5,7 @@ import tui, { id as tuiID } from "../../packages/v2/dist/v2/tui.js"
 import { RPC_ID } from "../../packages/v2/dist/v2/rpc.js"
 import { assertNoSecret } from "./helpers.mjs"
 
-function createContext({ prompts = [], confirms = [], responses = {}, location = { directory: "/remote/project" }, noLocation = false } = {}) {
+function createContext({ prompts = [], confirms = [], selects = [], responses = {}, location = { directory: "/remote/project" }, noLocation = false } = {}) {
   const layers = []
   const toasts = []
   const calls = []
@@ -43,6 +43,11 @@ function createContext({ prompts = [], confirms = [], responses = {}, location =
         confirm: async (options) => {
           calls.push({ type: "confirm", title: options.title })
           return confirms.shift()
+        },
+        select: async (options) => {
+          calls.push({ type: "select", title: options.title, optionCount: options.options.length })
+          // Empty queue: pick the first option (mirrors the wizard's default).
+          return selects.length > 0 ? selects.shift() : options.options[0]?.value
         },
       },
     },
@@ -82,8 +87,12 @@ test("default export is a V2 TUI definition { id, setup } registering one keymap
   assert.equal(layers.length, 1)
   assert.equal(layers[0].mode, "global")
   const commands = layers[0].commands
-  assert.deepEqual(commands.map((c) => c.id), ["dynamic-providers.add", "dynamic-providers.reload"])
-  assert.deepEqual(commands.map((c) => c.slash), [{ name: "add-provider" }, { name: "reload-models", aliases: ["refresh-models"] }])
+  assert.deepEqual(commands.map((c) => c.id), ["dynamic-providers.add", "dynamic-providers.add-model", "dynamic-providers.reload"])
+  assert.deepEqual(commands.map((c) => c.slash), [
+    { name: "add-provider" },
+    { name: "add-model", aliases: ["add-models"] },
+    { name: "reload-models", aliases: ["refresh-models"] },
+  ])
   for (const c of commands) {
     assert.equal(c.palette, true)
     assert.equal(typeof c.run, "function")

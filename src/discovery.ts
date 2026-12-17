@@ -11,7 +11,7 @@ const MODELS_DEV_URL = "https://models.dev/api.json"
 const CACHE_DIR = path.join(
   os.homedir() || "/tmp",
   ".cache",
-  "opencode-dynamic-providers",
+  "opencode-fc-additionals",
 )
 const CACHE_FILE = path.join(CACHE_DIR, "models-dev.json")
 const CACHE_TTL = 6 * 60 * 60 * 1000 // 6 hours
@@ -112,7 +112,7 @@ async function fetchModelsDevCatalog(): Promise<Record<string, ModelsDevProvider
 
   try {
     const res = await fetch(MODELS_DEV_URL, {
-      headers: { "User-Agent": `opencode-dynamic-custom-providers/${PKG_VERSION}` },
+      headers: { "User-Agent": `opencode-fc-additionals/${PKG_VERSION}` },
       signal: AbortSignal.timeout(10_000),
     })
     if (res.ok) {
@@ -171,6 +171,8 @@ export function clearModelsDevCache(): void {
 interface EndpointModelResponse {
   id: string
   name?: string
+  /** Anthropic-style display name (`display_name` maps onto `name`). */
+  display_name?: string
   context_length?: number
   max_completion_tokens?: number
   max_output_tokens?: number
@@ -194,6 +196,7 @@ interface EndpointModelResponse {
 export async function fetchEndpointModels(
   baseURL: string,
   apiKey?: string,
+  style: ApiStyle = "openai",
 ): Promise<EndpointModelResponse[]> {
   if (!isValidUrl(baseURL)) return []
 
@@ -215,7 +218,11 @@ export async function fetchEndpointModels(
   }
 
   const headers: Record<string, string> = { "Content-Type": "application/json" }
-  if (apiKey) {
+  if (style === "anthropic") {
+    // Anthropic Messages-style authentication: key header plus a pinned API version.
+    if (apiKey) headers["x-api-key"] = apiKey
+    headers["anthropic-version"] = ANTHROPIC_VERSION
+  } else if (apiKey) {
     headers["Authorization"] = `Bearer ${apiKey}`
   }
 
@@ -310,12 +317,18 @@ function endpointMaxOutput(item: EndpointModelResponse): number | undefined {
 
 export type DisplayStyle = "name" | "slug"
 
+/** Wire protocol a provider endpoint speaks. */
+export type ApiStyle = "openai" | "anthropic"
+
+const ANTHROPIC_VERSION = "2023-06-01"
+
 export async function discoverAndEnrich(
   baseURL: string,
   apiKey?: string,
   displayStyle: DisplayStyle = "slug",
+  style: ApiStyle = "openai",
 ): Promise<Record<string, EnrichedModel>> {
-  const rawModels = await fetchEndpointModels(baseURL, apiKey)
+  const rawModels = await fetchEndpointModels(baseURL, apiKey, style)
   const lookup = await getLookupMap()
   const result: Record<string, EnrichedModel> = {}
 
@@ -330,7 +343,9 @@ export async function discoverAndEnrich(
 
     const displayName = displayStyle === "slug"
       ? id
-      : (item.name && item.name !== item.id ? item.name : undefined) ?? meta?.name ?? id
+      : (item.name && item.name !== item.id ? item.name : undefined)
+        ?? (item.display_name && item.display_name !== item.id ? item.display_name : undefined)
+        ?? meta?.name ?? id
 
     const model: EnrichedModel = {
       name: displayName,
@@ -385,4 +400,51 @@ export async function discoverAndEnrich(
   }
 
   return result
+}
+
+/**
+ * Enriches a manually specified model ID with models.dev metadata (limits, cost,
+ * capabilities), falling back to the same safe defaults as discovery. Used by the
+ * /add-model flow for endpoints that do not list the model.
+ */
+export async function enrichManualModel(
+  rawID: string,
+): Promise<{ id: string; model: EnrichedModel } | { id: string; error: string }> {
+  const id = sanitizeModelId(rawID)
+  if (!id || id !== rawID.trim() || id.includes("#")) {
+    return { id, error: `Invalid model ID '${rawID}'. Use letters, digits and - _ / : . only.` }
+  }
+  const lookup = await getLookupMap()
+  const meta = lookup.get(normalizeModelId(id))
+  const model: EnrichedModel = {
+    name: meta?.name ?? id,
+    limit: {
+      context: meta?.limit.context ?? 128_000,
+      input: meta?.limit.input,
+      output: meta?.limit.output ?? 4096,
+    },
+    modalities: meta?.modalities ?? { input: ["text"], output: ["text"] },
+  }
+  if (meta) {
+    if (meta.reasoning) model.reasoning = true
+    if (meta.temperature) model.temperature = true
+    if (meta.tool_call) model.tool_call = true
+    model.attachment = meta.attachment
+    model.family = meta.family
+    model.release_date = meta.release_date
+    model.status = meta.status
+    model.cost = {
+      input: meta.cost?.input ?? 0,
+      output: meta.cost?.output ?? 0,
+      cache_read: meta.cost?.cache_read,
+      cache_write: meta.cost?.cache_write,
+    }
+  }
+  if (!model.reasoning) delete model.reasoning
+  if (!model.temperature) delete model.temperature
+  if (!model.attachment) delete model.attachment
+  if (model.family === undefined) delete model.family
+  if (model.release_date === undefined) delete model.release_date
+  if (model.status === undefined) delete model.status
+  return { id, model }
 }

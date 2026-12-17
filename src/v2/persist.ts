@@ -27,6 +27,24 @@ export interface PersistedProvider {
   readonly baseURL: string
 }
 
+/** npm package names this plugin is published as (project plugin-entry matching). */
+export const PLUGIN_PACKAGE_NAMES = ["@plangto/opencode_fc_additionals_v2", "opencode-dynamic-custom-providers-v2"]
+
+/** OpenCode-style model definition written under `providers.<id>.models.<modelID>`. */
+export interface PersistedModel {
+  readonly name?: string
+  readonly family?: string
+  readonly release_date?: string
+  readonly status?: string
+  readonly attachment?: boolean
+  readonly reasoning?: boolean
+  readonly temperature?: boolean
+  readonly tool_call?: boolean
+  readonly cost?: { input: number; output: number; cache_read?: number; cache_write?: number }
+  readonly limit: { context: number; input?: number; output: number }
+  readonly modalities?: { input: string[]; output: string[] }
+}
+
 export interface PersistResult {
   readonly path: string
   readonly created: boolean
@@ -470,4 +488,111 @@ function edit(
   // Validate our own output before it can replace a working file.
   parseConfig(next, file)
   return { text: next.endsWith("\n") ? next : `${next}\n`, replaced: existing !== undefined }
+}
+
+/**
+ * Adds manually specified models to `providers.<id>.models` in the project config,
+ * merging with any models already defined there. When the same config file also
+ * declares this plugin (a `plugins` entry with this package), the provider is opted
+ * into `options.providers.<id>.discover = true` in the same write, so dynamic
+ * discovery keeps running alongside the manual models. If the plugin is not declared
+ * in the file, only the models are written and `pluginConfigured` comes back false.
+ */
+export async function persistManualModels(
+  directory: string,
+  providerID: string,
+  models: Record<string, PersistedModel>,
+  options: {
+    readonly signal?: AbortSignal
+    /** Test seam: how long to wait for a live lock owner (default 10 s). */
+    readonly lockTimeout?: number
+  } = {},
+): Promise<{ path: string; pluginConfigured: boolean }> {
+  if (!path.isAbsolute(directory)) throw new ConfigError("Location directory must be absolute", "invalid")
+  for (let attempt = 0; attempt < MAX_ATTEMPTS; attempt++) {
+    throwIfAborted(options.signal)
+    const target = await canonicalTarget(directory)
+    const sameTarget = async () => {
+      const again = await canonicalTarget(directory)
+      return again.path === target.path && again.canonical === target.canonical && again.exists === target.exists
+    }
+    const outcome = await withLock(target.canonical, () =>
+      withFileLock(target.canonical, options.signal, options.lockTimeout ?? LOCK_TIMEOUT, async (held) => {
+        if (!(await sameTarget())) return undefined
+        const original = target.exists ? await fs.readFile(target.canonical, "utf8") : undefined
+        let pluginConfigured = false
+        const next = editModels(original ?? "{}\n", target.path, providerID, models, (configured) => {
+          pluginConfigured = configured
+        })
+        const precommit = async () => {
+          await held.verify()
+          if (!(await sameTarget())) throw new Conflict()
+        }
+        try {
+          await atomicWrite(target.canonical, next, original, options.signal, undefined, precommit)
+        } catch (error) {
+          if (error instanceof Conflict) return undefined
+          throw error
+        }
+        return { path: target.path, pluginConfigured }
+      }),
+    )
+    if (outcome) return outcome
+  }
+  throw new ConfigError(`Config ${directory} kept changing while saving; nothing was overwritten. Try again.`, "conflict")
+}
+
+function editModels(
+  text: string,
+  file: string,
+  providerID: string,
+  models: Record<string, PersistedModel>,
+  reportPlugin: (configured: boolean) => void,
+): string {
+  const config = parseConfig(text, file)
+  const providers = config.providers
+  if (providers !== undefined && (typeof providers !== "object" || providers === null || Array.isArray(providers))) {
+    throw new ConfigError(`Refusing to modify ${file}: "providers" must be an object`, "malformed")
+  }
+  const existing = (providers as Record<string, unknown> | undefined)?.[providerID]
+  if (existing !== undefined && (typeof existing !== "object" || existing === null || Array.isArray(existing))) {
+    throw new ConfigError(`Refusing to modify ${file}: providers.${providerID} must be an object`, "malformed")
+  }
+  const currentModels = isRecord(existing) && isRecord(existing.models) ? (existing.models as Record<string, unknown>) : undefined
+  const merged: Record<string, PersistedModel> = { ...(currentModels as Record<string, PersistedModel> | undefined), ...models }
+
+  let next = text
+  const apply = (jsonPath: (string | number)[], value: unknown) => {
+    next = applyEdits(next, modify(next, jsonPath, value, FORMAT))
+  }
+
+  if (existing === undefined) {
+    throw new ConfigError(`Provider '${providerID}' does not exist in ${file}; add it with /add-provider first`, "invalid")
+  }
+  apply(["providers", providerID, "models"], merged)
+
+  // Keep dynamic discovery running for a provider that now has explicit models: opt it in
+  // via this plugin's options, but only when this file declares the plugin itself.
+  const plugins = config.plugins
+  if (Array.isArray(plugins)) {
+    const index = plugins.findIndex(
+      (entry) => isRecord(entry) && typeof entry.package === "string" && PLUGIN_PACKAGE_NAMES.includes(entry.package),
+    )
+    if (index >= 0) {
+      apply(["plugins", index, "options", "providers", providerID, "discover"], true)
+      reportPlugin(true)
+    } else {
+      reportPlugin(false)
+    }
+  } else {
+    reportPlugin(false)
+  }
+
+  // Validate our own output before it can replace a working file.
+  parseConfig(next, file)
+  return next.endsWith("\n") ? next : `${next}\n`
+}
+
+function isRecord(value: unknown): value is Record<string, unknown> {
+  return typeof value === "object" && value !== null && !Array.isArray(value)
 }

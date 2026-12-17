@@ -1,8 +1,8 @@
-# opencode-dynamic-custom-providers-v2
+# @plangto/opencode_fc_additionals_v2
 
 Dynamic model discovery for OpenAI-compatible providers in **OpenCode V2**, enriched with
 [models.dev](https://models.dev) metadata. This is the V2 companion of
-[`opencode-dynamic-custom-providers`](https://github.com/b3nw/opencode-dynamic-custom-providers#readme), which keeps serving OpenCode V1.
+[`@plangto/opencode_fc_additionals`](https://github.com/Plangto/opencode-dynamic-custom-providers-update#readme), which keeps serving OpenCode V1.
 
 > Status: `1.0.x`, built and tested against the released `@opencode/plugin@2.0.21` /
 > `@opencode/cli@2.0.21`. The V2 plugin API is still evolving; pin this package.
@@ -11,13 +11,13 @@ Dynamic model discovery for OpenAI-compatible providers in **OpenCode V2**, enri
 
 | OpenCode | Package | Plugin config key | Provider config | Install |
 |---|---|---|---|---|
-| V1 (`>=1.14`) | `opencode-dynamic-custom-providers` `2.x` | `"plugin": [...]` | `provider.<id>.options.baseURL` | `opencode plugin opencode-dynamic-custom-providers` |
-| V2 (`2.0.21`) | `opencode-dynamic-custom-providers-v2` `1.0.x` | `"plugins": [...]` | `providers.<id>.settings.baseURL` | add to `plugins` (below) or `opencode plugin add opencode-dynamic-custom-providers-v2` |
+| V1 (`>=1.14`) | `@plangto/opencode_fc_additionals` `2.x` | `"plugin": [...]` | `provider.<id>.options.baseURL` | `opencode plugin @plangto/opencode_fc_additionals` |
+| V2 (`2.0.21`) | `@plangto/opencode_fc_additionals_v2` `1.0.x` | `"plugins": [...]` | `providers.<id>.settings.baseURL` | add to `plugins` (below) or `opencode plugin add @plangto/opencode_fc_additionals_v2` |
 
 The two packages are independent; install exactly one per OpenCode installation. Do not
-configure `opencode-dynamic-custom-providers` (or a subpath of it) in OpenCode V2: its default
+configure `@plangto/opencode_fc_additionals` (or a subpath of it) in OpenCode V2: its default
 export is a V1 `{ id, server }` plugin, which the V2 loader rejects. Their plugin IDs differ
-(`opencode-dynamic-custom-providers` vs `opencode-dynamic-custom-providers-v2`), so an accidental
+(`@plangto/opencode_fc_additionals` vs `@plangto/opencode_fc_additionals_v2`), so an accidental
 double install cannot register the same ID twice.
 
 ## Install
@@ -27,9 +27,9 @@ Project or global `opencode.json(c)`:
 ```jsonc
 {
   "plugins": [
-    "opencode-dynamic-custom-providers-v2@1.0.0"
+    "@plangto/opencode_fc_additionals_v2@1.0.0"
     // or with options:
-    // { "package": "opencode-dynamic-custom-providers-v2@1.0.0", "options": { "displayStyle": "name" } }
+    // { "package": "@plangto/opencode_fc_additionals_v2@1.0.0", "options": { "displayStyle": "name" } }
   ]
 }
 ```
@@ -77,13 +77,15 @@ absent from OpenCode's model lists.
 ```jsonc
 {
   "plugins": [{
-    "package": "opencode-dynamic-custom-providers-v2@1.0.0",
+    "package": "@plangto/opencode_fc_additionals_v2@1.0.0",
     "options": {
       "displayStyle": "slug",                 // "slug" (model ID, default) or "name" (friendly name)
       "providers": {
         "pinned-proxy": { "discover": true },  // opt in despite explicit models / native provider
         "other": { "discover": false },        // never discover this provider
-        "named": { "displayStyle": "name" }
+        "named": { "displayStyle": "name" },
+        "anthropic-upstream": { "apiStyle": "anthropic" },  // discovery speaks the Anthropic Messages wire protocol
+        "dupes": { "modelPrefix": "dupes" }    // inject "dupes-gpt-4o" instead of "gpt-4o"
       },
       // Extra origins the agent `add-provider` tool may probe (see Security model). Exact
       // origins only: scheme://host[:port], no path, query or credentials.
@@ -96,6 +98,16 @@ absent from OpenCode's model lists.
 With `discover: true`, discovered models are added **alongside** explicit `models`. Explicit
 model entries always win: OpenCode applies config model overrides (name, limits, capabilities,
 `disabled`, …) after this plugin, so you can correct or hide any discovered model.
+
+`apiStyle` (`"openai"` default or `"anthropic"`) forces the wire protocol discovery uses:
+requesting `<baseURL>/models` with `x-api-key` + `anthropic-version` headers instead of
+`Authorization: Bearer`. It is otherwise derived from the provider's package (packages containing
+`anthropic` default to the Anthropic protocol).
+
+`modelPrefix` fixes providers whose model IDs collide with another provider's (so duplicates do
+not show up or are ambiguous in the model picker): models are injected under
+`<prefix>-<modelID>` — unique per provider — while requests still send the real upstream model
+ID (`modelID` is kept). Prefixes are 1–32 chars of letters, digits, `-` and `_`.
 
 ### Credentials
 
@@ -122,11 +134,12 @@ they are never kept for a different account, even if the new discovery fails.
 
 | Surface | Name | What it does |
 |---|---|---|
-| TUI | `/add-provider` (palette: "Add OpenAI-compatible provider") | Wizard: ID → base URL → optional API key; discovers first, then saves. Duplicate IDs ask before updating the base URL. |
+| TUI | `/add-provider` (palette: "Add provider") | Wizard: ID → base URL → optional API key → **API style** (OpenAI-compatible or Anthropic Messages); discovers first, then saves. Duplicate IDs ask before updating the base URL. |
+| TUI | `/add-model` (alias `/add-models`, palette: "Add model IDs to a provider") | Pick a provider, enter one or more model IDs (comma/space separated); they are enriched with models.dev metadata and saved to `providers.<id>.models` in the project config. If the config declares this plugin, the provider is also opted into `discover: true` so discovery keeps running alongside the manual models. |
 | TUI | `/reload-models` (alias `/refresh-models`) | Re-discovers every dynamic provider. |
 | Agent tool | `refresh-models` | Same as `/reload-models`; optional `providerID`. |
-| Agent tool | `add-provider` | Restricted add on already approved origins (see Security model): new-provider adds are credential-free; updates of an existing provider on its same approved origin use its active credential. Anything else returns `approval_required` without contacting the endpoint. |
-| RPC | `opencode-dynamic-custom-providers-v2` → `status`, `refresh`, `addProvider` | Shared server contract used by the TUI (exported from `opencode-dynamic-custom-providers-v2/rpc`). |
+| Agent tool | `add-provider` | Restricted add on already approved origins (see Security model): new-provider adds are credential-free; updates of an existing provider on its same approved origin use its active credential. Accepts `apiStyle` (`"openai"`/`"anthropic"`). Anything else returns `approval_required` without contacting the endpoint. |
+| RPC | `@plangto/opencode_fc_additionals_v2` → `status`, `refresh`, `addProvider`, `addModel` | Shared server contract used by the TUI (exported from `@plangto/opencode_fc_additionals_v2/rpc`). |
 
 In OpenCode 2.0.21 agent tools from plugins are exposed through Code Mode
 (`tools["refresh-models"]({})` inside `execute`), not as top-level function tools.
@@ -255,9 +268,9 @@ the models discovered by the update are applied at that moment.
 
 ## Migrating from the V1 package
 
-| V1 (`opencode-dynamic-custom-providers`) | V2 (`opencode-dynamic-custom-providers-v2`) |
+| V1 (`@plangto/opencode_fc_additionals`) | V2 (`@plangto/opencode_fc_additionals_v2`) |
 |---|---|
-| `"plugin": ["opencode-dynamic-custom-providers"]` | `"plugins": ["opencode-dynamic-custom-providers-v2@1.0.0"]` |
+| `"plugin": ["@plangto/opencode_fc_additionals"]` | `"plugins": ["@plangto/opencode_fc_additionals_v2@1.0.0"]` |
 | `provider.<id>` | `providers.<id>` |
 | `npm: "@ai-sdk/openai-compatible"` | `package: "@opencode/ai/providers/openai-compatible"` (or omit) |
 | `options.baseURL` | `settings.baseURL` |
@@ -296,4 +309,4 @@ npm pack         # prepack builds dist/
 ```
 
 Releases are tag-driven (`v2-plugin-v<version>`); see
-[RELEASING.md](https://github.com/b3nw/opencode-dynamic-custom-providers/blob/main/RELEASING.md).
+[RELEASING.md](https://github.com/Plangto/opencode-dynamic-custom-providers-update/blob/main/RELEASING.md).

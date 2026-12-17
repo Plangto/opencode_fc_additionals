@@ -1,4 +1,4 @@
-import { test } from "node:test"
+﻿import { test } from "node:test"
 import assert from "node:assert"
 import fs from "node:fs/promises"
 import os from "node:os"
@@ -6,7 +6,7 @@ import path from "node:path"
 import { persistProvidersToLocalConfig } from "../dist/persist.js"
 
 test("persistProvidersToLocalConfig replaces provider models on disk", async () => {
-  const directory = await fs.mkdtemp(path.join(os.tmpdir(), "opencode-dynamic-providers-"))
+  const directory = await fs.mkdtemp(path.join(os.tmpdir(), "opencode-fc-additionals-"))
   const filePath = path.join(directory, "config.json")
 
   await fs.writeFile(filePath, JSON.stringify({

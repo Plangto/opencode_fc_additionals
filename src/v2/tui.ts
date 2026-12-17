@@ -1,7 +1,7 @@
-import type { Plugin } from "@opencode/plugin/tui"
-import { DynamicProvidersRpc, isAddProviderResult, isRefreshResult, type AddProviderResult, type RefreshResult } from "./rpc.js"
+﻿import type { Plugin } from "@opencode/plugin/tui"
+import { DynamicProvidersRpc, isAddModelResult, isAddProviderResult, isRefreshResult, type AddModelResult, type AddProviderResult, type RefreshResult } from "./rpc.js"
 
-export const id = "opencode-dynamic-custom-providers-v2"
+export const id = "opencode-fc-additionals-v2"
 
 type Context = Plugin.Context
 
@@ -31,10 +31,20 @@ function rpc(ctx: Context) {
       if (!isRefreshResult(result)) throw new UnexpectedResult()
       return result
     },
-    addProvider: async (input: { providerID: string; baseURL: string; apiKey?: string; overwrite?: boolean }): Promise<AddProviderResult> => {
+    addProvider: async (input: { providerID: string; baseURL: string; apiKey?: string; apiStyle?: "openai" | "anthropic"; overwrite?: boolean }): Promise<AddProviderResult> => {
       const result: unknown = await client.addProvider(input, options)
       if (!isAddProviderResult(result)) throw new UnexpectedResult()
       return result
+    },
+    addModel: async (input: { providerID: string; modelIDs: string[] }): Promise<AddModelResult> => {
+      const result: unknown = await client.addModel(input, options)
+      if (!isAddModelResult(result)) throw new UnexpectedResult()
+      return result
+    },
+    status: async (): Promise<RefreshResult["providers"]> => {
+      const result: unknown = await client.status({}, options)
+      if (!isRefreshResult(result)) throw new UnexpectedResult()
+      return result.providers
     },
   }
 }
@@ -112,10 +122,19 @@ export async function runAddProvider(ctx: Context): Promise<void> {
   if (rawKey === undefined) return cancelled()
   const apiKey = rawKey.trim() || undefined
 
+  const apiStyle = await ctx.ui.dialog.select<"openai" | "anthropic">({
+    title: "API Style - wire protocol the endpoint speaks",
+    options: [
+      { title: "OpenAI Compatible", value: "openai", description: "GET /v1/models, Bearer auth, chat/completions" },
+      { title: "Anthropic Messages", value: "anthropic", description: "x-api-key auth, Anthropic Messages API (e.g. api.anthropic.com/v1)" },
+    ],
+  })
+  if (apiStyle === undefined) return cancelled()
+
   ctx.ui.toast.show({ message: `Discovering models from ${providerID}...`, variant: "info" })
   let result: AddProviderResult
   try {
-    const input = { providerID, baseURL, ...(apiKey ? { apiKey } : {}) }
+    const input = { providerID, baseURL, ...(apiKey ? { apiKey } : {}), ...(apiStyle !== "openai" ? { apiStyle } : {}) }
     result = await rpc(ctx).addProvider(input)
     if (!result.ok && result.code === "duplicate") {
       const overwrite = await ctx.ui.dialog.confirm({
@@ -142,16 +161,77 @@ export async function runAddProvider(ctx: Context): Promise<void> {
   })
 }
 
+export async function runAddModel(ctx: Context): Promise<void> {
+  const cancelled = () => ctx.ui.toast.show({ message: "Add model cancelled.", variant: "info" })
+  const api = rpc(ctx)
+
+  let providers: Awaited<ReturnType<typeof api.status>>
+  try {
+    providers = await api.status()
+  } catch (error) {
+    ctx.ui.toast.show({ title: "Add model failed", message: errorMessage(error), variant: "error" })
+    return
+  }
+  const listed = providers.filter((provider) => provider.baseURL.length > 0)
+  if (listed.length === 0) {
+    ctx.ui.toast.show({ message: "No providers with a base URL configured. Use /add-provider first.", variant: "warning" })
+    return
+  }
+  const selected = await ctx.ui.dialog.select<string>({
+    title: "Provider - add model IDs to which provider?",
+    options: listed.map((provider) => ({
+      title: provider.id,
+      value: provider.id,
+      description: `${provider.baseURL} - ${provider.models} discovered model(s)`,
+      ...(provider.models > 0 ? { footer: provider.modelIDs.slice(0, 3).join(", ") } : {}),
+    })),
+  })
+  if (selected === undefined) return cancelled()
+
+  const rawIDs = await ctx.ui.dialog.prompt({
+    title: "Model IDs",
+    description: "One or more model IDs, separated by commas or spaces. Saved to config with models.dev metadata.",
+    placeholder: "e.g. claude-sonnet-4-5, gpt-5.2",
+  })
+  if (rawIDs === undefined) return cancelled()
+  const modelIDs = rawIDs.split(/[\s,]+/).map((value) => value.trim()).filter((value) => value.length > 0)
+  if (modelIDs.length === 0) return cancelled()
+
+  ctx.ui.toast.show({ message: `Adding ${modelIDs.length} model(s) to ${selected}...`, variant: "info" })
+  let result: AddModelResult
+  try {
+    result = await api.addModel({ providerID: selected, modelIDs })
+  } catch (error) {
+    ctx.ui.toast.show({ title: "Add model failed", message: errorMessage(error), variant: "error" })
+    return
+  }
+
+  if (!result.ok) {
+    ctx.ui.toast.show({ title: "Add model failed", message: result.message, variant: "error", duration: 8000 })
+    return
+  }
+  ctx.ui.toast.show({ message: result.message, variant: result.discoveryKept ? "success" : "warning", duration: 8000 })
+}
+
 function commands(ctx: Context) {
   return [
     {
       id: "dynamic-providers.add",
-      title: "Add OpenAI-compatible provider",
-      description: "Discover models from an OpenAI-compatible endpoint and save it to the project config",
+      title: "Add provider (OpenAI-compatible or Anthropic-style)",
+      description: "Discover models from an API endpoint and save it to the project config",
       group: "Providers",
       palette: true as const,
       slash: { name: "add-provider" },
       run: () => runAddProvider(ctx),
+    },
+    {
+      id: "dynamic-providers.add-model",
+      title: "Add model IDs to a provider",
+      description: "Manually add model IDs to a configured provider, saved to the project config",
+      group: "Providers",
+      palette: true as const,
+      slash: { name: "add-model", aliases: ["add-models"] },
+      run: () => runAddModel(ctx),
     },
     {
       id: "dynamic-providers.reload",

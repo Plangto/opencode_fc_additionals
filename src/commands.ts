@@ -25,13 +25,22 @@ async function reloadOneProvider(
   const baseURL = providerConfig.options!.baseURL!
   const apiKey = getApiKey(providerConfig, providerId)
   const displayStyle: DisplayStyle = providerConfig.displayStyle ?? "slug"
+  const style = providerConfig.apiStyle ?? "openai"
 
   try {
-    const models = await discoverAndEnrich(baseURL, apiKey, displayStyle)
+    const models = await discoverAndEnrich(baseURL, apiKey, displayStyle, style)
     const count = Object.keys(models).length
 
     if (count > 0) {
-      return { providerId, models }
+      // Merge, never replace: manually added models (/add-model) survive every reload.
+      const prefix = providerConfig.modelPrefix
+      if (prefix) {
+        for (const [modelId, model] of Object.entries(models)) {
+          models[modelId] = { ...model, name: `${prefix}: ${model.name}` }
+        }
+      }
+      providerConfig.models = { ...providerConfig.models, ...models }
+      return { providerId, models: providerConfig.models as Record<string, unknown> }
     }
 
     if (providerConfig.models && Object.keys(providerConfig.models).length > 0) {
@@ -108,6 +117,10 @@ export interface AddProviderParams {
   baseURL: string
   apiKey?: string
   displayStyle?: DisplayStyle
+  /** Wire protocol of the endpoint (default `openai`). */
+  apiStyle?: "openai" | "anthropic"
+  /** Prefix for discovered models' display names (disambiguates duplicate model IDs). */
+  modelPrefix?: string
   overwrite?: boolean
 }
 
@@ -144,10 +157,11 @@ export async function addProvider(
   params: AddProviderParams,
 ): Promise<AddProviderResult> {
   const displayStyle = params.displayStyle ?? "slug"
+  const apiStyle = params.apiStyle ?? "openai"
   const baseURL = params.baseURL.trim().replace(/\/+$/, "")
 
   try {
-    const models = await discoverAndEnrich(baseURL, params.apiKey, displayStyle)
+    const models = await discoverAndEnrich(baseURL, params.apiKey, displayStyle, apiStyle)
     const modelCount = Object.keys(models).length
 
     if (modelCount === 0) {
@@ -158,13 +172,21 @@ export async function addProvider(
       }
     }
 
+    if (params.modelPrefix) {
+      for (const [modelId, model] of Object.entries(models)) {
+        models[modelId] = { ...model, name: `${params.modelPrefix}: ${model.name}` }
+      }
+    }
+
     const providerEntry: ProviderConfig = {
       name: params.providerId,
-      npm: "@ai-sdk/openai-compatible",
+      npm: apiStyle === "anthropic" ? "@ai-sdk/anthropic" : "@ai-sdk/openai-compatible",
       api: baseURL,
       options: { baseURL },
       dynamic: true,
       displayStyle,
+      ...(params.apiStyle ? { apiStyle } : {}),
+      ...(params.modelPrefix ? { modelPrefix: params.modelPrefix } : {}),
       models,
     }
 
@@ -181,6 +203,18 @@ export async function addProvider(
       message: `Failed to discover models: ${sanitizeErrorMessage(error)}`,
     }
   }
+}
+
+/** Validates manually specified model IDs (shared by the TUI /add-model flow). */
+export function validateModelIds(rawIDs: string[]): { valid: string[]; invalid: string[] } {
+  const valid: string[] = []
+  const invalid: string[] = []
+  for (const raw of rawIDs) {
+    const trimmed = raw.trim()
+    if (!trimmed || /[^a-zA-Z0-9/_\-:.]/.test(trimmed) || trimmed.includes("#")) invalid.push(trimmed || String(raw))
+    else valid.push(trimmed)
+  }
+  return { valid: [...new Set(valid)], invalid: [...new Set(invalid)] }
 }
 
 export type StoreApiKeyFn = (providerId: string, apiKey: string) => Promise<boolean>

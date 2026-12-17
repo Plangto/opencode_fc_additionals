@@ -1,7 +1,7 @@
-import type { Rpc } from "@opencode/plugin/rpc"
+﻿import type { Rpc } from "@opencode/plugin/rpc"
 
 /** Shared server/TUI contract. Plain data only, so the TUI can import it without server code. */
-export const RPC_ID = "opencode-dynamic-custom-providers-v2"
+export const RPC_ID = "opencode-fc-additionals-v2"
 
 // OpenCode 2.0.21 rejects JSON Schema `pattern` in RPC schemas ("patterns is set to error");
 // provider IDs are validated by the server handler instead.
@@ -40,6 +40,26 @@ const refreshOutput = {
 } as const
 
 export const ADD_ERROR_CODES = ["invalid", "duplicate", "approval_required", "discovery_failed", "config_error", "conflict", "cancelled"] as const
+
+export const ADD_MODEL_ERROR_CODES = ["invalid", "config_error", "conflict", "cancelled"] as const
+
+const apiStyle = { type: "string", enum: ["openai", "anthropic"] } as const
+
+const addModelOutput = {
+  type: "object",
+  properties: {
+    ok: { type: "boolean" },
+    code: { type: "string", enum: ADD_MODEL_ERROR_CODES },
+    message: { type: "string" },
+    added: strings,
+    skipped: strings,
+    configPath: { type: "string" },
+    /** False when the config does not declare this plugin: discovery stops for the provider unless the option is added. */
+    discoveryKept: { type: "boolean" },
+  },
+  required: ["ok", "message", "added", "skipped"],
+  additionalProperties: false,
+} as const
 
 const addOutput = {
   type: "object",
@@ -84,12 +104,25 @@ export const DynamicProvidersRpc = {
           baseURL: { type: "string", minLength: 1, maxLength: 2048 },
           name: { type: "string", maxLength: 256 },
           apiKey: { type: "string", maxLength: 8192 },
+          apiStyle,
           overwrite: { type: "boolean" },
         },
         required: ["providerID", "baseURL"],
         additionalProperties: false,
       },
       output: addOutput,
+    },
+    addModel: {
+      input: {
+        type: "object",
+        properties: {
+          providerID,
+          modelIDs: { ...strings, minItems: 1, maxItems: 256 },
+        },
+        required: ["providerID", "modelIDs"],
+        additionalProperties: false,
+      },
+      output: addModelOutput,
     },
   },
   events: {},
@@ -134,6 +167,23 @@ export type AddProviderResult =
   | {
       readonly ok: false
       readonly code: AddErrorCode
+      readonly message: string
+    }
+
+export type AddModelErrorCode = (typeof ADD_MODEL_ERROR_CODES)[number]
+
+export type AddModelResult =
+  | {
+      readonly ok: true
+      readonly message: string
+      readonly added: readonly string[]
+      readonly skipped: readonly string[]
+      readonly configPath?: string
+      readonly discoveryKept: boolean
+    }
+  | {
+      readonly ok: false
+      readonly code: AddModelErrorCode
       readonly message: string
     }
 
@@ -186,4 +236,17 @@ export function isAddProviderResult(value: unknown): value is AddProviderResult 
     return isCount(value.modelCount) && typeof value.configPath === "string" && typeof value.credentialStored === "boolean" && isStrings(value.warnings)
   }
   return value.ok === false && typeof value.code === "string" && (ADD_ERROR_CODES as readonly string[]).includes(value.code)
+}
+
+export function isAddModelResult(value: unknown): value is AddModelResult {
+  if (!isRecord(value) || typeof value.message !== "string") return false
+  if (value.ok === true) {
+    return (
+      isStrings(value.added) &&
+      isStrings(value.skipped) &&
+      optional(value.configPath, (v) => typeof v === "string") &&
+      typeof value.discoveryKept === "boolean"
+    )
+  }
+  return value.ok === false && typeof value.code === "string" && (ADD_MODEL_ERROR_CODES as readonly string[]).includes(value.code)
 }
