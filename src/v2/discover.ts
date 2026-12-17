@@ -16,6 +16,11 @@ export type ApiStyle = "openai" | "anthropic"
 
 export const ANTHROPIC_VERSION = "2023-06-01"
 
+export interface ReasoningOption {
+  readonly type: "toggle" | "effort" | (string & {})
+  readonly values?: readonly string[]
+}
+
 export interface EnrichedModel {
   name: string
   family?: string
@@ -23,6 +28,8 @@ export interface EnrichedModel {
   status?: string
   attachment?: boolean
   reasoning?: boolean
+  /** models.dev reasoning_options: toggle (on/off) and/or effort values. */
+  reasoning_options?: readonly ReasoningOption[]
   temperature?: boolean
   tool_call?: boolean
   cost?: { input: number; output: number; cache_read?: number; cache_write?: number }
@@ -37,6 +44,7 @@ interface ModelsDevModel {
   release_date: string
   attachment: boolean
   reasoning: boolean
+  reasoning_options?: readonly ReasoningOption[]
   temperature: boolean
   tool_call: boolean
   cost?: { input: number; output: number; cache_read?: number; cache_write?: number }
@@ -306,6 +314,31 @@ function num(value: unknown): number | undefined {
   return typeof value === "number" ? value : undefined
 }
 
+function reasoningOptions(value: unknown): ReasoningOption[] | undefined {
+  if (!Array.isArray(value)) return undefined
+  const result: ReasoningOption[] = []
+  for (const item of value) {
+    if (typeof item !== "object" || item === null) continue
+    const record = item as { type?: unknown; values?: unknown }
+    if (record.type === "toggle") {
+      if (!result.some((entry) => entry.type === "toggle")) result.push({ type: "toggle" })
+      continue
+    }
+    if (record.type === "effort" && Array.isArray(record.values)) {
+      const values = [
+        ...new Set(
+          record.values
+            .filter((entry): entry is string => typeof entry === "string")
+            .map((entry) => entry.trim())
+            .filter((entry) => entry.length > 0),
+        ),
+      ]
+      if (values.length > 0) result.push({ type: "effort", values })
+    }
+  }
+  return result.length > 0 ? result : undefined
+}
+
 /**
  * Discovers and enriches models. Model IDs/names that echo a known secret are
  * dropped so a hostile endpoint cannot reflect a credential into the model list.
@@ -336,6 +369,8 @@ export async function discoverAndEnrich(baseURL: string, options: DiscoverOption
     }
     if (meta) {
       model.reasoning = caps.reasoning || meta.reasoning
+      const options = reasoningOptions(meta.reasoning_options)
+      if (options) model.reasoning_options = options
       model.temperature = caps.temperature || meta.temperature
       model.tool_call = caps.toolCall || meta.tool_call
       model.attachment = meta.attachment
@@ -361,6 +396,7 @@ export async function discoverAndEnrich(baseURL: string, options: DiscoverOption
       }
     }
     if (!model.reasoning) delete model.reasoning
+    if (model.reasoning_options === undefined) delete model.reasoning_options
     if (!model.temperature) delete model.temperature
     if (!model.attachment) delete model.attachment
     if (model.family === undefined) delete model.family
@@ -404,6 +440,8 @@ export async function enrichManualModel(
   }
   if (meta) {
     if (meta.reasoning) model.reasoning = true
+    const options = reasoningOptions(meta.reasoning_options)
+    if (options) model.reasoning_options = options
     if (meta.temperature) model.temperature = true
     if (meta.tool_call) model.tool_call = true
     model.attachment = meta.attachment
@@ -420,6 +458,7 @@ export async function enrichManualModel(
     }
   }
   if (!model.reasoning) delete model.reasoning
+  if (model.reasoning_options === undefined) delete model.reasoning_options
   if (!model.temperature) delete model.temperature
   if (!model.attachment) delete model.attachment
   if (model.family === undefined) delete model.family

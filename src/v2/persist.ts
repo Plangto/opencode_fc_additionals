@@ -43,6 +43,8 @@ export interface PersistedModel {
   readonly cost?: { input: number; output: number; cache_read?: number; cache_write?: number }
   readonly limit: { context: number; input?: number; output: number }
   readonly modalities?: { input: string[]; output: string[] }
+  /** Native OpenCode model variants exposing thinking/effort levels. */
+  readonly variants?: ReadonlyArray<{ readonly id: string; readonly settings?: Readonly<Record<string, unknown>> }>
 }
 
 export interface PersistResult {
@@ -567,7 +569,7 @@ function editModels(
   }
 
   if (existing === undefined) {
-    throw new ConfigError(`Provider '${providerID}' does not exist in ${file}; add it with /add-provider first`, "invalid")
+    throw new ConfigError(`Provider '${providerID}' does not exist in ${file}; add it with Providers+ first`, "invalid")
   }
   apply(["providers", providerID, "models"], merged)
 
@@ -606,31 +608,41 @@ function pluginEntryPackage(entry: unknown): string | undefined {
   return PLUGIN_PACKAGE_NAMES.includes(base) ? raw : undefined
 }
 
-export interface AutoRefreshPersistResult {
+export interface PluginOptionPersistResult {
   readonly path: string
-  /** False when this config does not declare this plugin: the toggle applies to the session only. */
+  /** False when this config does not declare this plugin: the setting applies to the session only. */
   readonly persisted: boolean
 }
 
+export type AutoRefreshPersistResult = PluginOptionPersistResult
+export type ModelThinkingPersistResult = PluginOptionPersistResult
+
+function nestedValue(keys: readonly string[], value: unknown): unknown {
+  let result = value
+  for (let index = keys.length - 1; index >= 0; index--) result = { [keys[index]]: result }
+  return result
+}
+
 /**
- * Writes `plugins[<entry>].options.providers.<id>.autoRefresh = enabled` into the project
- * config, so the per-provider auto refresh survives restarts. The last `plugins` entry that
- * declares one of this plugin's packages is the effective one (OpenCode resolves later
- * entries over earlier ones); an object entry is updated in place and a string entry is
- * converted to an object entry carrying the option. When the config does not declare this
- * plugin at all, nothing is written (`persisted: false`) — creating a second registration
- * here could override options the user configured elsewhere (e.g. in the global config).
+ * Writes `plugins[<entry>].options.providers.<id>.<rest...> = value` into the project
+ * config. The last `plugins` entry that declares one of this plugin's packages is the
+ * effective one (OpenCode resolves later entries over earlier ones); an object entry is
+ * updated in place and a string entry is converted to an object entry carrying the option.
+ * When the config does not declare this plugin at all, nothing is written (`persisted: false`)
+ * — creating a second registration here could override options the user configured elsewhere
+ * (e.g. in the global config).
  */
-export async function persistAutoRefresh(
+async function persistPluginOption(
   directory: string,
   providerID: string,
-  enabled: boolean,
+  rest: readonly string[],
+  value: unknown,
   options: {
     readonly signal?: AbortSignal
     /** Test seam: how long to wait for a live lock owner (default 10 s). */
     readonly lockTimeout?: number
   } = {},
-): Promise<AutoRefreshPersistResult> {
+): Promise<PluginOptionPersistResult> {
   if (!path.isAbsolute(directory)) throw new ConfigError("Location directory must be absolute", "invalid")
   for (let attempt = 0; attempt < MAX_ATTEMPTS; attempt++) {
     throwIfAborted(options.signal)
@@ -644,7 +656,7 @@ export async function persistAutoRefresh(
         if (!(await sameTarget())) return undefined
         const original = target.exists ? await fs.readFile(target.canonical, "utf8") : undefined
         let persisted = false
-        const next = editAutoRefresh(original ?? "{}\n", target.path, providerID, enabled, (written) => {
+        const next = editPluginOption(original ?? "{}\n", target.path, providerID, rest, value, (written) => {
           persisted = written
         })
         if (!persisted) return { path: target.path, persisted }
@@ -666,11 +678,48 @@ export async function persistAutoRefresh(
   throw new ConfigError(`Config ${directory} kept changing while saving; nothing was overwritten. Try again.`, "conflict")
 }
 
-function editAutoRefresh(
+/**
+ * Writes `plugins[<entry>].options.providers.<id>.autoRefresh = enabled` into the project
+ * config, so the per-provider auto refresh survives restarts.
+ */
+export async function persistAutoRefresh(
+  directory: string,
+  providerID: string,
+  enabled: boolean,
+  options: {
+    readonly signal?: AbortSignal
+    /** Test seam: how long to wait for a live lock owner (default 10 s). */
+    readonly lockTimeout?: number
+  } = {},
+): Promise<AutoRefreshPersistResult> {
+  return persistPluginOption(directory, providerID, ["autoRefresh"], enabled, options)
+}
+
+/**
+ * Writes `plugins[<entry>].options.providers.<id>.models.<modelID>.thinking` into the project
+ * config, so a model's thinking/effort choice survives restarts.
+ */
+export async function persistModelThinking(
+  directory: string,
+  providerID: string,
+  modelID: string,
+  thinking: { readonly enabled: boolean; readonly effort?: string },
+  options: {
+    readonly signal?: AbortSignal
+    /** Test seam: how long to wait for a live lock owner (default 10 s). */
+    readonly lockTimeout?: number
+  } = {},
+): Promise<ModelThinkingPersistResult> {
+  const value = { enabled: thinking.enabled, ...(thinking.effort ? { effort: thinking.effort } : {}) }
+  return persistPluginOption(directory, providerID, ["models", modelID, "thinking"], value, options)
+}
+
+function editPluginOption(
   text: string,
   file: string,
   providerID: string,
-  enabled: boolean,
+  rest: readonly string[],
+  value: unknown,
   reportPersisted: (persisted: boolean) => void,
 ): string {
   const config = parseConfig(text, file)
@@ -692,16 +741,16 @@ function editAutoRefresh(
   if (index < 0 || entryPackage === undefined) return text
 
   let next = text
-  const apply = (jsonPath: (string | number)[], value: unknown) => {
-    next = applyEdits(next, modify(next, jsonPath, value, FORMAT))
+  const apply = (jsonPath: (string | number)[], nextValue: unknown) => {
+    next = applyEdits(next, modify(next, jsonPath, nextValue, FORMAT))
   }
   if (entryIsObject) {
-    apply(["plugins", index, "options", "providers", providerID, "autoRefresh"], enabled)
+    apply(["plugins", index, "options", "providers", providerID, ...rest], value)
   } else {
     // Convert a bare string entry in place: same registration, now with options.
     apply(["plugins", index], {
       package: entryPackage,
-      options: { providers: { [providerID]: { autoRefresh: enabled } } },
+      options: { providers: { [providerID]: nestedValue(rest, value) } },
     })
   }
   reportPersisted(true)

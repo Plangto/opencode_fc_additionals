@@ -18,31 +18,32 @@ npm: [`@plangto/opencode_fc_additionals`](https://www.npmjs.com/package/@plangto
 The server plugin's `config` hook discovers models from any provider with a `baseURL` on every OpenCode startup. Models are always up-to-date without manual intervention.
 
 ### 2. OpenAI-compatible **and** Anthropic Message Style APIs
-Pick the wire protocol per provider — `openai` (OpenAI-compatible, Bearer auth) or `anthropic` (Anthropic Messages API, `x-api-key` + `anthropic-version` headers). Choose it in the `/add-provider` TUI wizard, or set `"apiStyle": "anthropic"` in the provider config. Discovery adapts its request style (auth headers, `display_name` field) automatically.
+Pick the wire protocol per provider — `openai` (OpenAI-compatible, Bearer auth) or `anthropic` (Anthropic Messages API, `x-api-key` + `anthropic-version` headers). Choose it in the V1 `/add-provider` TUI wizard or the V2 `Providers+` add-provider flow, or set `"apiStyle": "anthropic"` in the provider config. Discovery adapts its request style (auth headers, `display_name` field) automatically.
 
 ### 3. models.dev Metadata Enrichment
-Discovered models are cross-referenced against the [models.dev](https://models.dev) catalog (the same source OpenCode uses natively) to enrich them with accurate context windows, output limits, costs, capabilities (tool calling, reasoning, temperature), and input/output modalities.
+Discovered models are cross-referenced against the [models.dev](https://models.dev) catalog (the same source OpenCode uses natively) to enrich them with accurate context windows, output limits, costs, capabilities (tool calling, reasoning, temperature), input/output modalities, and configurable `reasoning_options` (thinking toggle / effort levels) used by the V2 `Providers+` UI.
 
-### 4. `/add-provider` Slash Command (TUI)
+### 4. `/add-provider` Slash Command (V1 TUI)
 An interactive TUI wizard for adding new providers:
 - Prompts for Provider ID, Base URL, API Key, **API Style** (OpenAI-compatible or Anthropic Messages) and an optional display-name prefix
 - Validates inputs and checks for duplicates
 - Discovers models to confirm the endpoint works before saving
 - Writes `dynamic: true` so models are re-discovered on each startup
 
-### 5. `providers+` TUI (V2)
-Open `/providers` (palette: "Providers+") or click the `providers+` entry in the status footer:
-- Lists your configured providers (always with an "Add provider…" action) with their base URLs, model counts and status badges
-- Opens a provider detail view showing its model IDs, with actions to add model IDs to that provider, reload just that provider, and toggle **auto refresh** (re-discovery every 5 hours, default off; persisted per provider under the V2 plugin options)
-- Keyboard: `enter` open, `a` add provider, `m` add models, `t` auto refresh, `r` reload, `←` back, `esc` close
+### 5. `Providers+` TUI (V2, under `opencode_fc_additionals`)
+Open `/providers` (palette: "Providers+ - providers & models", grouped under `opencode_fc_additionals`) or click the `Providers+` entry in the status footer. The dialog shows a top `opencode_fc_additionals` header as the umbrella for future additions, with `Providers+` as the screen title:
+- Lists your configured providers (always with "Add provider…" and "Refresh all providers") with their base URLs, model counts and status badges
+- Opens a provider detail view showing **all** model IDs (no truncation) with full metadata (limits, modalities, tools, reasoning/thinking support and saved thinking choice), with actions to add model IDs to that provider, reload just that provider, and toggle **auto refresh** (re-discovery every 5 hours, default off; persisted per provider under the V2 plugin options)
+- Choosing a model with configurable thinking opens a thinking level/effort picker the first time, saves the choice per provider/model, and preselects it when reopened; models without thinking options show an info message
+- Keyboard: `enter` open/select, `a` add provider, `m` add model IDs, `t` auto refresh, `r` refresh all / reload provider, `←` back, `esc` close
 
-### 6. `/add-model` Slash Command (TUI) — Manual Model IDs
+### 6. `/add-model` Slash Command (V1 TUI) - Manual Model IDs
 Add model IDs **per provider** by hand, for endpoints that do not list every model they serve:
 - Pick a provider, enter one or more model IDs (comma or space separated)
 - Each ID is validated and enriched with models.dev metadata (limits, cost, capabilities)
 - Saved to the provider's `models` in your config; discovery keeps running alongside them
 
-### 7. `/reload-models` Slash Command (TUI)
+### 7. `/reload-models` Slash Command (V1 TUI)
 A TUI slash command (also available as `/refresh-models`) that re-discovers models from all providers with a `baseURL` without restarting OpenCode. Clears the models.dev cache and updates the live config in one step. Manually added models are kept.
 
 ### 8. `add-provider` Agent Tool (Web / Desktop / TUI)
@@ -109,10 +110,10 @@ See the [V2 README](https://github.com/Plangto/opencode_fc_additionals/blob/main
 
 ## Configuration
 
-### Adding a Provider via TUI
+### Adding a Provider via TUI (V1)
 Run `/add-provider` in the OpenCode TUI and follow the interactive prompts. Choose the API style when prompted (OpenAI-compatible or Anthropic Messages). The provider will be added with `dynamic: true` so models are discovered automatically on each startup.
 
-### Adding Model IDs Manually via TUI
+### Adding Model IDs Manually via TUI (V1)
 Run `/add-model` in the OpenCode TUI, pick a provider, and enter one or more model IDs. They are validated, enriched with models.dev metadata, and saved to that provider's `models` in your config. `/reload-models` (or a restart) brings them into the model picker; dynamic discovery keeps running for that provider.
 
 ### Adding a Provider via the Agent (Web / Desktop)

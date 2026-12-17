@@ -1,4 +1,11 @@
 import type { ApiStyle, DisplayStyle } from "./discover.js"
+import type { ThinkingPreference } from "./model.js"
+
+/** Per-model plugin-owned options, configured under `options.providers.<provider>.models.<modelID>`. */
+export interface ModelOptions {
+  /** Saved thinking/effort choice for this provider/model. */
+  readonly thinking?: ThinkingPreference
+}
 
 /** Per-provider plugin-owned options, configured under the plugin entry's `options.providers`. */
 export interface ProviderOptions {
@@ -15,10 +22,12 @@ export interface ProviderOptions {
   readonly modelPrefix?: string
   /**
    * Per-provider auto refresh: re-discover this provider's models every 5 hours
-   * (default off). Toggled from the Providers+ TUI; persisted under this plugin's
+   * (default off). Toggled from the opencode_fc_additionals / Providers+ TUI; persisted under this plugin's
    * `options.providers.<id>.autoRefresh`.
    */
   readonly autoRefresh?: boolean
+  /** Per-model settings chosen in the opencode_fc_additionals / Providers+ TUI (thinking/effort). */
+  readonly models?: Readonly<Record<string, ModelOptions>>
 }
 
 export interface PluginOptions {
@@ -47,6 +56,23 @@ function modelPrefix(value: unknown): string | undefined {
   return /^[a-zA-Z0-9_-]{1,32}$/.test(trimmed) ? trimmed : undefined
 }
 
+function thinkingPreference(value: unknown): ThinkingPreference | undefined {
+  if (!isRecord(value) || typeof value.enabled !== "boolean") return undefined
+  const effort = typeof value.effort === "string" && value.effort.trim().length > 0 ? value.effort.trim() : undefined
+  return { enabled: value.enabled, ...(effort ? { effort } : {}) }
+}
+
+function modelOptions(value: unknown): Record<string, ModelOptions> {
+  const result: Record<string, ModelOptions> = {}
+  if (!isRecord(value)) return result
+  for (const [modelID, raw] of Object.entries(value)) {
+    if (modelID.length === 0 || !isRecord(raw)) continue
+    const thinking = thinkingPreference(raw.thinking)
+    if (thinking) result[modelID] = { thinking }
+  }
+  return result
+}
+
 function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === "object" && value !== null && !Array.isArray(value)
 }
@@ -72,12 +98,14 @@ export function parseOptions(raw: unknown): PluginOptions {
   if (isRecord(input.providers)) {
     for (const [id, value] of Object.entries(input.providers)) {
       if (!isRecord(value)) continue
+      const models = modelOptions(value.models)
       providers[id] = {
         ...(typeof value.discover === "boolean" ? { discover: value.discover } : {}),
         ...(displayStyle(value.displayStyle) ? { displayStyle: displayStyle(value.displayStyle) } : {}),
         ...(apiStyle(value.apiStyle) ? { apiStyle: apiStyle(value.apiStyle) } : {}),
         ...(modelPrefix(value.modelPrefix) ? { modelPrefix: modelPrefix(value.modelPrefix) } : {}),
         ...(typeof value.autoRefresh === "boolean" ? { autoRefresh: value.autoRefresh } : {}),
+        ...(Object.keys(models).length > 0 ? { models } : {}),
       }
     }
   }

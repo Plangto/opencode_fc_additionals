@@ -1,7 +1,7 @@
 # @plangto/opencode_fc_additionals_v2
 
-Dynamic model discovery for OpenAI-compatible providers in **OpenCode V2**, enriched with
-[models.dev](https://models.dev) metadata. This is the V2 companion of
+Dynamic model discovery for OpenAI-compatible and Anthropic-style providers in **OpenCode V2**, enriched with
+[models.dev](https://models.dev) metadata (including configurable thinking/effort choices). This is the V2 companion of
 [`@plangto/opencode_fc_additionals`](https://github.com/Plangto/opencode_fc_additionals#readme), which keeps serving OpenCode V1.
 
 > Status: `1.0.x`, built and tested against the released `@opencode/plugin@2.0.21` /
@@ -39,8 +39,8 @@ The only runtime dependency is `jsonc-parser`.
 
 ## Configure a provider
 
-Any provider with an OpenAI-compatible package, a `settings.baseURL` and **no explicit
-`models`** is discovered automatically:
+Any provider with a compatible package, a `settings.baseURL` and **no explicit `models`** is
+discovered automatically:
 
 ```jsonc
 {
@@ -57,8 +57,9 @@ Any provider with an OpenAI-compatible package, a `settings.baseURL` and **no ex
 Eligibility rules (evaluated after every provider transform, including OpenCode's own config):
 
 - `settings.baseURL` is a valid `http(s)` URL;
-- `package` is empty, `@opencode/ai/providers/openai-compatible`, `@ai-sdk/openai-compatible` or
-  `aisdk:@ai-sdk/openai-compatible` (other packages, e.g. Anthropic-compatible, are skipped);
+- `package` is empty, `@opencode/ai/providers/openai-compatible`, `@opencode/ai/providers/anthropic`,
+  `@ai-sdk/openai-compatible`, `aisdk:@ai-sdk/openai-compatible`, `@ai-sdk/anthropic` or
+  `aisdk:@ai-sdk/anthropic` (other packages are skipped);
 - the provider has no explicit/catalog models, and is not one with native OpenCode discovery
   (`ollama`, `lmstudio`, `vllm`, `llama.cpp`) — unless explicitly opted in (below).
 
@@ -86,7 +87,10 @@ absent from OpenCode's model lists.
         "named": { "displayStyle": "name" },
         "anthropic-upstream": { "apiStyle": "anthropic" },  // discovery speaks the Anthropic Messages wire protocol
         "dupes": { "modelPrefix": "dupes" },   // inject "dupes-gpt-4o" instead of "gpt-4o"
-        "watched": { "autoRefresh": true }     // re-discover this provider every 5 hours (default off)
+        "watched": { "autoRefresh": true },    // re-discover this provider every 5 hours (default off)
+        "deepseek": {                          // usually written by Providers+ when you pick a thinking level
+          "models": { "deepseek-v4.1-flash": { "thinking": { "enabled": true, "effort": "high" } } }
+        }
       },
       // Extra origins the agent `add-provider` tool may probe (see Security model). Exact
       // origins only: scheme://host[:port], no path, query or credentials.
@@ -113,11 +117,29 @@ ID (`modelID` is kept). Prefixes are 1–32 chars of letters, digits, `-` and `_
 `autoRefresh` (`true`/`false`, default off) opts a single provider into periodic re-discovery
 every **5 hours**. It never polls other providers: each opted-in provider gets its own timer, a
 fired timer re-arms itself, and disabling the toggle (or removing the provider) clears it. Toggle
-it in the Providers+ UI (select a provider → "Auto refresh (5h)") or over RPC
+it in the Providers+ dialog (select a provider → "Auto refresh (5h)") or over RPC
 (`setAutoRefresh`); the setting is persisted per provider under this plugin's
 `options.providers.<id>.autoRefresh`. When the project config does not declare this plugin as an
 object entry, the toggle applies to the current session only and says so — the plugin never
 invents a second registration of itself.
+
+### Model metadata and thinking level / effort
+
+Selected models show their full `provider/model` ID and metadata from models.dev: context and
+output limits, input modalities, tool calling, and reasoning support. When models.dev advertises
+`reasoning_options`, the plugin parses them into selectable efforts (e.g. `low`, `high`, `max`)
+and/or an on/off toggle and generates OpenCode model `variants` for them (`reasoningEffort` for
+OpenAI-compatible providers; `effort`/`thinking` for Anthropic-style providers).
+
+When you choose a model with configurable thinking in `Providers+`, a picker asks for its
+thinking level/effort **the first time** for that provider/model; subsequent uses preselect the
+saved choice so you can change it later. The choice is saved under
+`options.providers.<provider>.models.<modelID>.thinking` as `{ "enabled": true, "effort": "high" }`
+(or `{ "enabled": false }`), where `<modelID>` is the effective model ID (including `modelPrefix`),
+and is applied to the model's settings on the host. It can also be set over RPC with
+`setModelThinking({ providerID, modelID, enabled, effort? })`. If the project config does not
+declare this plugin as an object entry, the choice applies to the current session only and the
+result says so. Models without configurable thinking options show an info message instead.
 
 ### Credentials
 
@@ -125,7 +147,7 @@ Discovery authenticates with **the same credential OpenCode 2.0.21 uses to run t
 models**, so the model list always belongs to the account that will serve it:
 
 1. the integration's active connection — the newest stored credential (`/connect`,
-   `opencode auth login`, or the key entered in the TUI `/add-provider` wizard), otherwise an env
+   `opencode auth login`, or the key entered in the Providers+ add-provider flow), otherwise an env
    method whose variable is set, such as the legacy `OPENCODE_LOCAL_<ID>_API_KEY`
    (upper-cased, non-alphanumerics → `_`);
 2. only when there is no active connection: `providers.<id>.settings.apiKey`.
@@ -144,13 +166,10 @@ they are never kept for a different account, even if the new discovery fails.
 
 | Surface | Name | What it does |
 |---|---|---|
-| TUI | `/providers` (palette: "Providers+") + the clickable `providers+` status-bar entry | Opens the Providers+ dialog: lists configured providers (always with an "Add provider…" action), opens a provider detail view with its model IDs, add-model flow, per-provider reload and the 5-hour auto refresh toggle. Keyboard: `enter` open, `a` add provider, `m` add models, `t` auto refresh, `r` reload, `←` back, `esc` close. |
-| TUI | `/add-provider` (palette: "Add provider") | Wizard: ID → base URL → optional API key → **API style** (OpenAI-compatible or Anthropic Messages); discovers first, then saves. Duplicate IDs ask before updating the base URL. |
-| TUI | `/add-model` (alias `/add-models`, palette: "Add model IDs to a provider") | Pick a provider, enter one or more model IDs (comma/space separated); they are enriched with models.dev metadata and saved to `providers.<id>.models` in the project config. If the config declares this plugin, the provider is also opted into `discover: true` so discovery keeps running alongside the manual models. |
-| TUI | `/reload-models` (alias `/refresh-models`) | Re-discovers every dynamic provider. |
-| Agent tool | `refresh-models` | Same as `/reload-models`; optional `providerID`. |
+| TUI | `/providers` (`Providers+`, palette: "Providers+ - providers & models", grouped under `opencode_fc_additionals`) + the clickable `Providers+` status-bar entry | Opens the `Providers+` dialog under the top `opencode_fc_additionals` header (the umbrella where future tools can be added). List view: always offers "Add provider" and "Refresh all providers", then every configured provider (base URL, model count, error/pending/auto badges). Provider detail view: "Add model IDs", "Auto refresh (5h)" toggle, "Reload models", Back, and **every** model row (no truncation) with its full `provider/model` ID, metadata and thinking badge. Selecting a model with thinking options opens the thinking/effort picker (current choice preselected; saved per provider/model and persisted under the plugin options); models without options show an info message. Keyboard: `enter` open/select, `a` add provider, `m` add model IDs, `t` auto refresh, `r` refresh all / reload provider, `←` back, `esc` close. The old separate `/add-provider`, `/add-model`/`/add-models` and `/reload-models`/`/refresh-models` TUI slash commands were removed; everything is in `Providers+`. |
+| Agent tool | `refresh-models` | Re-discovers every dynamic provider; optional `providerID`. |
 | Agent tool | `add-provider` | Restricted add on already approved origins (see Security model): new-provider adds are credential-free; updates of an existing provider on its same approved origin use its active credential. Accepts `apiStyle` (`"openai"`/`"anthropic"`). Anything else returns `approval_required` without contacting the endpoint. |
-| RPC | `@plangto/opencode_fc_additionals_v2` → `status`, `refresh`, `addProvider`, `addModel`, `setAutoRefresh` | Shared server contract used by the TUI (exported from `@plangto/opencode_fc_additionals_v2/rpc`). `status` providers carry `autoRefresh: true` when opted in; `setAutoRefresh({ providerID, enabled })` toggles the per-provider 5-hour timer and reports `persisted: false` when the config does not declare the plugin (session-only). |
+| RPC | `@plangto/opencode_fc_additionals_v2` → `status`, `refresh`, `addProvider`, `addModel`, `setAutoRefresh`, `setModelThinking` | Shared server contract used by the TUI (exported from `@plangto/opencode_fc_additionals_v2/rpc`). `status` providers include `modelDetails` (name, limits, modalities, tools, reasoning, thinking support and saved preference) and `autoRefresh: true` when opted in. `setAutoRefresh({ providerID, enabled })` toggles the per-provider 5-hour timer; `setModelThinking({ providerID, modelID, enabled, effort? })` saves a model's thinking choice. Both report `persisted: false` when the config does not declare the plugin (session-only). |
 
 In OpenCode 2.0.21 agent tools from plugins are exposed through Code Mode
 (`tools["refresh-models"]({})` inside `execute`), not as top-level function tools.
@@ -182,7 +201,7 @@ Refusals happen before any network request or config write. Other rules, for eve
   `HTTP 401 Unauthorized`, `connection refused` or `request timed out` — and are redacted for
   every secret the operation knew (raw, trimmed, case-insensitive, URL-, JSON- and
   base64-encoded). Model IDs/names that echo a known secret are dropped.
-- `refresh-models` (tool and TUI) only contacts configured providers' endpoints.
+- `refresh-models` (tool) and `Providers+` refresh/reload actions only contact configured providers' endpoints.
 
 OpenCode itself sends a provider's active credential to whatever `settings.baseURL` your config
 contains; the plugin cannot change that. Review base URL changes in config like any other
@@ -224,7 +243,7 @@ credential-bearing setting.
   models stay out of OpenCode's fold until that decision, so a config change OpenCode folds during
   the final file read (even explicit models with discovered IDs) is seen before the key is stored.
 
-## What `/add-provider` writes
+## What adding a provider writes
 
 Only `providers.<id>` in the location's project config — `opencode.jsonc` if present, else
 `opencode.json`, else a new `opencode.jsonc`:
@@ -303,7 +322,7 @@ No automatic conversion is performed.
   and the wizard says so before you type. Leave it empty to skip and configure the key another
   way (e.g. an environment variable); this package does not verify how other OpenCode UIs display
   keys.
-- `refresh-models`/`/reload-models` clear this package's models.dev cache
+- `refresh-models` / the Providers+ refresh actions clear this package's models.dev cache
   (`$XDG_CACHE_HOME` or `~/.cache`, `opencode-dynamic-providers-v2/models-dev.json`) and re-fetch
   `https://models.dev/api.json`.
 - Only `GET <baseURL>/models` OpenAI-style listings are supported; OAuth connections are not used

@@ -1,11 +1,8 @@
 ﻿import type { Plugin } from "@opencode/plugin/tui"
 import { errorMessage, type Context } from "./client.js"
-import { runAddModel, runAddProvider, runReload } from "./flows.js"
 import { openProviders, renderProvidersButton } from "./providers-ui.js"
 
 export const id = "opencode-fc-additionals-v2"
-
-export { runAddModel, runAddProvider, runReload } from "./flows.js"
 
 type ContextAlias = Context
 
@@ -13,46 +10,14 @@ function commands(ctx: ContextAlias) {
   return [
     {
       id: "dynamic-providers.providers",
-      title: "Providers+ — manage providers and models",
-      description: "List configured providers, add models, toggle 5h auto refresh, or add a provider",
-      group: "Providers",
+      title: "Providers+ - providers & models",
+      description:
+        "opencode_fc_additionals: manage providers and models, add model IDs, pick thinking level/effort, refresh and toggle 5h auto refresh",
+      group: "opencode_fc_additionals",
       palette: true as const,
       slash: { name: "providers" },
       run: () => {
         openProviders(ctx)
-      },
-    },
-    {
-      id: "dynamic-providers.add",
-      title: "Add provider (OpenAI-compatible or Anthropic-style)",
-      description: "Discover models from an API endpoint and save it to the project config",
-      group: "Providers",
-      palette: true as const,
-      slash: { name: "add-provider" },
-      run: async () => {
-        await runAddProvider(ctx)
-      },
-    },
-    {
-      id: "dynamic-providers.add-model",
-      title: "Add model IDs to a provider",
-      description: "Manually add model IDs to a configured provider, saved to the project config",
-      group: "Providers",
-      palette: true as const,
-      slash: { name: "add-model", aliases: ["add-models"] },
-      run: async () => {
-        await runAddModel(ctx)
-      },
-    },
-    {
-      id: "dynamic-providers.reload",
-      title: "Reload dynamic provider models",
-      description: "Re-discover models from all dynamic providers without restarting",
-      group: "Providers",
-      palette: true as const,
-      slash: { name: "reload-models", aliases: ["refresh-models"] },
-      run: async () => {
-        await runReload(ctx)
       },
     },
   ]
@@ -69,7 +34,7 @@ const setup: Plugin.Definition["setup"] = (ctx) => {
       return null
     },
   })
-  // Clickable "providers+" entries in the host's status areas. Rendering happens inside
+  // Clickable "Providers+" entries in the host's status areas. Rendering happens inside
   // the host's renderer; a failing claim only costs the button, never the session.
   const buttons: Array<() => void> = []
   for (const path of ["prompt.footer.status", "home.footer.status"] as const) {

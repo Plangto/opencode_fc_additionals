@@ -24,7 +24,7 @@ export async function runReload(ctx: Context): Promise<void> {
   }
   if (!result.providerCount && !result.errors.length) {
     ctx.ui.toast.show({
-      message: "No dynamic providers configured. Use /add-provider first.",
+      message: "No dynamic providers configured. Open Providers+ (/providers) to add one.",
       variant: "warning",
     })
     return
@@ -126,8 +126,8 @@ export async function runAddProvider(ctx: Context): Promise<boolean> {
 }
 
 /**
- * Adds model IDs to one provider. Without `providerID` the provider is picked first
- * (the `/add-model` command); with it, the picker is skipped (Providers+ detail view).
+ * Adds model IDs to one provider. Without `providerID` the provider is picked first;
+ * with it, the picker is skipped (Providers+ detail view).
  */
 export async function runAddModel(ctx: Context, providerID?: string): Promise<boolean> {
   const bail = (message: string): false => {
@@ -147,7 +147,7 @@ export async function runAddModel(ctx: Context, providerID?: string): Promise<bo
     }
     const listed = providers.filter((provider) => provider.baseURL.length > 0)
     if (listed.length === 0) {
-      ctx.ui.toast.show({ message: "No providers with a base URL configured. Use /add-provider first.", variant: "warning" })
+      ctx.ui.toast.show({ message: "No providers with a base URL configured. Add a provider from Providers+ (/providers) first.", variant: "warning" })
       return false
     }
     selected = await ctx.ui.dialog.select<string>({

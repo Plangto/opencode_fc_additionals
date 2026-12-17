@@ -241,6 +241,21 @@ export function createHost({ directory, configProviders: staticConfig = {}, cata
     }
   }
 
+  const applyModelConfig = (model, override) => {
+    if (override.name !== undefined) model.name = override.name
+    if (override.modelID !== undefined) model.modelID = override.modelID
+    if (override.family !== undefined) model.family = override.family
+    if (override.capabilities !== undefined) model.capabilities = { ...model.capabilities, ...override.capabilities }
+    if (override.limit !== undefined) model.limit = { ...model.limit, ...override.limit }
+    if (override.cost !== undefined) model.cost = structuredClone(Array.isArray(override.cost) ? override.cost : [override.cost])
+    if (override.time !== undefined) model.time = { ...model.time, ...override.time }
+    if (override.status !== undefined) model.status = override.status
+    if (override.settings !== undefined) model.settings = { ...(model.settings ?? {}), ...structuredClone(override.settings) }
+    if (override.headers !== undefined) model.headers = { ...(model.headers ?? {}), ...override.headers }
+    if (override.body !== undefined) model.body = { ...(model.body ?? {}), ...override.body }
+    if (override.variants !== undefined) model.variants = structuredClone(override.variants)
+    if (override.disabled !== undefined) model.enabled = !override.disabled
+  }
   const configTransform = (editor) => {
     for (const [id, item] of Object.entries(currentConfig())) {
       editor.update(id, (provider) => {
@@ -249,8 +264,8 @@ export function createHost({ directory, configProviders: staticConfig = {}, cata
         if (item.package !== undefined) provider.package = item.package
         if (item.settings !== undefined) provider.settings = { ...provider.settings, ...item.settings }
       })
-      for (const modelID of Object.keys(item.models ?? {})) {
-        if (!editor.get(id)?.models.has(modelID)) editor.models.update(id, modelID, () => undefined)
+      for (const [modelID, override] of Object.entries(item.models ?? {})) {
+        if (!editor.get(id)?.models.has(modelID)) editor.models.update(id, modelID, (model) => applyModelConfig(model, override ?? {}))
       }
     }
   }
@@ -258,11 +273,7 @@ export function createHost({ directory, configProviders: staticConfig = {}, cata
   const configModelOverrides = (editor) => {
     for (const [id, item] of Object.entries(currentConfig())) {
       for (const [modelID, override] of Object.entries(item.models ?? {})) {
-        editor.update(id, modelID, (model) => {
-          if (override.name !== undefined) model.name = override.name
-          if (override.limit !== undefined) model.limit = { ...model.limit, ...override.limit }
-          if (override.disabled !== undefined) model.enabled = !override.disabled
-        })
+        editor.update(id, modelID, (model) => applyModelConfig(model, override ?? {}))
       }
     }
   }

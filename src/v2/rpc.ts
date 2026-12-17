@@ -8,6 +8,43 @@ export const RPC_ID = "opencode-fc-additionals-v2"
 const providerID = { type: "string", minLength: 1, maxLength: 128 } as const
 const strings = { type: "array", items: { type: "string" } } as const
 
+const thinkingSupportSchema = {
+  type: "object",
+  properties: {
+    toggle: { type: "boolean" },
+    efforts: strings,
+  },
+  required: ["toggle", "efforts"],
+  additionalProperties: false,
+} as const
+
+const thinkingPreferenceSchema = {
+  type: "object",
+  properties: {
+    enabled: { type: "boolean" },
+    effort: { type: "string" },
+  },
+  required: ["enabled"],
+  additionalProperties: false,
+} as const
+
+const modelDetailSchema = {
+  type: "object",
+  properties: {
+    id: { type: "string" },
+    name: { type: "string" },
+    context: { type: "integer", minimum: 0 },
+    output: { type: "integer", minimum: 0 },
+    input: strings,
+    tools: { type: "boolean" },
+    reasoning: { type: "boolean" },
+    thinking: thinkingSupportSchema,
+    preference: thinkingPreferenceSchema,
+  },
+  required: ["id", "name"],
+  additionalProperties: false,
+} as const
+
 const providerStatus = {
   type: "object",
   properties: {
@@ -15,6 +52,7 @@ const providerStatus = {
     baseURL: { type: "string" },
     models: { type: "integer", minimum: 0 },
     modelIDs: strings,
+    modelDetails: { type: "array", items: modelDetailSchema },
     refreshedAt: { type: "number" },
     lastError: { type: "string" },
     pending: { type: "boolean" },
@@ -85,6 +123,7 @@ const statusOutput = {
 } as const
 
 export const AUTO_REFRESH_ERROR_CODES = ["invalid", "config_error", "cancelled"] as const
+export const MODEL_THINKING_ERROR_CODES = ["invalid", "config_error", "cancelled"] as const
 
 const setAutoRefreshOutput = {
   type: "object",
@@ -95,6 +134,24 @@ const setAutoRefreshOutput = {
     providerID: { type: "string" },
     enabled: { type: "boolean" },
     /** False when the project config does not declare this plugin: the toggle applies to the session only. */
+    persisted: { type: "boolean" },
+    configPath: { type: "string" },
+  },
+  required: ["ok", "message"],
+  additionalProperties: false,
+} as const
+
+const setModelThinkingOutput = {
+  type: "object",
+  properties: {
+    ok: { type: "boolean" },
+    code: { type: "string", enum: MODEL_THINKING_ERROR_CODES },
+    message: { type: "string" },
+    providerID: { type: "string" },
+    modelID: { type: "string" },
+    enabled: { type: "boolean" },
+    effort: { type: "string" },
+    /** False when the project config does not declare this plugin: the choice applies to the session only. */
     persisted: { type: "boolean" },
     configPath: { type: "string" },
   },
@@ -157,11 +214,48 @@ export const DynamicProvidersRpc = {
       },
       output: setAutoRefreshOutput,
     },
+    setModelThinking: {
+      input: {
+        type: "object",
+        properties: {
+          providerID,
+          modelID: { type: "string", minLength: 1, maxLength: 1024 },
+          enabled: { type: "boolean" },
+          effort: { type: "string", minLength: 1, maxLength: 64 },
+        },
+        required: ["providerID", "modelID", "enabled"],
+        additionalProperties: false,
+      },
+      output: setModelThinkingOutput,
+    },
   },
   events: {},
 } as const satisfies Rpc.PortableDefinition
 
 export type DynamicProvidersRpc = typeof DynamicProvidersRpc
+
+export interface ModelThinkingSupport {
+  readonly toggle: boolean
+  readonly efforts: readonly string[]
+}
+
+export interface ModelThinkingPreference {
+  readonly enabled: boolean
+  readonly effort?: string
+}
+
+/** Secret-free metadata for one model shown in Providers+. */
+export interface ModelDetail {
+  readonly id: string
+  readonly name: string
+  readonly context?: number
+  readonly output?: number
+  readonly input?: readonly string[]
+  readonly tools?: boolean
+  readonly reasoning?: boolean
+  readonly thinking?: ModelThinkingSupport
+  readonly preference?: ModelThinkingPreference
+}
 
 /** Secret-free per-provider state, safe to return over RPC and tool output. */
 export interface ProviderStatus {
@@ -169,6 +263,8 @@ export interface ProviderStatus {
   readonly baseURL: string
   readonly models: number
   readonly modelIDs: readonly string[]
+  /** Rich per-model metadata (name, limits, modalities, thinking support/preference). */
+  readonly modelDetails?: readonly ModelDetail[]
   readonly refreshedAt?: number
   readonly lastError?: string
   /** Added in this session and not yet acknowledged by a config reload. */
@@ -248,6 +344,32 @@ export type SetAutoRefreshResult =
       readonly message: string
     }
 
+export type ModelThinkingErrorCode = (typeof MODEL_THINKING_ERROR_CODES)[number]
+
+export type SetModelThinkingInput = {
+  readonly providerID: string
+  readonly modelID: string
+  readonly enabled: boolean
+  readonly effort?: string
+}
+
+export type SetModelThinkingResult =
+  | {
+      readonly ok: true
+      readonly message: string
+      readonly providerID: string
+      readonly modelID: string
+      readonly enabled: boolean
+      readonly effort?: string
+      readonly persisted: boolean
+      readonly configPath?: string
+    }
+  | {
+      readonly ok: false
+      readonly code: ModelThinkingErrorCode
+      readonly message: string
+    }
+
 function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === "object" && value !== null && !Array.isArray(value)
 }
@@ -265,10 +387,34 @@ export function isProviderStatus(value: unknown): value is ProviderStatus {
     typeof value.baseURL === "string" &&
     isCount(value.models) &&
     isStrings(value.modelIDs) &&
+    optional(value.modelDetails, (v) => Array.isArray(v) && v.every(isModelDetail)) &&
     optional(value.refreshedAt, (v) => typeof v === "number" && Number.isFinite(v)) &&
     optional(value.lastError, (v) => typeof v === "string") &&
     optional(value.pending, (v) => typeof v === "boolean") &&
     optional(value.autoRefresh, (v) => typeof v === "boolean")
+  )
+}
+
+export function isModelThinkingSupport(value: unknown): value is ModelThinkingSupport {
+  return isRecord(value) && typeof value.toggle === "boolean" && isStrings(value.efforts)
+}
+
+export function isModelThinkingPreference(value: unknown): value is ModelThinkingPreference {
+  return isRecord(value) && typeof value.enabled === "boolean" && optional(value.effort, (v) => typeof v === "string")
+}
+
+export function isModelDetail(value: unknown): value is ModelDetail {
+  return (
+    isRecord(value) &&
+    typeof value.id === "string" &&
+    typeof value.name === "string" &&
+    optional(value.context, (v) => isCount(v)) &&
+    optional(value.output, (v) => isCount(v)) &&
+    optional(value.input, isStrings) &&
+    optional(value.tools, (v) => typeof v === "boolean") &&
+    optional(value.reasoning, (v) => typeof v === "boolean") &&
+    optional(value.thinking, isModelThinkingSupport) &&
+    optional(value.preference, isModelThinkingPreference)
   )
 }
 
@@ -328,4 +474,19 @@ export function isSetAutoRefreshResult(value: unknown): value is SetAutoRefreshR
     )
   }
   return value.ok === false && typeof value.code === "string" && (AUTO_REFRESH_ERROR_CODES as readonly string[]).includes(value.code)
+}
+
+export function isSetModelThinkingResult(value: unknown): value is SetModelThinkingResult {
+  if (!isRecord(value) || typeof value.message !== "string") return false
+  if (value.ok === true) {
+    return (
+      typeof value.providerID === "string" &&
+      typeof value.modelID === "string" &&
+      typeof value.enabled === "boolean" &&
+      optional(value.effort, (v) => typeof v === "string") &&
+      typeof value.persisted === "boolean" &&
+      optional(value.configPath, (v) => typeof v === "string")
+    )
+  }
+  return value.ok === false && typeof value.code === "string" && (MODEL_THINKING_ERROR_CODES as readonly string[]).includes(value.code)
 }

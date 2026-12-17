@@ -294,7 +294,7 @@ test("R3: deleting a session-added provider before the host acknowledged it also
 test("R3: explicit config models or an incompatible package retire the injected inventory", async () => {
   for (const edit of [
     (p) => (p.models = { manual: {} }),
-    (p) => (p.package = "@opencode/ai/providers/anthropic"),
+    (p) => (p.package = "@acme/incompatible"),
   ]) {
     const { host, directory } = await addedViaRpc()
     await editConfig(directory, (config) => edit(config.providers.added))

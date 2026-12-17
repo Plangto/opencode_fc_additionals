@@ -3,13 +3,13 @@ import type { ProviderEditor, ProviderRecord } from "@opencode/plugin/promise/pr
 import type { IntegrationEditor } from "@opencode/plugin/promise/integration"
 import type { ModelEditor } from "@opencode/plugin/promise/model"
 import { clearModelsDevCache, discoverAndEnrich, enrichManualModel, type ApiStyle, type DisplayStyle, type EnrichedModel } from "./discover.js"
-import { applyNativeModel, toNativeModels, type NativeModel } from "./model.js"
-import type { PluginOptions, ProviderOptions } from "./options.js"
-import { ConfigError, persistAutoRefresh, persistManualModels, persistProvider, readProviders } from "./persist.js"
-import type { AddModelResult, AddProviderResult, ProviderStatus, RefreshResult, SetAutoRefreshResult } from "./rpc.js"
+import { applyNativeModel, applyThinkingPreference, toNativeModel, toNativeModels, type NativeModel, type ThinkingPreference } from "./model.js"
+import type { PluginOptions, ModelOptions, ProviderOptions } from "./options.js"
+import { ConfigError, persistAutoRefresh, persistManualModels, persistModelThinking, persistProvider, readProviders, type PersistedModel } from "./persist.js"
+import type { AddModelResult, AddProviderResult, ModelDetail, ProviderStatus, RefreshResult, SetAutoRefreshResult, SetModelThinkingInput, SetModelThinkingResult } from "./rpc.js"
 import { CancelledError, SafeError, checkBaseURL, displayURL, fingerprint, isHttpUrl, safeMessage, urlSecrets } from "./secure.js"
 
-export type { AddModelResult, AddProviderResult, ProviderStatus, RefreshResult, SetAutoRefreshInput, SetAutoRefreshResult } from "./rpc.js"
+export type { AddModelResult, AddProviderResult, ProviderStatus, RefreshResult, SetAutoRefreshInput, SetAutoRefreshResult, SetModelThinkingInput, SetModelThinkingResult } from "./rpc.js"
 
 export const NATIVE_PACKAGE = "@opencode/ai/providers/openai-compatible"
 /** Native Anthropic Messages-style package: same discovery, different wire protocol. */
@@ -94,6 +94,7 @@ interface Candidate extends CredentialTarget {
   readonly displayStyle: DisplayStyle
   readonly style: ApiStyle
   readonly modelPrefix?: string
+  readonly package?: string
   /** Source identity: normalized base URL, runtime package and integration. */
   readonly source: string
 }
@@ -159,7 +160,24 @@ function providerOptions(options: PluginOptions, overrides: ReadonlyMap<string, 
   const base = options.providers[id]
   const override = overrides.get(id)
   if (!base && !override) return undefined
-  return { ...(base ?? {}), ...(override ?? {}) }
+  const merged: ProviderOptions = { ...(base ?? {}), ...(override ?? {}) }
+  const models: Record<string, ModelOptions> = {}
+  for (const [modelID, entry] of Object.entries(base?.models ?? {})) models[modelID] = { ...entry }
+  for (const [modelID, entry] of Object.entries(override?.models ?? {})) {
+    models[modelID] = { ...(models[modelID] ?? {}), ...entry }
+  }
+  if (Object.keys(models).length > 0) (merged as { models?: Readonly<Record<string, ModelOptions>> }).models = models
+  else delete (merged as { models?: unknown }).models
+  return merged
+}
+
+function modelThinkingPreference(
+  options: PluginOptions,
+  overrides: ReadonlyMap<string, ProviderOptions>,
+  id: string,
+  modelID: string,
+): ThinkingPreference | undefined {
+  return providerOptions(options, overrides, id)?.models?.[modelID]?.thinking
 }
 
 function sourceOf(baseURL: string, pkg: string | undefined, integrationID: string): string {
@@ -200,6 +218,8 @@ export function createService(host: Host, options: PluginOptions, runtime: Servi
   let facts = new Map<string, Fact>()
   // Model IDs this plugin injected during the latest provider fold, per provider.
   let injected = new Map<string, Set<string>>()
+  // Config-owned models (e.g. added manually) per provider, snapshotted during the model transform.
+  let customModels = new Map<string, readonly ModelDetail[]>()
   const pending = new Map<string, Pending>()
   // Inventory discovered by an update of an existing provider, applied once the host's
   // config reload actually switches that provider to the new source.
@@ -296,6 +316,7 @@ export function createService(host: Host, options: PluginOptions, runtime: Servi
         ...(settingsKey ? { settingsKey } : {}),
         displayStyle: opt?.displayStyle ?? options.displayStyle,
         style: styleOf(id, record.provider.package, options),
+        ...(record.provider.package ? { package: record.provider.package } : {}),
         ...(opt?.modelPrefix ? { modelPrefix: opt.modelPrefix } : {}),
         source: sourceOf(baseURL, record.provider.package, integrationID),
       })
@@ -349,9 +370,11 @@ export function createService(host: Host, options: PluginOptions, runtime: Servi
         // picker and requests still send the real name.
         const prefix = providerOptions(options, optionOverrides, id)?.modelPrefix
         const ids = new Set<string>()
+        const style = styleOf(id, candidates.get(id)?.package, options)
         for (const model of entry.models) {
           const key = prefix ? `${prefix}-${model.id}` : model.id
-          editor.models.update(id, key, (draft) => applyNativeModel(draft, model))
+          const preference = modelThinkingPreference(options, optionOverrides, id, key)
+          editor.models.update(id, key, (draft) => applyNativeModel(draft, model, { preference, style }))
           ids.add(key)
         }
         next.set(id, ids)
@@ -360,6 +383,94 @@ export function createService(host: Host, options: PluginOptions, runtime: Servi
       // Keep the host's fold intact; status() surfaces discovery failures instead.
     }
     injected = next
+  }
+
+  function statusProviderIds(): string[] {
+    const ids = new Set([...candidates.keys(), ...pending.keys()])
+    for (const [id, fact] of facts) if (fact.baseURL && !fact.linked) ids.add(id)
+    return [...ids].sort()
+  }
+
+  function detailFromInfo(model: {
+    readonly id: unknown
+    readonly name: unknown
+    readonly variants?: readonly { readonly id: unknown; readonly settings?: unknown }[]
+    readonly limit?: { readonly context?: unknown; readonly output?: unknown }
+    readonly capabilities?: { readonly input?: readonly unknown[]; readonly tools?: unknown }
+  }): ModelDetail {
+    const efforts: string[] = []
+    let toggle = false
+    let sawThinking = false
+    for (const variant of model.variants ?? []) {
+      const id = String(variant.id)
+      const settings = (typeof variant.settings === "object" && variant.settings !== null ? variant.settings : {}) as Record<string, unknown>
+      if (id === "on" || id === "off") {
+        toggle = true
+        sawThinking = true
+        continue
+      }
+      if (typeof settings.reasoningEffort === "string" || typeof settings.effort === "string") {
+        sawThinking = true
+        efforts.push(id)
+      }
+    }
+    const uniqueEfforts = [...new Set(efforts)]
+    const thinking =
+      sawThinking && (toggle || uniqueEfforts.length > 0)
+        ? { toggle: toggle || uniqueEfforts.length > 0, efforts: uniqueEfforts }
+        : undefined
+    const context = typeof model.limit?.context === "number" ? model.limit.context : undefined
+    const output = typeof model.limit?.output === "number" ? model.limit.output : undefined
+    const input = Array.isArray(model.capabilities?.input) ? model.capabilities.input.map((value) => String(value)) : []
+    return {
+      id: String(model.id),
+      name: String(model.name),
+      ...(context !== undefined && Number.isFinite(context) && context >= 0 ? { context } : {}),
+      ...(output !== undefined && Number.isFinite(output) && output >= 0 ? { output } : {}),
+      input,
+      tools: model.capabilities?.tools === true,
+      ...(thinking ? { reasoning: true, thinking } : {}),
+    }
+  }
+
+  function detailFromNative(id: string, model: NativeModel, preference: ThinkingPreference | undefined): ModelDetail {
+    return {
+      id,
+      name: model.name,
+      context: model.limit.context,
+      output: model.limit.output,
+      input: [...model.capabilities.input],
+      tools: model.capabilities.tools,
+      ...(model.reasoning === true ? { reasoning: true } : {}),
+      ...(model.thinking ? { thinking: { toggle: model.thinking.toggle, efforts: [...model.thinking.efforts] } } : {}),
+      ...(preference ? { preference: { ...preference } } : {}),
+    }
+  }
+
+  /** Applies saved thinking choices to config-owned models and snapshots them for status(). */
+  function syncModelPreferences(editor: ModelEditor) {
+    const ids = new Set(statusProviderIds())
+    for (const id of [...customModels.keys()]) if (!ids.has(id)) customModels.delete(id)
+    for (const id of ids) {
+      const prefModels = providerOptions(options, optionOverrides, id)?.models
+      if (prefModels && Object.keys(prefModels).length > 0) {
+        const style = styleOf(id, facts.get(id)?.package ?? candidates.get(id)?.package, options)
+        for (const model of editor.list(id)) {
+          const modelID = String(model.id)
+          const preference = prefModels[modelID]?.thinking
+          if (preference) editor.update(id, modelID, (draft) => applyThinkingPreference(draft, preference, style))
+        }
+      }
+      const entry = inventory.get(id)
+      const prefix = providerOptions(options, optionOverrides, id)?.modelPrefix
+      const injectedKeys = new Set((entry?.models ?? []).map((model) => (prefix ? `${prefix}-${model.id}` : model.id)))
+      const own = editor
+        .list(id)
+        .filter((model) => !injectedKeys.has(String(model.id)))
+        .map((model) => detailFromInfo(model))
+      if (own.length > 0) customModels.set(id, own)
+      else customModels.delete(id)
+    }
   }
 
   /** Model transform: observation only. Never edits models, so config overrides stay last. */
@@ -414,6 +525,7 @@ export function createService(host: Host, options: PluginOptions, runtime: Servi
         ownershipStale = true
         patch.ownership = true
       }
+      syncModelPreferences(editor)
       syncAutoRefresh()
       if (Object.keys(patch).length > 0) scheduleReconcile(patch)
     } catch {
@@ -669,21 +781,39 @@ export function createService(host: Host, options: PluginOptions, runtime: Servi
     return { identity, ...(target.settingsKey ? { key: target.settingsKey } : {}) }
   }
 
+  function statusModelDetails(id: string): ModelDetail[] | undefined {
+    const entry = inventory.get(id)
+    const prefix = providerOptions(options, optionOverrides, id)?.modelPrefix
+    const details: ModelDetail[] = []
+    const seen = new Set<string>()
+    for (const model of entry?.models ?? []) {
+      const effectiveID = prefix ? `${prefix}-${model.id}` : model.id
+      if (seen.has(effectiveID)) continue
+      seen.add(effectiveID)
+      details.push(detailFromNative(effectiveID, model, modelThinkingPreference(options, optionOverrides, id, effectiveID)))
+    }
+    for (const custom of customModels.get(id) ?? []) {
+      if (seen.has(custom.id)) continue
+      seen.add(custom.id)
+      const preference = modelThinkingPreference(options, optionOverrides, id, custom.id)
+      details.push(preference ? { ...custom, preference: { ...preference } } : custom)
+    }
+    return details.length > 0 ? details : undefined
+  }
+
   function status(): ProviderStatus[] {
-    const ids = new Set([...candidates.keys(), ...pending.keys()])
-    // Providers that exist in config with a base URL but are not (yet) eligible still
-    // belong in the TUI provider pickers (e.g. /add-model). Facts only hold enabled
-    // providers, and linked built-ins are not project config providers.
-    for (const [id, fact] of facts) if (fact.baseURL && !fact.linked) ids.add(id)
-    return [...ids].sort().map((id) => {
+    const ids = statusProviderIds()
+    return ids.map((id) => {
       const entry = inventory.get(id)
       const baseURL = candidates.get(id)?.baseURL ?? pending.get(id)?.baseURL ?? facts.get(id)?.baseURL ?? ""
       const error = lastErrors.get(id)
+      const modelDetails = statusModelDetails(id)
       return {
         id,
         baseURL: baseURL ? displayURL(baseURL) : "",
         models: entry?.models.length ?? 0,
         modelIDs: entry?.models.map((model) => model.id) ?? [],
+        ...(modelDetails ? { modelDetails } : {}),
         ...(entry ? { refreshedAt: entry.refreshedAt } : {}),
         ...(error !== undefined ? { lastError: error } : {}),
         ...(pending.has(id) ? { pending: true } : {}),
@@ -708,6 +838,7 @@ export function createService(host: Host, options: PluginOptions, runtime: Servi
           style: candidate.style,
           secrets: secrets.filter((value): value is string => !!value),
         }),
+        candidate.style,
       )
       return { ok: true, candidate, identity, models }
     } catch (error) {
@@ -935,7 +1066,7 @@ export function createService(host: Host, options: PluginOptions, runtime: Servi
             return {
               ok: false,
               code: "approval_required",
-              message: `Changing the endpoint origin of '${id}' needs user approval: ask the user to run /add-provider in the TUI. Nothing was contacted or saved.`,
+              message: `Changing the endpoint origin of '${id}' needs user approval: ask the user to open Providers+ (/providers) in the TUI. Nothing was contacted or saved.`,
             }
           }
           // Same approved origin: discovery uses exactly what execution already sends there.
@@ -946,7 +1077,7 @@ export function createService(host: Host, options: PluginOptions, runtime: Servi
               ok: false,
               code: "approval_required",
               message:
-                `${targetOrigin} is not an approved endpoint origin. Ask the user to run /add-provider in the TUI, ` +
+                `${targetOrigin} is not an approved endpoint origin. Ask the user to open Providers+ (/providers) in the TUI, ` +
                 "or to list the origin under the plugin option agentOrigins. Nothing was contacted or saved.",
             }
           }
@@ -955,7 +1086,7 @@ export function createService(host: Host, options: PluginOptions, runtime: Servi
             return {
               ok: false,
               code: "approval_required",
-              message: `Credentials already exist for '${id}'; binding them to a new endpoint needs user approval. Ask the user to run /add-provider in the TUI. Nothing was contacted or saved.`,
+              message: `Credentials already exist for '${id}'; binding them to a new endpoint needs user approval. Ask the user to open Providers+ (/providers) in the TUI. Nothing was contacted or saved.`,
             }
           }
         }
@@ -1001,13 +1132,14 @@ export function createService(host: Host, options: PluginOptions, runtime: Servi
           style,
           secrets: secrets.filter((value): value is string => !!value),
         }),
+        style,
       )
     } catch (error) {
       if (signal.aborted || error instanceof CancelledError) throw new CancelledError()
       const hint =
         error instanceof SafeError && /^HTTP 40[13]\b/.test(error.message) && !apiKey
           ? caller === "agent"
-            ? " The endpoint requires authentication: ask the user to run /add-provider in the TUI."
+            ? " The endpoint requires authentication: ask the user to open Providers+ (/providers) in the TUI."
             : " The endpoint requires authentication: enter its API key."
           : ""
       return { ok: false, code: "discovery_failed", message: `Failed to discover models: ${safeMessage(error, secrets)}.${hint}` }
@@ -1249,13 +1381,14 @@ export function createService(host: Host, options: PluginOptions, runtime: Servi
     }
     checkpoint(signal)
     if (entry === undefined || !isRecord(entry)) {
-      return { ok: false, code: "invalid", message: `Provider '${id}' does not exist in this project's config. Add it with /add-provider first.` }
+      return { ok: false, code: "invalid", message: `Provider '${id}' does not exist in this project's config. Add it from Providers+ (/providers) first.` }
     }
 
     const existingModels = isRecord(entry.models) ? Object.keys(entry.models) : []
     const added: string[] = []
     const skipped: string[] = []
-    const models: Record<string, EnrichedModel> = {}
+    const models: Record<string, PersistedModel> = {}
+    const style = styleOf(id, typeof entry.package === "string" ? entry.package : undefined, options)
     let lookupError: string | undefined
     for (const raw of rawIDs) {
       checkpoint(signal)
@@ -1269,7 +1402,8 @@ export function createService(host: Host, options: PluginOptions, runtime: Servi
         skipped.push(`${result.id} (already defined)`)
         continue
       }
-      models[result.id] = result.model
+      const native = toNativeModel(result.id, result.model, style)
+      models[result.id] = { ...result.model, ...(native && native.variants.length > 0 ? { variants: native.variants } : {}) }
       added.push(result.id)
     }
 
@@ -1391,6 +1525,110 @@ export function createService(host: Host, options: PluginOptions, runtime: Servi
   }
 
   /**
+   * Saves the per-provider/model thinking (on/off + effort) choice. The session override
+   * applies immediately and the host is reloaded so the model's settings update; the choice
+   * is persisted under `options.providers.<provider>.models.<model>.thinking` when the
+   * project config declares this plugin (`persisted: false` means session-only).
+   */
+  async function setModelThinkingLocked(input: SetModelThinkingInput, signal: AbortSignal): Promise<SetModelThinkingResult> {
+    const idError = validateProviderId(input.providerID)
+    if (idError) return { ok: false, code: "invalid", message: idError }
+    const id = input.providerID
+    const modelID = typeof input.modelID === "string" ? input.modelID.trim() : ""
+    if (!modelID || modelID.includes("#") || modelID.length > 1024) {
+      return { ok: false, code: "invalid", message: "Invalid model ID." }
+    }
+    await ensureObserved(signal)
+    await ensureOwnership(signal)
+    checkpoint(signal)
+    const detail = statusModelDetails(id)?.find((entry) => entry.id === modelID)
+    if (!detail) {
+      return { ok: false, code: "invalid", message: `Model '${modelID}' was not found on provider '${id}'.` }
+    }
+    const support = detail.thinking
+    if (!support) {
+      return { ok: false, code: "invalid", message: `Model '${modelID}' does not expose configurable thinking options.` }
+    }
+    const requestedEffort = typeof input.effort === "string" && input.effort.trim().length > 0 ? input.effort.trim() : undefined
+    let preference: ThinkingPreference
+    if (input.enabled) {
+      if (requestedEffort !== undefined && !support.efforts.includes(requestedEffort)) {
+        const allowed = support.efforts.length > 0 ? support.efforts.join(", ") : "none"
+        return { ok: false, code: "invalid", message: `Unsupported effort '${requestedEffort}' for '${modelID}'. Supported levels: ${allowed}.` }
+      }
+      if (requestedEffort === undefined && support.efforts.length > 0) {
+        return { ok: false, code: "invalid", message: `An effort level is required for '${modelID}': ${support.efforts.join(", ")}.` }
+      }
+      preference = { enabled: true, ...(requestedEffort !== undefined ? { effort: requestedEffort } : {}) }
+    } else {
+      if (!support.toggle && !support.efforts.includes("none")) {
+        return { ok: false, code: "invalid", message: `Thinking cannot be disabled for '${modelID}'.` }
+      }
+      preference = { enabled: false }
+    }
+    // Session override first: the choice works even when persistence is unavailable.
+    const existing = optionOverrides.get(id) ?? {}
+    const models: Record<string, ModelOptions> = { ...(existing.models ?? {}) }
+    models[modelID] = { ...(models[modelID] ?? {}), thinking: preference }
+    optionOverrides.set(id, { ...existing, models })
+    let persisted = false
+    let configPath: string | undefined
+    try {
+      const result = await persistModelThinking(host.location.directory, id, modelID, preference, { signal })
+      persisted = result.persisted
+      configPath = result.path
+    } catch (error) {
+      if (signal.aborted || error instanceof CancelledError) throw new CancelledError()
+      return {
+        ok: false,
+        code: "config_error",
+        message: `Thinking for '${id}/${modelID}' applies to this session, but saving the setting failed: ${safeMessage(error)}`,
+      }
+    }
+    checkpoint(signal)
+    try {
+      await reloadHost(signal)
+    } catch (error) {
+      if (error instanceof CancelledError) {
+        return {
+          ok: false,
+          code: "cancelled",
+          message: `Cancelled after the thinking choice for '${id}/${modelID}' was set; it applies on the next config reload.`,
+        }
+      }
+      throw error
+    }
+    const lines = [
+      `Thinking ${preference.enabled ? (preference.effort ? `set to ${preference.effort}` : "enabled") : "disabled"} for '${id}/${modelID}'.`,
+    ]
+    if (!persisted) {
+      lines.push(
+        "Session only: this project's config does not declare this plugin as an object entry, so the setting was not saved. " +
+          `Use "plugins": [{ "package": "@plangto/opencode_fc_additionals_v2", "options": {} }] to persist per-model settings.`,
+      )
+    }
+    return {
+      ok: true,
+      message: lines.join(" "),
+      providerID: id,
+      modelID,
+      enabled: preference.enabled,
+      ...(preference.effort !== undefined ? { effort: preference.effort } : {}),
+      persisted,
+      ...(persisted ? { configPath } : {}),
+    }
+  }
+
+  function setModelThinking(input: SetModelThinkingInput, call: CallOptions = {}): Promise<SetModelThinkingResult> {
+    const signal = link(call.signal)
+    return serialize(
+      signal,
+      () => setModelThinkingLocked(input, signal),
+      () => ({ ok: false, code: "cancelled", message: "Cancelled: the request was aborted or the plugin was unloaded. Nothing was changed." }),
+    )
+  }
+
+  /**
    * OpenCode's config changed (any layer). Its own config plugin reloads in response, and that
    * fold may interleave with one of this plugin's reloads (where it would count as self), so
    * ownership is re-checked now and once more shortly after, independent of fold timing.
@@ -1435,6 +1673,7 @@ export function createService(host: Host, options: PluginOptions, runtime: Servi
     addProvider,
     addModel,
     setAutoRefresh,
+    setModelThinking,
     status,
     /** Providers that currently have an auto refresh timer armed (inspection seam). */
     scheduledAutoRefresh: (): readonly string[] => [...autoTimers.keys()].sort(),

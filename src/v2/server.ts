@@ -1,12 +1,12 @@
 ﻿import type { Plugin } from "@opencode/plugin"
 import { parseOptions } from "./options.js"
 import { DynamicProvidersRpc } from "./rpc.js"
-import { createService, legacyEnvName, type AddModelInput, type AddProviderInput, type RefreshResult, type SetAutoRefreshInput, type SetAutoRefreshResult } from "./service.js"
+import { createService, legacyEnvName, type AddModelInput, type AddProviderInput, type RefreshResult, type SetAutoRefreshInput, type SetAutoRefreshResult, type SetModelThinkingInput, type SetModelThinkingResult } from "./service.js"
 
 export const id = "opencode-fc-additionals-v2"
 
 export { DynamicProvidersRpc, RPC_ID } from "./rpc.js"
-export type { AddModelResult, AddProviderResult, ProviderStatus, RefreshResult, SetAutoRefreshResult } from "./rpc.js"
+export type { AddModelResult, AddProviderResult, ProviderStatus, RefreshResult, SetAutoRefreshResult, SetModelThinkingResult } from "./rpc.js"
 
 function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === "object" && value !== null && !Array.isArray(value)
@@ -53,6 +53,18 @@ export function parseSetAutoRefreshInput(raw: unknown): SetAutoRefreshInput | st
   if (!providerID) return "Invalid input: providerID is required."
   if (typeof raw.enabled !== "boolean") return "Invalid input: enabled must be a boolean."
   return { providerID, enabled: raw.enabled }
+}
+
+export function parseSetModelThinkingInput(raw: unknown): SetModelThinkingInput | string {
+  if (!isRecord(raw)) return "Invalid input: expected an object."
+  const providerID = optionalString(raw.providerID)?.trim()
+  const modelID = optionalString(raw.modelID)?.trim()
+  if (!providerID) return "Invalid input: providerID is required."
+  if (!modelID) return "Invalid input: modelID is required."
+  if (typeof raw.enabled !== "boolean") return "Invalid input: enabled must be a boolean."
+  const effort = optionalString(raw.effort)?.trim()
+  if (raw.effort !== undefined && (!effort || effort.length > 64)) return "Invalid input: effort must be a non-empty string (max 64 characters)."
+  return { providerID, modelID, enabled: raw.enabled, ...(effort ? { effort } : {}) }
 }
 
 export function formatRefresh(result: RefreshResult): string {
@@ -105,7 +117,7 @@ const setup: Plugin.Plugin["setup"] = async (ctx) => {
         "in the plugin option agentOrigins); updating an existing provider on its same approved origin uses that " +
         "provider's active credential, as OpenCode execution already does. An existing provider's origin cannot be " +
         "changed; anything else returns approval-required without contacting the endpoint. For other or " +
-        "authenticated endpoints ask the user to run /add-provider in the TUI.",
+        "authenticated endpoints ask the user to open Providers+ (/providers) in the TUI.",
       input: {
         type: "object",
         properties: {
@@ -124,8 +136,8 @@ const setup: Plugin.Plugin["setup"] = async (ctx) => {
         const result = await service.addProvider(parsed, { caller: "agent", signal: context?.signal })
         if (!result.ok) {
           const hint =
-            result.code === "discovery_failed" && !/run \/add-provider/.test(result.message)
-              ? ` If the endpoint requires authentication, ask the user to run /add-provider in the TUI (or set ${legacyEnvName(parsed.providerID)} for the server and configure the provider).`
+            result.code === "discovery_failed" && !/Providers\+/.test(result.message)
+              ? ` If the endpoint requires authentication, ask the user to open Providers+ (/providers) in the TUI (or set ${legacyEnvName(parsed.providerID)} for the server and configure the provider).`
               : ""
           return { content: `${result.message}${hint}` }
         }
@@ -155,6 +167,11 @@ const setup: Plugin.Plugin["setup"] = async (ctx) => {
       const parsed = parseSetAutoRefreshInput(input)
       if (typeof parsed === "string") return { ok: false, code: "invalid", message: parsed }
       return service.setAutoRefresh(parsed, { signal: context?.signal })
+    },
+    setModelThinking: async (input, context) => {
+      const parsed = parseSetModelThinkingInput(input)
+      if (typeof parsed === "string") return { ok: false, code: "invalid", message: parsed }
+      return service.setModelThinking(parsed, { signal: context?.signal })
     },
   })
 

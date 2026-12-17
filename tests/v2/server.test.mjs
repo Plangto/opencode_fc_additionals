@@ -3,7 +3,7 @@ import assert from "node:assert/strict"
 import fs from "node:fs/promises"
 import path from "node:path"
 import plugin, { id as pluginID } from "../../packages/v2/dist/v2/server.js"
-import { DynamicProvidersRpc, RPC_ID, isAddModelResult, isAddProviderResult, isRefreshResult, isSetAutoRefreshResult, isStatusResult } from "../../packages/v2/dist/v2/rpc.js"
+import { DynamicProvidersRpc, RPC_ID, isAddModelResult, isAddProviderResult, isRefreshResult, isSetAutoRefreshResult, isSetModelThinkingResult, isStatusResult } from "../../packages/v2/dist/v2/rpc.js"
 import { clearModelsDevCache } from "../../packages/v2/dist/v2/discover.js"
 import { createService } from "../../packages/v2/dist/v2/service.js"
 import { parseOptions } from "../../packages/v2/dist/v2/options.js"
@@ -27,7 +27,7 @@ let fixture
 beforeEach(async () => {
   clearModelsDevCache()
   restore = stubModelsDev({
-    openai: { id: "openai", name: "OpenAI", models: { "gpt-4o": { id: "gpt-4o", name: "GPT-4o", release_date: "2024-05-13", attachment: true, reasoning: false, temperature: true, tool_call: true, cost: { input: 2.5, output: 10 }, limit: { context: 128000, output: 16384 }, modalities: { input: ["text", "image"], output: ["text"] } } } },
+    openai: { id: "openai", name: "OpenAI", models: { "gpt-4o": { id: "gpt-4o", name: "GPT-4o", release_date: "2024-05-13", attachment: true, reasoning: true, reasoning_options: [{ type: "toggle" }, { type: "effort", values: ["low", "high", "max"] }], temperature: true, tool_call: true, cost: { input: 2.5, output: 10 }, limit: { context: 128000, output: 16384 }, modalities: { input: ["text", "image"], output: ["text"] } } } },
   })
   fixture = await startFixture({ models: ["fixture-a", "vendor/gpt-4o"] })
 })
@@ -74,7 +74,7 @@ test("default export matches the V2 loader contract { id, setup } and is not a V
   assert.equal(typeof plugin.setup, "function")
   assert.equal("server" in plugin, false)
   assert.equal(DynamicProvidersRpc.id, RPC_ID)
-  assert.deepEqual(Object.keys(DynamicProvidersRpc.methods).sort(), ["addModel", "addProvider", "refresh", "setAutoRefresh", "status"])
+  assert.deepEqual(Object.keys(DynamicProvidersRpc.methods).sort(), ["addModel", "addProvider", "refresh", "setAutoRefresh", "setModelThinking", "status"])
 })
 
 test("RPC and tool schemas avoid JSON Schema keywords the 2.0.21 host rejects (pattern)", async () => {
@@ -238,6 +238,166 @@ test("RPC outputs match their declared JSON Schemas and client guards (2.5.1 rej
     assert.equal(unknownToggle.code, "invalid")
     assert.deepEqual(jsonSchemaErrors(methods.setAutoRefresh.output, unknownToggle), [])
     assert.equal(isSetAutoRefreshResult(unknownToggle), true)
+
+    // Per-model thinking choices share the strict output validation too.
+    const thinking = await handlers.setModelThinking({ providerID: "proxy", modelID: "vendor/gpt-4o", enabled: true, effort: "high" })
+    assert.equal(thinking.ok, true, thinking.message)
+    assert.equal(thinking.persisted, true)
+    assert.equal(thinking.effort, "high")
+    assert.deepEqual(jsonSchemaErrors(methods.setModelThinking.output, thinking), [])
+    assert.equal(isSetModelThinkingResult(thinking), true)
+    const savedThinking = JSON.parse(await fs.readFile(configPath, "utf8"))
+    assert.deepEqual(savedThinking.plugins[0].options.providers.proxy.models["vendor/gpt-4o"], {
+      thinking: { enabled: true, effort: "high" },
+    })
+    const thinkingOff = await handlers.setModelThinking({ providerID: "proxy", modelID: "vendor/gpt-4o", enabled: false })
+    assert.equal(thinkingOff.ok, true)
+    assert.equal(thinkingOff.enabled, false)
+    assert.deepEqual(jsonSchemaErrors(methods.setModelThinking.output, thinkingOff), [])
+    assert.equal(isSetModelThinkingResult(thinkingOff), true)
+    const badEffort = await handlers.setModelThinking({ providerID: "proxy", modelID: "vendor/gpt-4o", enabled: true, effort: "extreme" })
+    assert.equal(badEffort.ok, false)
+    assert.equal(badEffort.code, "invalid")
+    assert.deepEqual(jsonSchemaErrors(methods.setModelThinking.output, badEffort), [])
+    assert.equal(isSetModelThinkingResult(badEffort), true)
+  } finally {
+    await cleanup()
+  }
+})
+
+test("setModelThinking persists per model, applies settings to the host model, and status reports details and preference", async () => {
+  const directory = await tempDir()
+  const configPath = path.join(directory, "opencode.jsonc")
+  await fs.writeFile(
+    configPath,
+    JSON.stringify(
+      { plugins: [{ package: "@plangto/opencode_fc_additionals_v2" }], providers: { proxy: { settings: { baseURL: fixture.baseURL } } } },
+      null,
+      2,
+    ),
+  )
+  const host = createHost({ directory, configFromFile: true })
+  host.options = { displayStyle: "name" }
+  const cleanup = await plugin.setup(host)
+  await settle()
+  try {
+    const status = await rpc(host).status({})
+    const proxy = status.providers.find((p) => p.id === "proxy")
+    assert.deepEqual(proxy.modelIDs, ["fixture-a", "vendor/gpt-4o"])
+    const detail = proxy.modelDetails.find((d) => d.id === "vendor/gpt-4o")
+    assert.equal(detail.name, "GPT-4o")
+    assert.equal(detail.context, 128000)
+    assert.equal(detail.output, 16384)
+    assert.deepEqual(detail.input, ["text", "image"])
+    assert.equal(detail.tools, true)
+    assert.equal(detail.reasoning, true)
+    assert.deepEqual(detail.thinking, { toggle: true, efforts: ["low", "high", "max"] })
+    assert.equal(detail.preference, undefined)
+    const plain = proxy.modelDetails.find((d) => d.id === "fixture-a")
+    assert.equal(plain.thinking, undefined)
+    assert.equal(plain.reasoning, undefined)
+    assert.deepEqual(host.records().get("proxy").models.get("vendor/gpt-4o").variants, [
+      { id: "low", settings: { reasoningEffort: "low" } },
+      { id: "high", settings: { reasoningEffort: "high" } },
+      { id: "max", settings: { reasoningEffort: "max" } },
+    ])
+
+    const result = await rpc(host).setModelThinking({ providerID: "proxy", modelID: "vendor/gpt-4o", enabled: true, effort: "high" })
+    assert.equal(result.ok, true, result.message)
+    assert.equal(result.providerID, "proxy")
+    assert.equal(result.modelID, "vendor/gpt-4o")
+    assert.equal(result.enabled, true)
+    assert.equal(result.effort, "high")
+    assert.equal(result.persisted, true)
+    assert.equal(result.configPath, configPath)
+    const saved = JSON.parse(await fs.readFile(configPath, "utf8"))
+    assert.deepEqual(saved.plugins[0].options.providers.proxy.models["vendor/gpt-4o"], {
+      thinking: { enabled: true, effort: "high" },
+    })
+    assert.equal(host.models().get("proxy/vendor/gpt-4o").settings.reasoningEffort, "high")
+    const after = await rpc(host).status({})
+    assert.deepEqual(after.providers.find((p) => p.id === "proxy").modelDetails.find((d) => d.id === "vendor/gpt-4o").preference, {
+      enabled: true,
+      effort: "high",
+    })
+
+    const off = await rpc(host).setModelThinking({ providerID: "proxy", modelID: "vendor/gpt-4o", enabled: false })
+    assert.equal(off.ok, true, off.message)
+    assert.equal(off.enabled, false)
+    assert.equal("effort" in off, false)
+    assert.deepEqual(
+      JSON.parse(await fs.readFile(configPath, "utf8")).plugins[0].options.providers.proxy.models["vendor/gpt-4o"],
+      { thinking: { enabled: false } },
+    )
+    assert.equal(host.models().get("proxy/vendor/gpt-4o").settings.reasoningEffort, "none")
+    const finalStatus = await rpc(host).status({})
+    assert.deepEqual(
+      finalStatus.providers.find((p) => p.id === "proxy").modelDetails.find((d) => d.id === "vendor/gpt-4o").preference,
+      { enabled: false },
+    )
+  } finally {
+    await cleanup()
+  }
+})
+
+test("setModelThinking without a plugin entry stays session-only and still applies in this session", async () => {
+  const directory = await tempDir()
+  const configPath = path.join(directory, "opencode.jsonc")
+  const original = JSON.stringify({ providers: { proxy: { settings: { baseURL: fixture.baseURL } } } }, null, 2)
+  await fs.writeFile(configPath, original)
+  const host = createHost({ directory, configFromFile: true })
+  host.options = {}
+  const cleanup = await plugin.setup(host)
+  await settle()
+  try {
+    const result = await rpc(host).setModelThinking({ providerID: "proxy", modelID: "vendor/gpt-4o", enabled: true, effort: "low" })
+    assert.equal(result.ok, true, result.message)
+    assert.equal(result.persisted, false)
+    assert.equal("configPath" in result, false)
+    assert.match(result.message, /Session only/)
+    assert.equal(await fs.readFile(configPath, "utf8"), original, "config is not touched")
+    assert.equal(host.models().get("proxy/vendor/gpt-4o").settings.reasoningEffort, "low")
+    const status = await rpc(host).status({})
+    assert.deepEqual(
+      status.providers.find((p) => p.id === "proxy").modelDetails.find((d) => d.id === "vendor/gpt-4o").preference,
+      { enabled: true, effort: "low" },
+    )
+  } finally {
+    await cleanup()
+  }
+})
+
+test("setModelThinking rejects unknown providers/models, unsupported efforts and malformed input", async () => {
+  const directory = await tempDir()
+  await fs.writeFile(
+    path.join(directory, "opencode.jsonc"),
+    JSON.stringify({ plugins: [{ package: "@plangto/opencode_fc_additionals_v2" }], providers: { proxy: { settings: { baseURL: fixture.baseURL } } } }, null, 2),
+  )
+  const host = createHost({ directory, configFromFile: true })
+  host.options = {}
+  const cleanup = await plugin.setup(host)
+  await settle()
+  try {
+    const handlers = rpc(host)
+    const methods = DynamicProvidersRpc.methods
+    const checkFailure = (result, pattern) => {
+      assert.equal(result.ok, false)
+      assert.equal(result.code, "invalid")
+      assert.match(result.message, pattern)
+      assert.deepEqual(jsonSchemaErrors(methods.setModelThinking.output, result), [])
+      assert.equal(isSetModelThinkingResult(result), true)
+    }
+    checkFailure(await handlers.setModelThinking({ providerID: "ghost", modelID: "vendor/gpt-4o", enabled: true }), /was not found on provider 'ghost'/)
+    checkFailure(await handlers.setModelThinking({ providerID: "proxy", modelID: "missing-model", enabled: true }), /was not found/)
+    checkFailure(await handlers.setModelThinking({ providerID: "proxy", modelID: "fixture-a", enabled: true }), /does not expose configurable thinking/)
+    checkFailure(await handlers.setModelThinking({ providerID: "proxy", modelID: "vendor/gpt-4o", enabled: true }), /effort level is required/)
+    checkFailure(await handlers.setModelThinking({ providerID: "proxy", modelID: "vendor/gpt-4o", enabled: true, effort: "extreme" }), /Unsupported effort 'extreme'/)
+    checkFailure(await handlers.setModelThinking({ providerID: "proxy", modelID: "vendor/gpt-4o" }), /enabled must be a boolean/)
+    checkFailure(await handlers.setModelThinking({ providerID: "proxy", modelID: "", enabled: true }), /modelID is required/)
+    checkFailure(await handlers.setModelThinking({ providerID: "proxy", modelID: "vendor/gpt-4o", enabled: true, effort: "" }), /effort must be a non-empty string/)
+    // Nothing was persisted by any rejected call.
+    const saved = JSON.parse(await fs.readFile(path.join(directory, "opencode.jsonc"), "utf8"))
+    assert.equal(saved.plugins[0].options, undefined)
   } finally {
     await cleanup()
   }

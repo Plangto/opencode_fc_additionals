@@ -1,11 +1,30 @@
 import type { Model } from "@opencode/plugin"
 import type { DeepMutable } from "@opencode/plugin/promise/types"
-import type { EnrichedModel } from "./discover.js"
+import type { ApiStyle, EnrichedModel } from "./discover.js"
 
 type MutableModel = DeepMutable<Model.Info>
 
 const DEFAULT_CONTEXT = 128_000
 const DEFAULT_OUTPUT = 4096
+
+/** Configurable thinking support advertised by models.dev for a model. */
+export interface ThinkingSupport {
+  /** Whether thinking can be toggled off entirely (models.dev `{ type: "toggle" }`). */
+  readonly toggle: boolean
+  /** Selectable reasoning efforts (models.dev `{ type: "effort", values: [...] }`). */
+  readonly efforts: readonly string[]
+}
+
+/** Per-provider/model thinking choice persisted in this plugin's options. */
+export interface ThinkingPreference {
+  readonly enabled: boolean
+  readonly effort?: string
+}
+
+export interface NativeVariant {
+  readonly id: string
+  readonly settings?: Readonly<Record<string, unknown>>
+}
 
 /** Plain, secret-free model definition derived from a successful discovery. */
 export interface NativeModel {
@@ -30,6 +49,12 @@ export interface NativeModel {
   readonly released: number
   /** Never "deprecated": OpenCode hides deprecated models from every listing. */
   readonly status: "alpha" | "beta" | "active"
+  /** models.dev says the model reasons (reasoning_options or reasoning=true). */
+  readonly reasoning?: boolean
+  /** Configurable thinking/effort options, when the model supports them. */
+  readonly thinking?: ThinkingSupport
+  /** OpenCode model variants exposing the supported efforts (or on/off toggle). */
+  readonly variants: readonly NativeVariant[]
 }
 
 function positiveInt(value: unknown): number | undefined {
@@ -46,11 +71,57 @@ function modalities(value: unknown, fallback: readonly string[]): string[] {
   return result.length > 0 ? result : [...fallback]
 }
 
+/** Normalizes models.dev `reasoning_options` into the capabilities this plugin exposes. */
+export function thinkingSupportOf(model: EnrichedModel): ThinkingSupport | undefined {
+  let toggle = false
+  let efforts: string[] = []
+  for (const option of model.reasoning_options ?? []) {
+    if (option.type === "toggle") toggle = true
+    if (option.type === "effort" && Array.isArray(option.values)) {
+      efforts = [...new Set(option.values.filter((value): value is string => typeof value === "string" && value.trim().length > 0).map((value) => value.trim()))]
+    }
+  }
+  if (!toggle && efforts.length === 0) return undefined
+  return { toggle, efforts }
+}
+
+function variantsFor(support: ThinkingSupport, style: ApiStyle): NativeVariant[] {
+  if (support.efforts.length > 0) {
+    return support.efforts.map((effort) => ({
+      id: effort,
+      settings: style === "anthropic" ? { effort } : { reasoningEffort: effort },
+    }))
+  }
+  if (support.toggle) {
+    return style === "anthropic"
+      ? [
+          { id: "off", settings: { thinking: { type: "disabled" } } },
+          { id: "on", settings: { thinking: { type: "adaptive" } } },
+        ]
+      : [
+          { id: "off", settings: { reasoningEffort: "none" } },
+          { id: "on" },
+        ]
+  }
+  return []
+}
+
+function thinkingSettings(preference: ThinkingPreference, style: ApiStyle): Record<string, unknown> | undefined {
+  if (style === "anthropic") {
+    if (!preference.enabled) return { thinking: { type: "disabled" } }
+    if (preference.effort) return { effort: preference.effort }
+    return { thinking: { type: "adaptive" } }
+  }
+  if (!preference.enabled) return { reasoningEffort: "none" }
+  if (preference.effort) return { reasoningEffort: preference.effort }
+  return undefined
+}
+
 /**
  * Converts the V1 enrichment shape into V2 native model fields. V1-only fields
- * (reasoning, temperature, attachment) have no V2 schema equivalent and are dropped.
+ * (temperature, attachment) have no V2 schema equivalent and are dropped.
  */
-export function toNativeModel(id: string, model: EnrichedModel): NativeModel | undefined {
+export function toNativeModel(id: string, model: EnrichedModel, style: ApiStyle = "openai"): NativeModel | undefined {
   // `#` separates variants in V2 model references; sanitizeModelId already removes it.
   if (!id || id.includes("#") || id.trim() !== id) return undefined
 
@@ -81,6 +152,8 @@ export function toNativeModel(id: string, model: EnrichedModel): NativeModel | u
   // Defensive mapping: a "deprecated" status (persisted by older versions or mirrored from
   // models.dev) makes OpenCode hide the model entirely; such models stay "active" here.
   const status = model.status === "alpha" || model.status === "beta" ? model.status : "active"
+  const thinking = thinkingSupportOf(model)
+  const reasoning = model.reasoning === true || thinking !== undefined
 
   return {
     id,
@@ -95,23 +168,39 @@ export function toNativeModel(id: string, model: EnrichedModel): NativeModel | u
     cost,
     released: Number.isFinite(released) ? released : 0,
     status,
+    ...(reasoning ? { reasoning: true } : {}),
+    ...(thinking ? { thinking } : {}),
+    variants: thinking ? variantsFor(thinking, style) : [],
   }
 }
 
-export function toNativeModels(models: Record<string, EnrichedModel>): NativeModel[] {
+export function toNativeModels(models: Record<string, EnrichedModel>, style: ApiStyle = "openai"): NativeModel[] {
   const result: NativeModel[] = []
   for (const [id, model] of Object.entries(models)) {
-    const native = toNativeModel(id, model)
+    const native = toNativeModel(id, model, style)
     if (native) result.push(native)
   }
   return result
+}
+
+/** Applies a saved thinking choice to a model's provider settings (mutates `draft`). */
+export function applyThinkingPreference(draft: MutableModel, preference: ThinkingPreference, style: ApiStyle = "openai"): void {
+  const next = thinkingSettings(preference, style)
+  if (next === undefined) return
+  const current = draft.settings ? { ...draft.settings } : {}
+  Object.assign(current, next)
+  draft.settings = current as NonNullable<Model.Info["settings"]>
 }
 
 /**
  * Writes discovered fields onto a host-created draft (which already carries the
  * native defaults from `Model.Info.default`). Identity fields are owned by the host.
  */
-export function applyNativeModel(draft: MutableModel, model: NativeModel): void {
+export function applyNativeModel(
+  draft: MutableModel,
+  model: NativeModel,
+  options: { readonly preference?: ThinkingPreference; readonly style?: ApiStyle } = {},
+): void {
   draft.modelID = model.id as Model.Info["modelID"]
   draft.name = model.name
   // Optional schema fields are exact: an explicit `undefined` fails Model.Info decoding.
@@ -138,4 +227,9 @@ export function applyNativeModel(draft: MutableModel, model: NativeModel): void 
   draft.time = { released: model.released }
   draft.status = model.status
   draft.enabled = true
+  draft.variants = model.variants.map((variant) => ({
+    id: variant.id as Model.Info["variants"][number]["id"],
+    ...(variant.settings !== undefined ? { settings: { ...variant.settings } as NonNullable<Model.Info["variants"][number]["settings"]> } : {}),
+  }))
+  if (options.preference !== undefined) applyThinkingPreference(draft, options.preference, options.style ?? "openai")
 }

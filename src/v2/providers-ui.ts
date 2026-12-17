@@ -4,13 +4,14 @@ import { jsx } from "@opentui/solid/jsx-runtime"
 import { createSignal } from "solid-js"
 import { errorMessage, rpcApi, type Context, type ProvidersApi } from "./client.js"
 import { runAddModel, runAddProvider } from "./flows.js"
-import type { ProviderStatus } from "./rpc.js"
+import type { ModelDetail, ProviderStatus } from "./rpc.js"
 
 /**
- * Providers+: a clickable dialog listing the configured dynamic providers, with a detail
- * view per provider (model IDs, add-model, reload, 5-hour auto refresh toggle) and an
- * always-present add-provider action. Uses @opentui/solid intrinsics only, so it runs on
- * the host's OpenTUI runtime (no host-internal components).
+ * opencode_fc_additionals / Providers+: a clickable dialog listing the configured
+ * providers with an always-present add-provider action and refresh-all, a detail view per
+ * provider with every model's full ID/metadata/thinking support, per-provider actions, and
+ * a thinking/effort picker that saves the choice per provider/model. Uses @opentui/solid
+ * intrinsics only, so it runs on the host's OpenTUI runtime (no host-internal components).
  *
  * Reactivity note: the view is built with explicit `jsx()` calls whose dynamic parts are
  * getter props (`get children() { ... }`). A plain JSX transform would evaluate props once,
@@ -18,10 +19,18 @@ import type { ProviderStatus } from "./rpc.js"
  * like OpenCode's own compiled TUI plugins.
  */
 
-type Row =
+type ActionID = "add-model" | "auto" | "reload" | "back"
+
+export type Row =
   | { readonly kind: "add-provider" }
+  | { readonly kind: "refresh-all" }
   | { readonly kind: "provider"; readonly id: string }
-  | { readonly kind: "action"; readonly id: "add-model" | "auto" | "reload" | "back" }
+  | { readonly kind: "action"; readonly id: ActionID }
+  | { readonly kind: "model"; readonly id: string }
+  | { readonly kind: "thinking"; readonly id: "on" | "off"; readonly effort?: string }
+  | { readonly kind: "thinking-back" }
+
+export type ProvidersView = "list" | "detail" | "thinking"
 
 export interface ProvidersModelOptions {
   /** Reopens the dialog fresh after a wizard flow replaced it. */
@@ -32,13 +41,15 @@ export interface ProvidersModelOptions {
 
 export interface ProvidersModel {
   readonly providers: () => readonly ProviderStatus[]
-  readonly view: () => "list" | "detail"
+  readonly view: () => ProvidersView
   readonly selected: () => string | undefined
+  readonly selectedModel: () => string | undefined
   readonly cursor: () => number
   readonly rows: () => readonly Row[]
   readonly busy: () => string | undefined
   readonly loaded: () => boolean
   readonly selectedProvider: () => ProviderStatus | undefined
+  readonly selectedModelDetail: () => ModelDetail | undefined
   readonly reload: (select?: string) => Promise<void>
   readonly move: (delta: number) => void
   readonly activate: (index: number) => void
@@ -47,16 +58,31 @@ export interface ProvidersModel {
   readonly close: () => void
   readonly toggleAutoRefresh: () => Promise<void>
   readonly reloadProvider: () => Promise<void>
+  readonly refreshAll: () => Promise<void>
   readonly addProvider: () => Promise<void>
   readonly addModels: () => Promise<void>
+  readonly openThinking: (modelID: string) => void
+  readonly setThinking: (enabled: boolean, effort?: string) => Promise<void>
   readonly bindKeys: () => void
+}
+
+function modelsOf(provider: ProviderStatus | undefined): readonly ModelDetail[] {
+  if (provider === undefined) return []
+  if (provider.modelDetails !== undefined && provider.modelDetails.length > 0) return provider.modelDetails
+  return provider.modelIDs.map((id) => ({ id, name: id }))
+}
+
+function withPreference(provider: ProviderStatus, modelID: string, preference: ModelDetail["preference"]): ProviderStatus {
+  const details = modelsOf(provider).map((detail) => (detail.id === modelID ? { ...detail, preference } : detail))
+  return { ...provider, modelDetails: details }
 }
 
 export function createProvidersModel(ctx: Context, options: ProvidersModelOptions = {}): ProvidersModel {
   const api = options.api ?? rpcApi(ctx)
   const [providers, setProviders] = createSignal<readonly ProviderStatus[]>([])
-  const [view, setView] = createSignal<"list" | "detail">(options.select ? "detail" : "list")
+  const [view, setView] = createSignal<ProvidersView>(options.select ? "detail" : "list")
   const [selected, setSelected] = createSignal<string | undefined>(options.select)
+  const [selectedModel, setSelectedModel] = createSignal<string | undefined>()
   const [cursor, setCursor] = createSignal(0)
   const [busy, setBusy] = createSignal<string | undefined>()
   const [loaded, setLoaded] = createSignal(false)
@@ -65,19 +91,58 @@ export function createProvidersModel(ctx: Context, options: ProvidersModelOption
   const toastError = (title: string, error: unknown) => toast({ title, message: errorMessage(error), variant: "error" })
 
   const selectedProvider = () => providers().find((provider) => provider.id === selected())
+  const selectedModelDetail = () => modelsOf(selectedProvider()).find((detail) => detail.id === selectedModel())
+
+  function thinkingChoices(detail: ModelDetail | undefined): Row[] {
+    const support = detail?.thinking
+    if (support === undefined) return []
+    const result: Row[] = []
+    const canDisable = support.toggle || support.efforts.includes("none") || support.efforts.length === 0
+    if (canDisable) result.push({ kind: "thinking", id: "off" })
+    const levels = support.efforts.filter((effort) => effort !== "none")
+    for (const effort of levels) result.push({ kind: "thinking", id: "on", effort })
+    if (levels.length === 0 && support.toggle) result.push({ kind: "thinking", id: "on" })
+    return result
+  }
 
   // Plain getters (not createMemo): they are read inside the view's render effects, where
   // signals are tracked, and stay correct when no reactive owner exists.
   const rows = (): readonly Row[] => {
     if (view() === "list") {
-      return [{ kind: "add-provider" }, ...providers().map((provider) => ({ kind: "provider" as const, id: provider.id }))]
+      return [
+        { kind: "add-provider" },
+        { kind: "refresh-all" },
+        ...providers().map((provider) => ({ kind: "provider" as const, id: provider.id })),
+      ]
     }
-    return [
-      { kind: "action", id: "add-model" },
-      { kind: "action", id: "auto" },
-      { kind: "action", id: "reload" },
-      { kind: "action", id: "back" },
-    ]
+    if (view() === "detail") {
+      return [
+        { kind: "action", id: "add-model" },
+        { kind: "action", id: "auto" },
+        { kind: "action", id: "reload" },
+        { kind: "action", id: "back" },
+        ...modelsOf(selectedProvider()).map((detail) => ({ kind: "model" as const, id: detail.id })),
+      ]
+    }
+    return [...thinkingChoices(selectedModelDetail()), { kind: "thinking-back" }]
+  }
+
+  function currentThinkingIndex(): number {
+    const detail = selectedModelDetail()
+    const preference = detail?.preference
+    const list = rows()
+    if (preference === undefined) return 0
+    const match = list.findIndex((row) => {
+      if (row.kind !== "thinking") return false
+      if (!preference.enabled) return row.id === "off" || (row.id === "on" && row.effort === "none")
+      return row.id === "on" && row.effort === preference.effort
+    })
+    if (match >= 0) return match
+    if (!preference.enabled || preference.effort === "none") {
+      const off = list.findIndex((row) => row.kind === "thinking" && row.id === "off")
+      if (off >= 0) return off
+    }
+    return 0
   }
 
   async function reload(select?: string): Promise<void> {
@@ -88,6 +153,7 @@ export function createProvidersModel(ctx: Context, options: ProvidersModelOption
       if (select !== undefined) {
         setSelected(select)
         setView("detail")
+        setSelectedModel(undefined)
         setCursor(0)
       }
     } catch (error) {
@@ -105,13 +171,27 @@ export function createProvidersModel(ctx: Context, options: ProvidersModelOption
   function open(id: string): void {
     setSelected(id)
     setView("detail")
+    setSelectedModel(undefined)
     setCursor(0)
   }
 
   function back(): void {
+    if (view() === "thinking") {
+      const modelID = selectedModel()
+      setView("detail")
+      setSelectedModel(undefined)
+      const index = rows().findIndex((row) => row.kind === "model" && row.id === modelID)
+      setCursor(index >= 0 ? index : 0)
+      return
+    }
+    if (view() === "detail") {
+      setView("list")
+      setSelected(undefined)
+      setSelectedModel(undefined)
+      setCursor(0)
+      return
+    }
     setView("list")
-    setSelected(undefined)
-    setCursor(0)
   }
 
   function close(): void {
@@ -122,6 +202,22 @@ export function createProvidersModel(ctx: Context, options: ProvidersModelOption
     }
   }
 
+  function openThinking(modelID: string): void {
+    const detail = modelsOf(selectedProvider()).find((entry) => entry.id === modelID)
+    if (detail === undefined) return
+    if (detail.thinking === undefined) {
+      toast({
+        message: `Model '${selected() ?? ""}/${modelID}' has no configurable thinking/effort options.`,
+        variant: "info",
+        duration: 4000,
+      })
+      return
+    }
+    setSelectedModel(modelID)
+    setView("thinking")
+    setCursor(currentThinkingIndex())
+  }
+
   function activate(index: number): void {
     const row = rows()[index]
     if (row === undefined) return
@@ -129,8 +225,25 @@ export function createProvidersModel(ctx: Context, options: ProvidersModelOption
       void addProvider()
       return
     }
+    if (row.kind === "refresh-all") {
+      void refreshAll()
+      return
+    }
     if (row.kind === "provider") {
       open(row.id)
+      return
+    }
+    if (row.kind === "model") {
+      openThinking(row.id)
+      return
+    }
+    if (row.kind === "thinking") {
+      if (busy() !== undefined) return
+      void setThinking(row.id === "on", row.effort)
+      return
+    }
+    if (row.kind === "thinking-back") {
+      back()
       return
     }
     if (busy() !== undefined) return
@@ -200,23 +313,96 @@ export function createProvidersModel(ctx: Context, options: ProvidersModelOption
     }
   }
 
+  async function refreshAll(): Promise<void> {
+    setBusy("refresh-all")
+    try {
+      const result = await api.refresh({})
+      if (result.cancelled) {
+        toast({ message: result.errors.join("\n"), variant: "warning" })
+        return
+      }
+      if (result.providers.length > 0) setProviders(result.providers)
+      if (result.providerCount === 0 && result.errors.length === 0) {
+        toast({ message: "No dynamic providers configured. Add one from Providers+.", variant: "warning" })
+        return
+      }
+      const lines = [
+        result.failures === 0
+          ? `Reloaded ${result.totalModels} model(s) from ${result.updatedProviderIds.length} provider(s).`
+          : `Reloaded ${result.totalModels} model(s) with ${result.failures} failure(s).`,
+        ...result.warnings,
+        ...result.errors,
+      ]
+      toast({ message: lines.join("\n"), variant: result.failures > 0 ? "warning" : "success", duration: 6000 })
+    } catch (error) {
+      toastError("Refresh failed", error)
+    } finally {
+      setBusy(undefined)
+    }
+  }
+
+  async function setThinking(enabled: boolean, effort?: string): Promise<void> {
+    const provider = selectedProvider()
+    const detail = selectedModelDetail()
+    if (provider === undefined || detail === undefined) return
+    if (busy() !== undefined) return
+    setBusy("thinking")
+    try {
+      const result = await api.setModelThinking({
+        providerID: provider.id,
+        modelID: detail.id,
+        enabled,
+        ...(effort !== undefined ? { effort } : {}),
+      })
+      if (!result.ok) {
+        toast({ title: "Thinking failed", message: result.message, variant: "error", duration: 8000 })
+        return
+      }
+      const preference = { enabled: result.enabled, ...(result.effort !== undefined ? { effort: result.effort } : {}) }
+      setProviders((list) => list.map((entry) => (entry.id === provider.id ? withPreference(entry, detail.id, preference) : entry)))
+      toast({
+        message: result.message,
+        variant: result.persisted ? "success" : "warning",
+        duration: result.persisted ? 4000 : 8000,
+      })
+      const modelID = detail.id
+      setView("detail")
+      setSelectedModel(undefined)
+      const index = rows().findIndex((row) => row.kind === "model" && row.id === modelID)
+      setCursor(index >= 0 ? index : 0)
+    } catch (error) {
+      toastError("Thinking failed", error)
+    } finally {
+      setBusy(undefined)
+    }
+  }
+
   /** Modal keyboard bindings for the open dialog; mouse handlers work regardless. */
   function bindKeys(): void {
     try {
       ctx.keymap.layer(() => ({
         mode: "modal",
         commands: [
-          { bind: "up", title: "Up", group: "Providers+", run: () => move(-1) },
+          { bind: "up", title: "Up", group: "opencode_fc_additionals", run: () => move(-1) },
           { bind: "k", run: () => move(-1) },
-          { bind: "down", title: "Down", group: "Providers+", run: () => move(1) },
+          { bind: "down", title: "Down", group: "opencode_fc_additionals", run: () => move(1) },
           { bind: "j", run: () => move(1) },
-          { bind: "return", title: "Open", group: "Providers+", run: () => activate(cursor()) },
-          { bind: "a", title: "Add provider", group: "Providers+", run: () => void addProvider() },
-          { bind: "m", title: "Add model IDs", group: "Providers+", enabled: () => view() === "detail", run: () => void addModels() },
-          { bind: "t", title: "Toggle 5h auto refresh", group: "Providers+", enabled: () => view() === "detail", run: () => void toggleAutoRefresh() },
-          { bind: "r", title: "Reload provider models", group: "Providers+", enabled: () => view() === "detail", run: () => void reloadProvider() },
-          { bind: "left", title: "Back", group: "Providers+", enabled: () => view() === "detail", run: () => back() },
-          { bind: "escape", title: "Close", group: "Providers+", run: () => close() },
+          { bind: "return", title: "Select", group: "opencode_fc_additionals", run: () => activate(cursor()) },
+          { bind: "a", title: "Add provider", group: "opencode_fc_additionals", enabled: () => view() !== "thinking", run: () => void addProvider() },
+          { bind: "m", title: "Add model IDs", group: "opencode_fc_additionals", enabled: () => view() === "detail", run: () => void addModels() },
+          { bind: "t", title: "Toggle 5h auto refresh", group: "opencode_fc_additionals", enabled: () => view() === "detail", run: () => void toggleAutoRefresh() },
+          {
+            bind: "r",
+            title: "Refresh",
+            group: "opencode_fc_additionals",
+            enabled: () => view() !== "thinking",
+            run: () => {
+              if (view() === "list") void refreshAll()
+              else void reloadProvider()
+            },
+          },
+          { bind: "left", title: "Back", group: "opencode_fc_additionals", enabled: () => view() !== "list", run: () => back() },
+          { bind: "escape", title: "Close", group: "opencode_fc_additionals", run: () => close() },
         ],
       }))
     } catch {
@@ -231,11 +417,13 @@ export function createProvidersModel(ctx: Context, options: ProvidersModelOption
     providers,
     view,
     selected,
+    selectedModel,
     cursor,
     rows,
     busy,
     loaded,
     selectedProvider,
+    selectedModelDetail,
     reload,
     move,
     activate,
@@ -244,8 +432,11 @@ export function createProvidersModel(ctx: Context, options: ProvidersModelOption
     close,
     toggleAutoRefresh,
     reloadProvider,
+    refreshAll,
     addProvider,
     addModels,
+    openThinking,
+    setThinking,
     bindKeys,
   }
 }
@@ -274,6 +465,7 @@ interface RowView {
   readonly detail?: string
   readonly badge?: string
   readonly badgeFg?: string
+  readonly labelFg?: string
 }
 
 function providerBadgeFg(ctx: Context, provider: ProviderStatus): string {
@@ -283,11 +475,49 @@ function providerBadgeFg(ctx: Context, provider: ProviderStatus): string {
   return col(ctx.theme.text.muted)
 }
 
+function providerModels(provider: ProviderStatus): number {
+  return provider.modelDetails !== undefined ? provider.modelDetails.length : provider.models
+}
+
 function badgeText(provider: ProviderStatus): string {
-  const bits: string[] = [`${provider.models} model${provider.models === 1 ? "" : "s"}`]
+  const count = providerModels(provider)
+  const bits: string[] = [`${count} model${count === 1 ? "" : "s"}`]
   if (provider.autoRefresh) bits.push("auto 5h")
   if (provider.pending) bits.push("pending")
   if (provider.lastError !== undefined) bits.push("error")
+  return bits.join(" · ")
+}
+
+function formatTokens(value: number): string {
+  if (value >= 1_000_000) return `${Number((value / 1_000_000).toFixed(1))}M`
+  if (value >= 1_000) return `${Number((value / 1_000).toFixed(1))}k`
+  return String(value)
+}
+
+function thinkingSummary(detail: ModelDetail): { readonly text: string; readonly fg: (ctx: Context) => string } | undefined {
+  const support = detail.thinking
+  if (support === undefined) return undefined
+  const levels = support.efforts.length > 0 ? support.efforts.join("/") : "on/off"
+  const prefix = support.toggle || support.efforts.includes("none") ? "off · " : ""
+  if (detail.preference !== undefined) {
+    const current = detail.preference.enabled ? (detail.preference.effort ?? "on") : "off"
+    return {
+      text: `thinking ${current}  [${prefix}${levels}]`,
+      fg: (ctx) => col(detail.preference?.enabled ? ctx.theme.text.feedback.success.base : ctx.theme.text.muted),
+    }
+  }
+  return { text: `thinking ${prefix}${levels}`, fg: (ctx) => col(ctx.theme.text.feedback.warning.base) }
+}
+
+function metadataLine(detail: ModelDetail): string {
+  const bits: string[] = []
+  if (detail.name.length > 0 && detail.name !== detail.id) bits.push(detail.name)
+  if (detail.context !== undefined) bits.push(`${formatTokens(detail.context)} ctx`)
+  if (detail.output !== undefined) bits.push(`${formatTokens(detail.output)} out`)
+  if (detail.input !== undefined && detail.input.length > 0) bits.push(detail.input.join("+"))
+  if (detail.tools === true) bits.push("tools")
+  else if (detail.tools === false) bits.push("no tools")
+  if (detail.thinking === undefined && detail.reasoning === true) bits.push("reasoning")
   return bits.join(" · ")
 }
 
@@ -306,7 +536,14 @@ function rowEl(
     onMouseOut: () => setHovered(false),
     onMouseUp: () => opts.onSelect(),
     get children() {
-      const fg = opts.selected ? col(c.hue.interactive[300]) : hovered() ? col(c.hue.interactive[200]) : col(c.text.base)
+      const fg =
+        opts.view.labelFg !== undefined
+          ? opts.view.labelFg
+          : opts.selected
+            ? col(c.hue.interactive[300])
+            : hovered()
+              ? col(c.hue.interactive[200])
+              : col(c.text.base)
       const children: JSX.Element[] = [
         jsx("text", {
           wrapMode: "none",
@@ -325,9 +562,25 @@ function rowEl(
   })
 }
 
+function actionLabel(model: ProvidersModel, id: ActionID): string {
+  if (id === "add-model") return "+ Add model IDs…"
+  if (id === "auto") {
+    const on = model.selectedProvider()?.autoRefresh === true
+    return `Auto refresh (5h): ${on ? "ON" : "OFF"}${model.busy() === "auto" ? " …" : ""}`
+  }
+  if (id === "reload") return `Reload models${model.busy() === "reload" ? " …" : ""}`
+  return "← Back"
+}
+
 function listRowView(ctx: Context, model: ProvidersModel, row: Row): RowView {
   if (row.kind === "add-provider") {
     return { label: "+ Add provider…", detail: "OpenAI-compatible or Anthropic Messages" }
+  }
+  if (row.kind === "refresh-all") {
+    return {
+      label: `Refresh all providers${model.busy() === "refresh-all" ? " …" : ""}`,
+      detail: "Re-discover models from every configured provider",
+    }
   }
   if (row.kind === "provider") {
     const provider = model.providers().find((entry) => entry.id === row.id)
@@ -338,26 +591,52 @@ function listRowView(ctx: Context, model: ProvidersModel, row: Row): RowView {
       badgeFg: provider ? providerBadgeFg(ctx, provider) : undefined,
     }
   }
-  return { label: actionLabel(model, row.id) }
+  return { label: "" }
 }
 
-function actionLabel(model: ProvidersModel, id: "add-model" | "auto" | "reload" | "back"): string {
-  if (id === "add-model") return "+ Add model IDs…"
-  if (id === "auto") {
-    const on = model.selectedProvider()?.autoRefresh === true
-    return `Auto refresh (5h): ${on ? "ON" : "OFF"}${model.busy() === "auto" ? " …" : ""}`
+function detailRowView(ctx: Context, model: ProvidersModel, row: Row): RowView {
+  const provider = model.selectedProvider()
+  if (row.kind === "model") {
+    const detail = modelsOf(provider).find((entry) => entry.id === row.id)
+    if (detail === undefined) return { label: row.id }
+    const summary = thinkingSummary(detail)
+    return {
+      label: `${provider?.id ?? ""}/${detail.id}`,
+      detail: metadataLine(detail),
+      labelFg: col(ctx.theme.hue.interactive[200]),
+      ...(summary !== undefined ? { badge: summary.text, badgeFg: summary.fg(ctx) } : {}),
+    }
   }
-  if (id === "reload") return `Reload models${model.busy() === "reload" ? " …" : ""}`
-  return "← Back"
+  return { label: actionLabel(model, row.kind === "action" ? row.id : "back") }
 }
 
-const MAX_MODEL_LINES = 20
+function thinkingRowView(ctx: Context, model: ProvidersModel, row: Row): RowView {
+  const detail = model.selectedModelDetail()
+  const preference = detail?.preference
+  if (row.kind === "thinking-back") return { label: "← Back" }
+  if (row.kind === "thinking") {
+    const current =
+      preference !== undefined &&
+      (row.id === "off"
+        ? !preference.enabled || preference.effort === "none"
+        : preference.enabled && row.effort === preference.effort)
+    const label = row.id === "off" ? "Thinking: off" : row.effort !== undefined ? `Thinking: ${row.effort}` : "Thinking: on"
+    const detailText = row.id === "off" ? "Disable reasoning for this model" : row.effort !== undefined ? `Reasoning effort: ${row.effort}` : "Enable model reasoning"
+    return {
+      label,
+      detail: detailText,
+      ...(current ? { badge: "current", badgeFg: col(ctx.theme.text.feedback.success.base) } : {}),
+    }
+  }
+  return { label: "" }
+}
 
 function detailStatusLine(model: ProvidersModel): string {
   const entry = model.selectedProvider()
   if (entry === undefined) return ""
   const bits: string[] = []
-  if (entry.models > 0) bits.push(`${entry.models} model(s)`)
+  const count = providerModels(entry)
+  if (count > 0) bits.push(`${count} model(s)`)
   if (entry.pending) bits.push("waiting for config reload")
   if (entry.refreshedAt !== undefined) {
     const time = new Date(entry.refreshedAt)
@@ -400,28 +679,91 @@ function detailEl(ctx: Context, model: ProvidersModel): JSX.Element {
           flexDirection: "column",
           flexShrink: 0,
           get children() {
-            const rows: JSX.Element[] = model.rows().map((row, index) =>
-              rowEl(ctx, { view: { label: actionLabel(model, row.kind === "action" ? row.id : "back") }, selected: model.cursor() === index, onSelect: () => model.activate(index) }),
-            )
-            const status = detailStatusLine(model)
-            if (status.length > 0) rows.push(textEl({ fg: col(c.text.muted), children: status }))
-            const lastError = entry?.lastError
-            if (lastError !== undefined) rows.push(textEl({ fg: col(c.text.feedback.error.base), children: lastError }))
-            const modelIDs = entry?.modelIDs ?? []
-            if (modelIDs.length > 0) {
-              rows.push(textEl({ fg: col(c.text.muted), children: "model IDs:" }))
-              for (const id of modelIDs.slice(0, MAX_MODEL_LINES)) rows.push(textEl({ children: `  ${id}` }))
-              if (modelIDs.length > MAX_MODEL_LINES) {
-                rows.push(textEl({ fg: col(c.text.muted), children: `  … ${modelIDs.length - MAX_MODEL_LINES} more (${modelIDs.length} total)` }))
+            const result: JSX.Element[] = []
+            const list = model.rows()
+            let previousKind = ""
+            for (let index = 0; index < list.length; index++) {
+              const row = list[index]
+              if (row.kind === "model" && previousKind !== "model") {
+                const count = modelsOf(entry).length
+                result.push(textEl({ fg: col(c.text.muted), children: `Models — all IDs & metadata (${count})` }))
               }
+              previousKind = row.kind
+              result.push(
+                rowEl(ctx, {
+                  view: detailRowView(ctx, model, row),
+                  selected: model.cursor() === index,
+                  onSelect: () => model.activate(index),
+                }),
+              )
             }
-            return rows
+            const status = detailStatusLine(model)
+            if (status.length > 0) result.push(textEl({ fg: col(c.text.muted), children: status }))
+            const lastError = entry?.lastError
+            if (lastError !== undefined) result.push(textEl({ fg: col(c.text.feedback.error.base), children: lastError }))
+            if (modelsOf(entry).length === 0) {
+              result.push(textEl({ fg: col(c.text.muted), children: "No models listed for this provider yet." }))
+            }
+            return result
           },
         }),
       ]
       return children
     },
   })
+}
+
+function thinkingEl(ctx: Context, model: ProvidersModel): JSX.Element {
+  const c = ctx.theme
+  return jsx("box", {
+    flexDirection: "column",
+    gap: 1,
+    flexShrink: 0,
+    get children() {
+      const providerID = model.selected() ?? ""
+      const detail = model.selectedModelDetail()
+      const support = detail?.thinking
+      const headerBits: string[] = []
+      if (support !== undefined) {
+        if (support.efforts.length > 0) headerBits.push(`efforts: ${support.efforts.join("/")}`)
+        if (support.toggle) headerBits.push("on/off toggle")
+      }
+      const children: JSX.Element[] = [
+        textEl({ fg: col(c.hue.interactive[300]), children: `Thinking · ${providerID}/${detail?.id ?? ""}` }),
+        textEl({ fg: col(c.text.muted), children: headerBits.join(" · ") }),
+      ]
+      if (detail?.preference === undefined) {
+        children.push(
+          textEl({
+            fg: col(c.text.feedback.warning.base),
+            children: "First time for this provider/model: choose a thinking level to save it.",
+          }),
+        )
+      }
+      children.push(
+        jsx("box", {
+          flexDirection: "column",
+          flexShrink: 0,
+          get children() {
+            return model.rows().map((row, index) =>
+              rowEl(ctx, {
+                view: thinkingRowView(ctx, model, row),
+                selected: model.cursor() === index,
+                onSelect: () => model.activate(index),
+              }),
+            )
+          },
+        }),
+      )
+      return children
+    },
+  })
+}
+
+function footerHint(view: ProvidersView): string {
+  if (view === "thinking") return "enter save thinking · ← back · esc close"
+  if (view === "detail") return "enter select model · m add model IDs · t auto refresh (5h) · r reload provider · ← back · esc close"
+  return "enter open · a add provider · r refresh all · esc close"
 }
 
 function providersApp(ctx: Context, select?: string): JSX.Element {
@@ -437,23 +779,23 @@ function providersApp(ctx: Context, select?: string): JSX.Element {
     paddingBottom: 1,
     get children() {
       const header = [
-        textEl({ fg: col(c.hue.interactive[300]), children: "Providers+" }),
+        textEl({ fg: col(c.text.muted), children: "opencode_fc_additionals" }),
         textEl({ fg: col(c.text.muted), grow: true, children: ctx.location?.directory ?? "" }),
       ]
-      const children: JSX.Element[] = [jsx("box", { flexDirection: "row", gap: 1, flexShrink: 0, children: header })]
+      const children: JSX.Element[] = [
+        jsx("box", { flexDirection: "row", gap: 1, flexShrink: 0, children: header }),
+        textEl({ fg: col(c.hue.interactive[300]), children: "Providers+" }),
+      ]
       if (!model.loaded()) {
         children.push(textEl({ fg: col(c.text.muted), children: "Loading providers…" }))
       } else if (model.view() === "list") {
         children.push(listEl(ctx, model))
-      } else {
+      } else if (model.view() === "detail") {
         children.push(detailEl(ctx, model))
+      } else {
+        children.push(thinkingEl(ctx, model))
       }
-      children.push(
-        textEl({
-          fg: col(c.text.muted),
-          children: "enter open · a add provider · m add models · t auto refresh · r reload · ← back · esc close",
-        }),
-      )
+      children.push(textEl({ fg: col(c.text.muted), children: footerHint(model.view()) }))
       return children
     },
   })
@@ -474,6 +816,6 @@ export function renderProvidersButton(ctx: Context): JSX.Element {
   return jsx("box", {
     flexShrink: 0,
     onMouseUp: () => openProviders(ctx),
-    children: textEl({ fg: col(ctx.theme.hue.interactive[200]), children: "providers+" }),
+    children: textEl({ fg: col(ctx.theme.hue.interactive[200]), children: "Providers+" }),
   })
 }

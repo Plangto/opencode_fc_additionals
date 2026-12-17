@@ -5,11 +5,14 @@ import {
   isAddProviderResult,
   isRefreshResult,
   isSetAutoRefreshResult,
+  isSetModelThinkingResult,
   isStatusResult,
   type AddModelResult,
   type AddProviderResult,
   type RefreshResult,
   type SetAutoRefreshResult,
+  type SetModelThinkingInput,
+  type SetModelThinkingResult,
   type StatusResult,
 } from "./rpc.js"
 
@@ -55,6 +58,11 @@ export function rpcApi(ctx: Context) {
     setAutoRefresh: async (input: { providerID: string; enabled: boolean }): Promise<SetAutoRefreshResult> => {
       const result: unknown = await client.setAutoRefresh(input, options)
       if (!isSetAutoRefreshResult(result)) throw new UnexpectedResult()
+      return result
+    },
+    setModelThinking: async (input: SetModelThinkingInput): Promise<SetModelThinkingResult> => {
+      const result: unknown = await client.setModelThinking(input, options)
+      if (!isSetModelThinkingResult(result)) throw new UnexpectedResult()
       return result
     },
     status: async (): Promise<StatusResult["providers"]> => {

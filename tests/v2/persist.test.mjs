@@ -4,7 +4,7 @@ import fs from "node:fs/promises"
 import path from "node:path"
 import os from "node:os"
 import fsSync from "node:fs"
-import { persistProvider, readProviderIds, resolveConfigPath, ConfigError } from "../../packages/v2/dist/v2/persist.js"
+import { persistProvider, persistModelThinking, readProviderIds, resolveConfigPath, ConfigError } from "../../packages/v2/dist/v2/persist.js"
 import { createRequire } from "node:module"
 import { spawn } from "node:child_process"
 import { SYMLINK_SKIP, tempDir } from "./helpers.mjs"
@@ -263,6 +263,100 @@ test("minor: temp files are cleaned up when staging or replacing fails", async (
     )
     assert.deepEqual(await listFiles(dir), initial ? ["opencode.json"] : [], "only the original file remains")
   }
+})
+
+test("persistModelThinking writes under the plugin's model options and updates in place", async () => {
+  const dir = await tempDir()
+  const file = path.join(dir, "opencode.jsonc")
+  await fs.writeFile(
+    file,
+    `{
+  // keep this comment
+  "plugins": [
+    {
+      "package": "@plangto/opencode_fc_additionals_v2",
+      "options": {
+        "providers": {
+          "proxy": {
+            "autoRefresh": true,
+            "models": { "other": { "thinking": { "enabled": true } } }
+          }
+        }
+      }
+    }
+  ],
+  "providers": { "proxy": { "settings": { "baseURL": "http://127.0.0.1:9/v1" } } }
+}
+`,
+  )
+  const enabled = await persistModelThinking(dir, "proxy", "vendor/model", { enabled: true, effort: "high" })
+  assert.equal(enabled.persisted, true)
+  assert.equal(enabled.path, file)
+  let parsed = parseJsonc(await fs.readFile(file, "utf8"))
+  assert.match(await fs.readFile(file, "utf8"), /\/\/ keep this comment/)
+  assert.equal(parsed.plugins[0].options.providers.proxy.autoRefresh, true)
+  assert.deepEqual(parsed.plugins[0].options.providers.proxy.models.other, { thinking: { enabled: true } })
+  assert.deepEqual(parsed.plugins[0].options.providers.proxy.models["vendor/model"], {
+    thinking: { enabled: true, effort: "high" },
+  })
+
+  const disabled = await persistModelThinking(dir, "proxy", "vendor/model", { enabled: false })
+  assert.equal(disabled.persisted, true)
+  parsed = parseJsonc(await fs.readFile(file, "utf8"))
+  assert.deepEqual(parsed.plugins[0].options.providers.proxy.models["vendor/model"], { thinking: { enabled: false } })
+  assert.deepEqual(parsed.plugins[0].options.providers.proxy.models.other, { thinking: { enabled: true } })
+})
+
+test("persistModelThinking without a plugin entry writes nothing and reports session-only", async () => {
+  const dir = await tempDir()
+  const file = path.join(dir, "opencode.jsonc")
+  const original = '{ "providers": { "proxy": {} } }\n'
+  await fs.writeFile(file, original)
+  const result = await persistModelThinking(dir, "proxy", "m", { enabled: true })
+  assert.equal(result.persisted, false)
+  assert.equal(await fs.readFile(file, "utf8"), original)
+})
+
+test("persistModelThinking converts the effective string plugin entry in place, leaving earlier entries", async () => {
+  const dir = await tempDir()
+  const file = path.join(dir, "opencode.jsonc")
+  await fs.writeFile(
+    file,
+    JSON.stringify(
+      {
+        plugins: [
+          { package: "@plangto/opencode_fc_additionals_v2", options: { providers: { proxy: { autoRefresh: true } } } },
+          "@plangto/opencode_fc_additionals_v2@1.0.2",
+          "@other/plugin",
+        ],
+        providers: { proxy: {} },
+      },
+      null,
+      2,
+    ),
+  )
+  const result = await persistModelThinking(dir, "proxy", "reasoner", { enabled: true, effort: "low" })
+  assert.equal(result.persisted, true)
+  const saved = JSON.parse(await fs.readFile(file, "utf8"))
+  assert.deepEqual(saved.plugins[0], {
+    package: "@plangto/opencode_fc_additionals_v2",
+    options: { providers: { proxy: { autoRefresh: true } } },
+  })
+  assert.deepEqual(saved.plugins[1], {
+    package: "@plangto/opencode_fc_additionals_v2@1.0.2",
+    options: { providers: { proxy: { models: { reasoner: { thinking: { enabled: true, effort: "low" } } } } } },
+  })
+  assert.equal(saved.plugins[2], "@other/plugin")
+})
+
+test("persistModelThinking rejects malformed config and relative directories without writing", async () => {
+  const dir = await tempDir()
+  const file = path.join(dir, "opencode.json")
+  const broken = '{ "plugins": [ }\n'
+  await fs.writeFile(file, broken)
+  await assert.rejects(persistModelThinking(dir, "proxy", "m", { enabled: true }), (error) => error instanceof ConfigError && error.code === "malformed")
+  assert.equal(await fs.readFile(file, "utf8"), broken)
+  await assert.rejects(persistModelThinking("relative/dir", "proxy", "m", { enabled: true }), (error) => error.code === "invalid")
 })
 
 test("R6: a stale lock from a dead process is broken; cancellation before replace writes nothing", async () => {

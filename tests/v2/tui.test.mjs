@@ -4,7 +4,7 @@ import fs from "node:fs/promises"
 import tui, { id as tuiID } from "../../packages/v2/dist/v2/tui.js"
 import { rpcApi } from "../../packages/v2/dist/v2/client.js"
 import { createProvidersModel } from "../../packages/v2/dist/v2/providers-ui.js"
-import { runAddModel } from "../../packages/v2/dist/v2/flows.js"
+import { runAddModel, runAddProvider } from "../../packages/v2/dist/v2/flows.js"
 import { RPC_ID } from "../../packages/v2/dist/v2/rpc.js"
 import { assertNoSecret, until } from "./helpers.mjs"
 
@@ -86,6 +86,7 @@ function createContext({ prompts = [], confirms = [], selects = [], responses = 
           addProvider: method("addProvider"),
           addModel: method("addModel"),
           setAutoRefresh: method("setAutoRefresh"),
+          setModelThinking: method("setModelThinking"),
         }
       },
     },
@@ -100,7 +101,7 @@ function command(layers, slash) {
   return found
 }
 
-test("default export is a V2 TUI definition { id, setup } registering one keymap layer plus clickable Providers+ entries", async () => {
+test("default export registers only /providers in one keymap layer plus Providers+ status entries", async () => {
   assert.equal(tui.id, tuiID)
   assert.equal(typeof tui.setup, "function")
   const { ctx, layers, claims, released } = createContext()
@@ -112,34 +113,29 @@ test("default export is a V2 TUI definition { id, setup } registering one keymap
   assert.equal(layers.length, 1)
   assert.equal(layers[0].mode, "global")
   const commands = layers[0].commands
-  assert.deepEqual(commands.map((c) => c.id), [
-    "dynamic-providers.providers",
-    "dynamic-providers.add",
-    "dynamic-providers.add-model",
-    "dynamic-providers.reload",
-  ])
-  assert.deepEqual(commands.map((c) => c.slash), [
-    { name: "providers" },
-    { name: "add-provider" },
-    { name: "add-model", aliases: ["add-models"] },
-    { name: "reload-models", aliases: ["refresh-models"] },
-  ])
-  for (const c of commands) {
-    assert.equal(c.palette, true)
-    assert.equal(typeof c.run, "function")
+  assert.deepEqual(commands.map((c) => c.id), ["dynamic-providers.providers"])
+  assert.deepEqual(commands.map((c) => c.slash), [{ name: "providers" }])
+  assert.equal(commands[0].palette, true)
+  assert.equal(typeof commands[0].run, "function")
+  assert.match(commands[0].title, /Providers\+/)
+  assert.match(commands[0].description, /^opencode_fc_additionals:/)
+  assert.equal(commands[0].group, "opencode_fc_additionals", "the umbrella group is opencode_fc_additionals for future additions")
+  // Legacy TUI slash commands are gone: everything lives inside /providers (opencode_fc_additionals).
+  const slashNames = commands.map((c) => c.slash?.name)
+  for (const removed of ["add-provider", "add-model", "add-models", "reload-models", "refresh-models"]) {
+    assert.equal(slashNames.includes(removed), false, `legacy /${removed} must not be registered`)
   }
   await cleanup()
   assert.equal(released.length, 3, "all slot claims released on cleanup")
 })
 
-test("/providers opens the Providers+ dialog", async () => {
+test("/providers opens the Providers+ dialog under the opencode_fc_additionals header", async () => {
   const { ctx, layers, shows, dialogSets } = createContext()
   await tui.setup(ctx)
   await command(layers, "providers").run()
   assert.equal(shows.length, 1)
   assert.equal(typeof shows[0].render, "function", "dialog show receives a render function")
   assert.deepEqual(dialogSets, [{ size: "large", centered: true }])
-  // The dialog fetches status when the host renders it; the model below is tested directly.
 })
 
 test("calling keymap.layer outside a render fails like the real host (regression for setup-time registration)", () => {
@@ -155,13 +151,12 @@ test("each setup generation registers exactly one layer (no duplicate commands)"
   }
 })
 
-test("/add-provider wizard routes discovery+persist to the server with explicit location", async () => {
-  const { ctx, layers, toasts, calls } = createContext({
+test("add-provider wizard routes discovery+persist to the server with explicit location", async () => {
+  const { ctx, toasts, calls } = createContext({
     prompts: [" my-proxy ", "https://api.example.com/v1", "sk-test-wizard"],
     responses: { addProvider: { ok: true, message: "Provider 'my-proxy' added with 3 model(s).", modelCount: 3, configPath: "/remote/project/opencode.jsonc", credentialStored: true, warnings: [] } },
   })
-  await tui.setup(ctx)
-  await command(layers, "add-provider").run()
+  await runAddProvider(ctx)
   const rpcCalls = calls.filter((c) => c.type === "rpc")
   assert.equal(rpcCalls.length, 1)
   assert.deepEqual(rpcCalls[0].input, { providerID: "my-proxy", baseURL: "https://api.example.com/v1", apiKey: "sk-test-wizard" })
@@ -170,8 +165,8 @@ test("/add-provider wizard routes discovery+persist to the server with explicit 
   assertNoSecret(toasts, "toasts")
 })
 
-test("/add-provider duplicate asks to confirm overwrite; confirm retries with overwrite", async () => {
-  const { ctx, layers, calls, toasts } = createContext({
+test("add-provider duplicate asks to confirm overwrite; confirm retries with overwrite", async () => {
+  const { ctx, calls, toasts } = createContext({
     prompts: ["dup", "http://127.0.0.1:1/v1", ""],
     confirms: [true],
     responses: {
@@ -181,8 +176,7 @@ test("/add-provider duplicate asks to confirm overwrite; confirm retries with ov
       ],
     },
   })
-  await tui.setup(ctx)
-  await command(layers, "add-provider").run()
+  await runAddProvider(ctx)
   const rpcCalls = calls.filter((c) => c.type === "rpc")
   assert.equal(rpcCalls.length, 2)
   assert.equal("apiKey" in rpcCalls[0].input, false, "empty key is not sent")
@@ -193,34 +187,31 @@ test("/add-provider duplicate asks to confirm overwrite; confirm retries with ov
   assert.equal(toasts.some((t) => /cancel/i.test(`${t.title ?? ""} ${t.message}`)), false)
 })
 
-test("/add-provider duplicate cancel performs no further calls", async () => {
-  const { ctx, layers, calls, toasts } = createContext({
+test("add-provider duplicate cancel performs no further calls", async () => {
+  const { ctx, calls, toasts } = createContext({
     prompts: ["dup", "http://127.0.0.1:1/v1", ""],
     confirms: [false],
     responses: { addProvider: [{ ok: false, code: "duplicate", message: "exists" }] },
   })
-  await tui.setup(ctx)
-  await command(layers, "add-provider").run()
+  await runAddProvider(ctx)
   assert.equal(calls.filter((c) => c.type === "rpc").length, 1)
   assert.match(toasts.at(-1).message, /cancelled/)
 })
 
-test("/add-provider cancel at any prompt or invalid input makes no RPC call", async () => {
+test("add-provider cancel at any prompt or invalid input makes no RPC call", async () => {
   for (const prompts of [[undefined], ["ok", undefined], ["ok", "https://x.test/v1", undefined], ["bad id!"], ["ok", "not-a-url"]]) {
-    const { ctx, layers, calls } = createContext({ prompts: [...prompts] })
-    await tui.setup(ctx)
-    await command(layers, "add-provider").run()
+    const { ctx, calls } = createContext({ prompts: [...prompts] })
+    await runAddProvider(ctx)
     assert.equal(calls.filter((c) => c.type === "rpc").length, 0, JSON.stringify(prompts))
   }
 })
 
-test("/add-provider surfaces server failures and RPC errors as error toasts", async () => {
+test("add-provider surfaces server failures and RPC errors as error toasts", async () => {
   const failing = createContext({
     prompts: ["p", "https://x.test/v1", ""],
     responses: { addProvider: { ok: false, code: "discovery_failed", message: "Failed to discover models: HTTP 401" } },
   })
-  await tui.setup(failing.ctx)
-  await command(failing.layers, "add-provider").run()
+  await runAddProvider(failing.ctx)
   assert.equal(failing.toasts.at(-1).variant, "error")
   assert.match(failing.toasts.at(-1).message, /HTTP 401/)
 
@@ -228,23 +219,8 @@ test("/add-provider surfaces server failures and RPC errors as error toasts", as
     prompts: ["p", "https://x.test/v1", ""],
     responses: { addProvider: { throw: { type: "rpc.unavailable", message: "RPC is unavailable" } } },
   })
-  await tui.setup(unavailable.ctx)
-  await command(unavailable.layers, "add-provider").run()
+  await runAddProvider(unavailable.ctx)
   assert.match(unavailable.toasts.at(-1).message, /RPC is unavailable/)
-})
-
-test("/reload-models calls refresh over RPC and reports counts", async () => {
-  const { ctx, layers, calls, toasts } = createContext({
-    noLocation: true,
-    responses: { refresh: { providerCount: 1, totalModels: 4, failures: 0, updatedProviderIds: ["p"], warnings: [], errors: [], providers: [] } },
-  })
-  await tui.setup(ctx)
-  await command(layers, "reload-models").run()
-  const rpcCall = calls.find((c) => c.type === "rpc")
-  assert.equal(rpcCall.name, "refresh")
-  assert.equal(rpcCall.options, undefined)
-  assert.match(toasts.at(-1).message, /Reloaded 4 model\(s\) from 1 provider/)
-  assert.equal(toasts.at(-1).variant, "success")
 })
 
 test("the emitted TUI modules have no filesystem, server or network imports", async () => {
@@ -255,7 +231,7 @@ test("the emitted TUI modules have no filesystem, server or network imports", as
   }
   // tui.js and its JSX view may only import sibling modules and the host-provided OpenTUI
   // runtime aliases; rpc.js stays dependency-free.
-  assert.deepEqual(await specifiersOf("tui.js"), ["./client.js", "./flows.js", "./providers-ui.js"])
+  assert.deepEqual(await specifiersOf("tui.js"), ["./client.js", "./providers-ui.js"])
   assert.deepEqual(await specifiersOf("providers-ui.js"), ["./client.js", "./flows.js", "@opentui/solid/jsx-runtime", "solid-js"])
   assert.deepEqual(await specifiersOf("flows.js"), ["./client.js"])
   assert.deepEqual(await specifiersOf("client.js"), ["./rpc.js"])
@@ -268,9 +244,8 @@ test("the emitted TUI modules have no filesystem, server or network imports", as
 })
 
 test("the API key prompt warns, before typing, that input is not masked (2.0.21 prompt has no mask option)", async () => {
-  const { ctx, layers, calls } = createContext({ prompts: ["p", "https://x.test/v1", undefined] })
-  await tui.setup(ctx)
-  await command(layers, "add-provider").run()
+  const { ctx, calls } = createContext({ prompts: ["p", "https://x.test/v1", undefined] })
+  await runAddProvider(ctx)
   const keyPrompt = calls.filter((c) => c.type === "prompt")[2]
   assert.match(keyPrompt.title, /NOT masked/)
   assert.match(keyPrompt.description, /plain text on screen/)
@@ -278,25 +253,23 @@ test("the API key prompt warns, before typing, that input is not masked (2.0.21 
   assert.doesNotMatch(`${keyPrompt.title} ${keyPrompt.description}`, /\/connect (masks|is masked|hides)/, "no promise about other UIs masking")
 })
 
-test("/add-provider shows approval-required and malformed server results as errors", async () => {
+test("add-provider shows approval-required and malformed server results as errors", async () => {
   const approval = createContext({
     prompts: ["p", "https://x.test/v1", ""],
     responses: { addProvider: { ok: false, code: "approval_required", message: "enter the API key again to authorize it" } },
   })
-  await tui.setup(approval.ctx)
-  await command(approval.layers, "add-provider").run()
+  await runAddProvider(approval.ctx)
   assert.equal(approval.toasts.at(-1).variant, "error")
   assert.match(approval.toasts.at(-1).message, /enter the API key again/)
 
   const malformed = createContext({ prompts: ["p", "https://x.test/v1", ""], responses: { addProvider: { ok: true } } })
-  await tui.setup(malformed.ctx)
-  await command(malformed.layers, "add-provider").run()
+  await runAddProvider(malformed.ctx)
   assert.equal(malformed.toasts.at(-1).variant, "error")
   assert.match(malformed.toasts.at(-1).message, /unexpected response/)
 })
 
-test("/add-model lists providers from status, calls addModel with explicit location and succeeds", async () => {
-  const { ctx, layers, calls, toasts } = createContext({
+test("add-model flow lists providers from status, calls addModel with explicit location and succeeds", async () => {
+  const { ctx, calls, toasts } = createContext({
     selects: ["proxy"],
     prompts: ["manual-1, manual-2"],
     responses: {
@@ -311,8 +284,7 @@ test("/add-model lists providers from status, calls addModel with explicit locat
       },
     },
   })
-  await tui.setup(ctx)
-  await command(layers, "add-model").run()
+  await runAddModel(ctx)
   const rpcCalls = calls.filter((c) => c.type === "rpc")
   assert.deepEqual(rpcCalls.map((c) => c.name), ["status", "addModel"])
   assert.deepEqual(rpcCalls[0].input, {})
@@ -323,7 +295,7 @@ test("/add-model lists providers from status, calls addModel with explicit locat
   assert.match(toasts.at(-1).message, /Added 2 model\(s\)/)
 })
 
-test("/add-model with a known provider skips the picker (Providers+ detail flow)", async () => {
+test("add-model with a known provider skips the picker (fc_additionals detail flow)", async () => {
   const { ctx, calls } = createContext({
     prompts: ["manual-1, manual-2"],
     responses: {
@@ -343,8 +315,8 @@ test("/add-model with a known provider skips the picker (Providers+ detail flow)
   assert.deepEqual(calls.find((c) => c.type === "rpc").input, { providerID: "proxy", modelIDs: ["manual-1", "manual-2"] })
 })
 
-test("/add-model surfaces a failure result without success-only fields as the server message", async () => {
-  const { ctx, layers, calls, toasts } = createContext({
+test("add-model surfaces a failure result without success-only fields as the server message", async () => {
+  const { ctx, calls, toasts } = createContext({
     selects: ["proxy"],
     prompts: ["bad#id"],
     responses: {
@@ -352,41 +324,46 @@ test("/add-model surfaces a failure result without success-only fields as the se
       addModel: { ok: false, code: "invalid", message: "No model was added. Skipped: bad#id." },
     },
   })
-  await tui.setup(ctx)
-  await command(layers, "add-model").run()
+  await runAddModel(ctx)
   assert.deepEqual(calls.filter((c) => c.type === "rpc").map((c) => c.name), ["status", "addModel"])
   assert.equal(toasts.at(-1).variant, "error")
   assert.match(toasts.at(-1).message, /No model was added/)
   assert.doesNotMatch(toasts.at(-1).message, /unexpected response/)
 })
 
-test("/add-model warns when no configured provider has a base URL and rejects a malformed status response", async () => {
+test("add-model warns when no configured provider has a base URL and rejects a malformed status response", async () => {
   const empty = createContext({ responses: { status: { providers: [] } } })
-  await tui.setup(empty.ctx)
-  await command(empty.layers, "add-model").run()
+  await runAddModel(empty.ctx)
   assert.match(empty.toasts.at(-1).message, /No providers with a base URL configured/)
 
   const malformed = createContext({ responses: { status: { providers: [{ id: "proxy" }] } } })
-  await tui.setup(malformed.ctx)
-  await command(malformed.layers, "add-model").run()
+  await runAddModel(malformed.ctx)
   assert.equal(malformed.toasts.at(-1).variant, "error")
   assert.match(malformed.toasts.at(-1).message, /unexpected response/)
 })
 
-test("/reload-models reports a cancelled refresh as a warning", async () => {
-  const { ctx, layers, toasts } = createContext({
-    responses: { refresh: { providerCount: 0, totalModels: 0, failures: 0, updatedProviderIds: [], warnings: [], errors: ["Cancelled: aborted"], providers: [], cancelled: true } },
-  })
-  await tui.setup(ctx)
-  await command(layers, "reload-models").run()
-  assert.equal(toasts.at(-1).variant, "warning")
-  assert.match(toasts.at(-1).message, /Cancelled/)
-})
-
-// ── Providers+ model (the dialog state machine, tested without the host renderer) ──
+// ── fc_additionals dialog state machine (tested without the host renderer) ──
 
 const STATUS_PROVIDERS = [
-  { id: "proxy", baseURL: "https://api.example.com/v1", models: 2, modelIDs: ["a", "b"] },
+  {
+    id: "proxy",
+    baseURL: "https://api.example.com/v1",
+    models: 2,
+    modelIDs: ["a", "b"],
+    modelDetails: [
+      {
+        id: "a",
+        name: "Model A",
+        context: 128000,
+        output: 8192,
+        input: ["text", "image"],
+        tools: true,
+        reasoning: true,
+        thinking: { toggle: true, efforts: ["low", "high", "max"] },
+      },
+      { id: "b", name: "Model B", context: 32000, output: 4096, input: ["text"], tools: false },
+    ],
+  },
   { id: "other", baseURL: "https://other.example/v1", models: 1, modelIDs: ["c"], lastError: "HTTP 401" },
 ]
 
@@ -398,16 +375,28 @@ async function createModel({ responses = {}, prompts = [], confirms = [], select
   return { model: created, ...env, get clears() { return env.clears } }
 }
 
-test("Providers+ lists providers (always with add-provider) and opens a detail view", async () => {
+test("fc_additionals lists providers (always with add-provider and refresh-all) and opens a detail view with all model IDs", async () => {
   const { model } = await createModel({ responses: { status: { providers: STATUS_PROVIDERS } } })
-  assert.deepEqual(model.rows().map((row) => row.kind), ["add-provider", "provider", "provider"])
+  assert.deepEqual(model.rows().map((row) => row.kind), ["add-provider", "refresh-all", "provider", "provider"])
   assert.equal(model.rows()[0].kind, "add-provider", "add-provider is always offered")
+  assert.equal(model.rows()[1].kind, "refresh-all", "refresh-all lives in the dialog (legacy slash command removed)")
   assert.equal(model.providers().find((p) => p.id === "other").lastError, "HTTP 401")
 
-  model.activate(1)
+  model.activate(2)
   assert.equal(model.view(), "detail")
   assert.equal(model.selected(), "proxy")
-  assert.deepEqual(model.rows().map((row) => row.kind), ["action", "action", "action", "action"])
+  assert.deepEqual(model.rows().slice(0, 4), [
+    { kind: "action", id: "add-model" },
+    { kind: "action", id: "auto" },
+    { kind: "action", id: "reload" },
+    { kind: "action", id: "back" },
+  ])
+  const modelRows = model.rows().slice(4)
+  assert.deepEqual(modelRows, [
+    { kind: "model", id: "a" },
+    { kind: "model", id: "b" },
+  ])
+  assert.equal(model.providers()[0].modelDetails[0].id, "a", "metadata for the first model is available")
 
   model.move(1)
   model.move(1)
@@ -417,7 +406,113 @@ test("Providers+ lists providers (always with add-provider) and opens a detail v
   assert.equal(model.selected(), undefined)
 })
 
-test("Providers+ auto refresh toggle calls setAutoRefresh and updates the state in place", async () => {
+test("fc_additionals detail never truncates model IDs: every model is a selectable row", async () => {
+  const details = Array.from({ length: 30 }, (_, index) => ({ id: `vendor/model-${index}`, name: `Model ${index}` }))
+  const { model } = await createModel({
+    responses: {
+      status: { providers: [{ id: "proxy", baseURL: "https://api.example.com/v1", models: 30, modelIDs: details.map((d) => d.id), modelDetails: details }] },
+    },
+    select: "proxy",
+  })
+  const models = model.rows().filter((row) => row.kind === "model")
+  assert.equal(models.length, 30)
+  assert.equal(models[29].id, "vendor/model-29")
+})
+
+test("choosing a model opens the thinking picker, saves the effort, and reopens with it preselected so it can be changed later", async () => {
+  const { model, calls, toasts } = await createModel({
+    responses: {
+      status: { providers: STATUS_PROVIDERS },
+      setModelThinking: [
+        { ok: true, message: "Thinking set to high for 'proxy/a'.", providerID: "proxy", modelID: "a", enabled: true, effort: "high", persisted: true, configPath: "/remote/project/opencode.jsonc" },
+        { ok: true, message: "Thinking disabled for 'proxy/a'.", providerID: "proxy", modelID: "a", enabled: false, persisted: true },
+      ],
+    },
+  })
+  model.activate(2) // open proxy
+  model.activate(4) // choose model a
+  assert.equal(model.view(), "thinking")
+  assert.equal(model.selectedModel(), "a")
+  assert.deepEqual(model.rows(), [
+    { kind: "thinking", id: "off" },
+    { kind: "thinking", id: "on", effort: "low" },
+    { kind: "thinking", id: "on", effort: "high" },
+    { kind: "thinking", id: "on", effort: "max" },
+    { kind: "thinking-back" },
+  ])
+  assert.equal(model.cursor(), 0, "first time starts at the first choice")
+
+  model.activate(2) // high
+  await until(() => model.view() === "detail", 2000, "thinking saved")
+  const first = calls.find((c) => c.type === "rpc" && c.name === "setModelThinking")
+  assert.deepEqual(first.input, { providerID: "proxy", modelID: "a", enabled: true, effort: "high" })
+  assert.deepEqual(first.options, { location: { directory: "/remote/project" } })
+  assert.deepEqual(model.selectedProvider().modelDetails[0].preference, { enabled: true, effort: "high" })
+  assert.equal(model.cursor(), 4, "cursor returns to the chosen model row")
+  assert.equal(toasts.at(-1).variant, "success")
+
+  model.activate(4) // reopen model a
+  assert.equal(model.view(), "thinking")
+  assert.equal(model.cursor(), 2, "current effort is preselected on later edits")
+  model.activate(0) // switch to off
+  await until(() => model.view() === "detail", 2000, "thinking disabled")
+  const second = calls.filter((c) => c.type === "rpc" && c.name === "setModelThinking")[1]
+  assert.deepEqual(second.input, { providerID: "proxy", modelID: "a", enabled: false })
+  assert.deepEqual(model.selectedProvider().modelDetails[0].preference, { enabled: false })
+})
+
+test("fc_additionals thinking save failure surfaces the server error and keeps the picker open", async () => {
+  const { model, toasts } = await createModel({
+    responses: {
+      status: { providers: STATUS_PROVIDERS },
+      setModelThinking: { ok: false, code: "invalid", message: "Unsupported effort 'extreme'." },
+    },
+    select: "proxy",
+  })
+  model.activate(4)
+  model.activate(3) // high
+  await until(() => toasts.length > 0, 2000, "failure toast")
+  assert.equal(model.view(), "thinking", "stays in the picker to retry")
+  assert.equal(toasts.at(-1).variant, "error")
+  assert.match(toasts.at(-1).message, /Unsupported effort/)
+  assert.equal(model.busy(), undefined, "busy flag cleared")
+})
+
+test("choosing a model without thinking options explains that and stays on the detail view", async () => {
+  const { model, toasts } = await createModel({ responses: { status: { providers: STATUS_PROVIDERS } }, select: "proxy" })
+  model.activate(5) // model b has no thinking support
+  assert.equal(model.view(), "detail")
+  assert.equal(model.selectedModel(), undefined)
+  assert.match(toasts.at(-1).message, /no configurable thinking\/effort options/)
+})
+
+test("refresh-all in the list view calls refresh once and adopts the returned status", async () => {
+  const { model, calls, toasts } = await createModel({
+    responses: {
+      status: { providers: STATUS_PROVIDERS },
+      refresh: {
+        providerCount: 2,
+        totalModels: 3,
+        failures: 0,
+        updatedProviderIds: ["proxy", "other"],
+        warnings: [],
+        errors: [],
+        providers: [{ id: "proxy", baseURL: "https://api.example.com/v1", models: 3, modelIDs: ["a", "b", "c"], refreshedAt: 1 }],
+      },
+    },
+  })
+  model.activate(1)
+  await until(() => calls.some((c) => c.type === "rpc" && c.name === "refresh"), 2000, "refresh call")
+  await until(() => model.providers().length === 1, 2000, "status adopted")
+  const refresh = calls.find((c) => c.type === "rpc" && c.name === "refresh")
+  assert.deepEqual(refresh.input, {})
+  assert.deepEqual(refresh.options, { location: { directory: "/remote/project" } })
+  assert.equal(model.providers()[0].models, 3)
+  assert.equal(toasts.at(-1).variant, "success")
+  assert.match(toasts.at(-1).message, /Reloaded 3 model\(s\) from 2 provider/)
+})
+
+test("fc_additionals auto refresh toggle calls setAutoRefresh and updates the state in place", async () => {
   const { model, calls, toasts } = await createModel({
     responses: {
       status: { providers: [{ id: "proxy", baseURL: "https://api.example.com/v1", models: 1, modelIDs: ["a"] }] },
@@ -427,7 +522,7 @@ test("Providers+ auto refresh toggle calls setAutoRefresh and updates the state 
       ],
     },
   })
-  model.activate(1)
+  model.activate(2)
   await model.toggleAutoRefresh()
   const toggles = calls.filter((c) => c.type === "rpc" && c.name === "setAutoRefresh")
   assert.deepEqual(toggles[0].input, { providerID: "proxy", enabled: true })
@@ -441,14 +536,14 @@ test("Providers+ auto refresh toggle calls setAutoRefresh and updates the state 
   assert.equal(model.providers()[0].autoRefresh, undefined, "off is represented as absent")
 })
 
-test("Providers+ toggle failure surfaces the server message and keeps the state", async () => {
+test("fc_additionals toggle failure surfaces the server message and keeps the state", async () => {
   const { model, toasts } = await createModel({
     responses: {
       status: { providers: [{ id: "proxy", baseURL: "https://api.example.com/v1", models: 1, modelIDs: ["a"] }] },
       setAutoRefresh: { ok: false, code: "config_error", message: "saving the setting failed: malformed config" },
     },
   })
-  model.activate(1)
+  model.activate(2)
   await model.toggleAutoRefresh()
   assert.equal(toasts.at(-1).variant, "error")
   assert.match(toasts.at(-1).message, /saving the setting failed/)
@@ -456,7 +551,7 @@ test("Providers+ toggle failure surfaces the server message and keeps the state"
   assert.equal(model.busy(), undefined, "busy flag cleared")
 })
 
-test("Providers+ reload refreshes only the selected provider and adopts the returned status", async () => {
+test("fc_additionals reload refreshes only the selected provider and adopts the returned status", async () => {
   const { model, calls, toasts } = await createModel({
     responses: {
       status: { providers: STATUS_PROVIDERS },
@@ -471,7 +566,7 @@ test("Providers+ reload refreshes only the selected provider and adopts the retu
       },
     },
   })
-  model.activate(1)
+  model.activate(2)
   await model.reloadProvider()
   const refresh = calls.find((c) => c.type === "rpc" && c.name === "refresh")
   assert.deepEqual(refresh.input, { providerID: "proxy" })
@@ -482,7 +577,7 @@ test("Providers+ reload refreshes only the selected provider and adopts the retu
   assert.match(toasts.at(-1).message, /Reloaded 2 model\(s\) from 'proxy'/)
 })
 
-test("Providers+ add-model flow closes the dialog, runs the wizard for the provider and reopens at its detail", async () => {
+test("fc_additionals add-model flow closes the dialog, runs the wizard for the provider and reopens at its detail", async () => {
   const reopens = []
   const env = await createModel({
     select: "proxy",
@@ -502,7 +597,7 @@ test("Providers+ add-model flow closes the dialog, runs the wizard for the provi
   assert.ok(env.clears >= 1, "dialog cleared before the wizard prompts")
 })
 
-test("Providers+ add-provider flow runs the wizard and reopens the list", async () => {
+test("fc_additionals add-provider flow runs the wizard and reopens the list", async () => {
   const reopens = []
   const env = await createModel({
     onReopen: (select) => reopens.push(select),
@@ -519,7 +614,7 @@ test("Providers+ add-provider flow runs the wizard and reopens the list", async 
   assert.ok(env.clears >= 1, "dialog cleared before the wizard prompts")
 })
 
-test("Providers+ list refresh re-reads status without closing the dialog", async () => {
+test("fc_additionals list refresh re-reads status without closing the dialog", async () => {
   const env = createContext({
     responses: {
       status: [
