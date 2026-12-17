@@ -226,3 +226,8 @@ npm run build
 ```
 
 CI and the tag-driven npm release process for both packages are described in [RELEASING.md](https://github.com/Plangto/opencode-dynamic-custom-providers-update/blob/main/RELEASING.md).
+
+## Credits
+
+This project is a continuation of [b3nw/opencode-dynamic-custom-providers](https://github.com/b3nw/opencode-dynamic-custom-providers) by [b3nw](https://github.com/b3nw), which this fork is based on.
+
