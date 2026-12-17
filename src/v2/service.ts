@@ -90,10 +90,12 @@ interface Candidate extends CredentialTarget {
   readonly source: string
 }
 
-/** Facts about every provider in the latest fold, eligible or not. */
+/** Facts about every enabled provider in the latest fold, eligible or not. */
 interface Fact extends CredentialTarget {
   readonly baseURL?: string
   readonly package?: string
+  /** Built-in/catalog-backed provider (credential integration linked); not a project config provider. */
+  readonly linked?: boolean
 }
 
 interface Inventory {
@@ -251,6 +253,10 @@ export function createService(host: Host, options: PluginOptions) {
     const known = new Map<string, Fact>()
     for (const record of records) {
       const id = record.provider.id as string
+      // OpenCode 2.5's built-in catalog registers hundreds of providers as `auto` (and disabled
+      // ones are off): only enabled providers are configured and eligible for our discovery.
+      const activation = record.provider.activation as string | undefined
+      if (activation !== undefined && activation !== "enabled") continue
       const baseURL = stringSetting(record.provider.settings, "baseURL")
       const integrationID = (record.provider.integrationID as string | undefined) ?? id
       const settingsKey = stringSetting(record.provider.settings, "apiKey")
@@ -261,6 +267,7 @@ export function createService(host: Host, options: PluginOptions) {
         ...(baseURL ? { baseURL } : {}),
         ...(pkg ? { package: pkg } : {}),
         ...(settingsKey ? { settingsKey } : {}),
+        ...(record.provider.integrationID ? { linked: true } : {}),
       })
       const opt = providerOptions(options, optionOverrides, id)
       if (opt?.discover === false) continue
@@ -653,8 +660,9 @@ export function createService(host: Host, options: PluginOptions) {
   function status(): ProviderStatus[] {
     const ids = new Set([...candidates.keys(), ...pending.keys()])
     // Providers that exist in config with a base URL but are not (yet) eligible still
-    // belong in the TUI provider pickers (e.g. /add-model).
-    for (const [id, fact] of facts) if (fact.baseURL) ids.add(id)
+    // belong in the TUI provider pickers (e.g. /add-model). Facts only hold enabled
+    // providers, and linked built-ins are not project config providers.
+    for (const [id, fact] of facts) if (fact.baseURL && !fact.linked) ids.add(id)
     return [...ids].sort().map((id) => {
       const entry = inventory.get(id)
       const baseURL = candidates.get(id)?.baseURL ?? pending.get(id)?.baseURL ?? facts.get(id)?.baseURL ?? ""

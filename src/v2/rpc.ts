@@ -57,7 +57,7 @@ const addModelOutput = {
     /** False when the config does not declare this plugin: discovery stops for the provider unless the option is added. */
     discoveryKept: { type: "boolean" },
   },
-  required: ["ok", "message", "added", "skipped"],
+  required: ["ok", "message"],
   additionalProperties: false,
 } as const
 
@@ -76,17 +76,19 @@ const addOutput = {
   additionalProperties: false,
 } as const
 
+const statusOutput = {
+  type: "object",
+  properties: { providers: { type: "array", items: providerStatus } },
+  required: ["providers"],
+  additionalProperties: false,
+} as const
+
 export const DynamicProvidersRpc = {
   id: RPC_ID,
   methods: {
     status: {
       input: { type: "object", properties: {}, additionalProperties: false },
-      output: {
-        type: "object",
-        properties: { providers: { type: "array", items: providerStatus } },
-        required: ["providers"],
-        additionalProperties: false,
-      },
+      output: statusOutput,
     },
     refresh: {
       input: {
@@ -140,6 +142,10 @@ export interface ProviderStatus {
   readonly lastError?: string
   /** Added in this session and not yet acknowledged by a config reload. */
   readonly pending?: boolean
+}
+
+export interface StatusResult {
+  readonly providers: readonly ProviderStatus[]
 }
 
 export interface RefreshResult {
@@ -208,6 +214,10 @@ export function isProviderStatus(value: unknown): value is ProviderStatus {
     optional(value.lastError, (v) => typeof v === "string") &&
     optional(value.pending, (v) => typeof v === "boolean")
   )
+}
+
+export function isStatusResult(value: unknown): value is StatusResult {
+  return isRecord(value) && Array.isArray(value.providers) && value.providers.every(isProviderStatus)
 }
 
 /**

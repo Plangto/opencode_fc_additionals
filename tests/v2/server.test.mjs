@@ -3,13 +3,14 @@ import assert from "node:assert/strict"
 import fs from "node:fs/promises"
 import path from "node:path"
 import plugin, { id as pluginID } from "../../packages/v2/dist/v2/server.js"
-import { DynamicProvidersRpc, RPC_ID } from "../../packages/v2/dist/v2/rpc.js"
+import { DynamicProvidersRpc, RPC_ID, isAddModelResult, isAddProviderResult, isRefreshResult, isStatusResult } from "../../packages/v2/dist/v2/rpc.js"
 import { clearModelsDevCache } from "../../packages/v2/dist/v2/discover.js"
 import {
   assertNoSecret,
   createHost,
   decodeModels,
   decodeProvider,
+  jsonSchemaErrors,
   settle,
   startFixture,
   stubModelsDev,
@@ -130,6 +131,92 @@ test("skips explicit-model, native-discovery, incompatible-package and opted-out
     ["anthropicish", "badurl", "ollama", "optedout", "pinned"],
   )
   assert.equal(status.providers.every((p) => p.models === 0), true)
+})
+
+test("status lists enabled config providers only, never the auto catalog", async () => {
+  const { host } = await boot({
+    catalogProviders: {
+      // Loopback endpoint: if the plugin ever treats auto catalog providers as candidates,
+      // the discovery request shows up in fixture.state instead of hitting the network.
+      "302ai": { baseURL: fixture.baseURL },
+      anthropic: { baseURL: fixture.baseURL, package: "@opencode/ai/providers/anthropic" },
+    },
+    configProviders: {
+      proxy: { settings: { baseURL: fixture.baseURL } },
+      offline: { settings: { baseURL: "https://offline.invalid/v1" }, models: { manual: {} } },
+    },
+  })
+  const status = await rpc(host).status({})
+  assert.deepEqual(
+    status.providers.map((p) => p.id).sort(),
+    ["offline", "proxy"],
+    "auto catalog providers are not offered and do not trigger discovery",
+  )
+  assert.equal(fixture.state.seenAuth.length, 1, "only the eligible config provider was discovered")
+  assert.equal(fixture.state.seenXApiKey.length, 1, "catalog anthropic provider was not discovered")
+  assert.deepEqual(status.providers.find((p) => p.id === "proxy").modelIDs.sort(), ["fixture-a", "vendor/gpt-4o"])
+  const viaCatalog = await rpc(host).addModel({ providerID: "302ai", modelIDs: ["gpt-4o"] })
+  assert.equal(viaCatalog.ok, false)
+  assert.equal(viaCatalog.code, "invalid")
+  assert.match(viaCatalog.message, /does not exist in this project/)
+})
+
+test("RPC outputs match their declared JSON Schemas and client guards (2.5.1 rejects invalid outputs)", async () => {
+  const directory = await tempDir()
+  const configPath = path.join(directory, "opencode.jsonc")
+  const pluginEntry = { package: "@plangto/opencode_fc_additionals_v2" }
+  await fs.writeFile(
+    configPath,
+    JSON.stringify({ plugins: [pluginEntry], providers: { proxy: { settings: { baseURL: fixture.baseURL } } } }, null, 2),
+  )
+  const host = createHost({ directory, configFromFile: true })
+  host.options = {}
+  const cleanup = await plugin.setup(host)
+  await settle()
+  const handlers = rpc(host)
+  const methods = DynamicProvidersRpc.methods
+  try {
+    const statusOut = await handlers.status({})
+    assert.deepEqual(jsonSchemaErrors(methods.status.output, statusOut), [])
+    assert.equal(isStatusResult(statusOut), true)
+    assert.deepEqual(statusOut.providers.map((p) => p.id), ["proxy"])
+
+    const refreshOut = await handlers.refresh({})
+    assert.deepEqual(jsonSchemaErrors(methods.refresh.output, refreshOut), [])
+    assert.equal(isRefreshResult(refreshOut), true)
+
+    const addProviderFailed = await handlers.addProvider({ providerID: "other", baseURL: "ftp://invalid.example" })
+    assert.equal(addProviderFailed.ok, false)
+    assert.deepEqual(jsonSchemaErrors(methods.addProvider.output, addProviderFailed), [])
+    assert.equal(isAddProviderResult(addProviderFailed), true)
+
+    // Failure results omit success-only fields (`added`, `skipped`); this is the shape that
+    // 2.5.1 rejected with `rpc.invalid_output Missing key at ["added"]`.
+    const badId = await handlers.addModel({ providerID: "bad id!", modelIDs: ["m1"] })
+    assert.equal(badId.ok, false)
+    assert.deepEqual(jsonSchemaErrors(methods.addModel.output, badId), [])
+    assert.equal(isAddModelResult(badId), true)
+
+    const missing = await handlers.addModel({ providerID: "missing", modelIDs: ["m1"] })
+    assert.equal(missing.ok, false)
+    assert.equal(missing.code, "invalid")
+    assert.deepEqual(jsonSchemaErrors(methods.addModel.output, missing), [])
+    assert.equal(isAddModelResult(missing), true)
+
+    const added = await handlers.addModel({ providerID: "proxy", modelIDs: ["manual-1", "bad#id", "manual-2"] })
+    assert.equal(added.ok, true)
+    assert.deepEqual(added.added, ["manual-1", "manual-2"])
+    assert.match(added.skipped.join(), /bad#id/)
+    assert.deepEqual(jsonSchemaErrors(methods.addModel.output, added), [])
+    assert.equal(isAddModelResult(added), true)
+    assert.equal(added.discoveryKept, true)
+
+    const saved = JSON.parse(await fs.readFile(configPath, "utf8"))
+    assert.deepEqual(Object.keys(saved.providers.proxy.models), ["manual-1", "manual-2"])
+    assert.equal(saved.plugins[0].options.providers.proxy.discover, true)
+  } finally {
+    await cleanup()
+  }
 })
 
 test("anthropic-package providers are discovered with the Anthropic wire protocol (x-api-key, no Bearer)", async () => {

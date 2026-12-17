@@ -125,7 +125,7 @@ export function stubModelsDev(catalog = {}) {
  * `configFromFile: true` makes the stand-in config plugin read `<directory>/opencode.json(c)`
  * on every fold, like core's opencode.config.provider after a config.updated event.
  */
-export function createHost({ directory, configProviders: staticConfig = {}, credentials = {}, connectFails = false, configOrder = "after", events = true, configFromFile = false } = {}) {
+export function createHost({ directory, configProviders: staticConfig = {}, catalogProviders = {}, credentials = {}, connectFails = false, configOrder = "after", events = true, configFromFile = false } = {}) {
   const readFileConfig = () => {
     for (const name of ["opencode.jsonc", "opencode.json"]) {
       try {
@@ -242,6 +242,15 @@ export function createHost({ directory, configProviders: staticConfig = {}, cred
 
   function foldProviders() {
     const next = new Map()
+    // The built-in catalog registers providers with `activation: "auto"` and no explicit
+    // model map (2.5.1): they must never become candidates or show up in our picker facts.
+    for (const [id, item] of Object.entries(catalogProviders)) {
+      const pkg = item.package ?? "@opencode/ai/providers/openai-compatible"
+      next.set(id, {
+        provider: { id, integrationID: id, name: item.name ?? id, activation: "auto", package: pkg, settings: { baseURL: item.baseURL } },
+        models: new Map(),
+      })
+    }
     const editor = providerEditor(next)
     const ordered = configOrder === "before" ? [configTransform, ...providerTransforms] : [...providerTransforms, configTransform]
     for (const transform of ordered) transform(editor)
@@ -436,4 +445,58 @@ export async function until(predicate, ms = 2000, label = "condition") {
     if (Date.now() > end) throw new Error(`timed out waiting for ${label}`)
     await settle(10)
   }
+}
+
+/**
+ * Minimal JSON Schema validator for the keywords our RPC schemas use
+ * (`type`, `properties`, `required`, `additionalProperties: false`, `items`,
+ * `enum`, `minimum`, `minLength`, `maxLength`, `minItems`, `maxItems`).
+ * OpenCode 2.5.1 validates handler outputs strictly (`rpc.invalid_output`).
+ */
+export function jsonSchemaErrors(schema, value, at = "$") {
+  const errors = []
+  if (!schema || typeof schema !== "object") return errors
+  if (schema.enum && !schema.enum.some((item) => item === value)) {
+    errors.push(`${at}: ${JSON.stringify(value)} not in enum ${JSON.stringify(schema.enum)}`)
+  }
+  if (schema.type) {
+    const ok =
+      schema.type === "object" ? typeof value === "object" && value !== null && !Array.isArray(value)
+      : schema.type === "array" ? Array.isArray(value)
+      : schema.type === "string" ? typeof value === "string"
+      : schema.type === "boolean" ? typeof value === "boolean"
+      : schema.type === "integer" ? typeof value === "number" && Number.isInteger(value)
+      : schema.type === "number" ? typeof value === "number" && Number.isFinite(value)
+      : true
+    if (!ok) {
+      errors.push(`${at}: expected ${schema.type}, got ${JSON.stringify(value)}`)
+      return errors
+    }
+  }
+  if (typeof value === "string") {
+    if (schema.minLength !== undefined && value.length < schema.minLength) errors.push(`${at}: shorter than ${schema.minLength}`)
+    if (schema.maxLength !== undefined && value.length > schema.maxLength) errors.push(`${at}: longer than ${schema.maxLength}`)
+  }
+  if (typeof value === "number" && schema.minimum !== undefined && value < schema.minimum) {
+    errors.push(`${at}: below minimum ${schema.minimum}`)
+  }
+  if (Array.isArray(value)) {
+    if (schema.minItems !== undefined && value.length < schema.minItems) errors.push(`${at}: fewer than ${schema.minItems} items`)
+    if (schema.maxItems !== undefined && value.length > schema.maxItems) errors.push(`${at}: more than ${schema.maxItems} items`)
+    if (schema.items) value.forEach((item, index) => errors.push(...jsonSchemaErrors(schema.items, item, `${at}[${index}]`)))
+  }
+  if (typeof value === "object" && value !== null && !Array.isArray(value)) {
+    const properties = schema.properties ?? {}
+    for (const key of schema.required ?? []) {
+      if (!Object.prototype.hasOwnProperty.call(value, key)) errors.push(`${at}: missing required key ${JSON.stringify(key)}`)
+    }
+    for (const key of Object.keys(value)) {
+      if (!Object.prototype.hasOwnProperty.call(properties, key)) {
+        if (schema.additionalProperties === false) errors.push(`${at}: unexpected key ${JSON.stringify(key)}`)
+      } else {
+        errors.push(...jsonSchemaErrors(properties[key], value[key], `${at}.${key}`))
+      }
+    }
+  }
+  return errors
 }

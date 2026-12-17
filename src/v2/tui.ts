@@ -1,5 +1,5 @@
 ﻿import type { Plugin } from "@opencode/plugin/tui"
-import { DynamicProvidersRpc, isAddModelResult, isAddProviderResult, isRefreshResult, type AddModelResult, type AddProviderResult, type RefreshResult } from "./rpc.js"
+import { DynamicProvidersRpc, isAddModelResult, isAddProviderResult, isRefreshResult, isStatusResult, type AddModelResult, type AddProviderResult, type RefreshResult, type StatusResult } from "./rpc.js"
 
 export const id = "opencode-fc-additionals-v2"
 
@@ -41,9 +41,9 @@ function rpc(ctx: Context) {
       if (!isAddModelResult(result)) throw new UnexpectedResult()
       return result
     },
-    status: async (): Promise<RefreshResult["providers"]> => {
+    status: async (): Promise<StatusResult["providers"]> => {
       const result: unknown = await client.status({}, options)
-      if (!isRefreshResult(result)) throw new UnexpectedResult()
+      if (!isStatusResult(result)) throw new UnexpectedResult()
       return result.providers
     },
   }

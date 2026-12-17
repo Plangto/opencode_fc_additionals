@@ -62,7 +62,7 @@ function createContext({ prompts = [], confirms = [], selects = [], responses = 
           if (typeof next === "object" && next?.throw) throw next.throw
           return next
         }
-        return { status: method("status"), refresh: method("refresh"), addProvider: method("addProvider") }
+        return { status: method("status"), refresh: method("refresh"), addProvider: method("addProvider"), addModel: method("addModel") }
       },
     },
   }
@@ -239,6 +239,64 @@ test("/add-provider shows approval-required and malformed server results as erro
   const malformed = createContext({ prompts: ["p", "https://x.test/v1", ""], responses: { addProvider: { ok: true } } })
   await tui.setup(malformed.ctx)
   await command(malformed.layers, "add-provider").run()
+  assert.equal(malformed.toasts.at(-1).variant, "error")
+  assert.match(malformed.toasts.at(-1).message, /unexpected response/)
+})
+
+test("/add-model lists providers from status, calls addModel with explicit location and succeeds", async () => {
+  const { ctx, layers, calls, toasts } = createContext({
+    selects: ["proxy"],
+    prompts: ["manual-1, manual-2"],
+    responses: {
+      status: { providers: [{ id: "proxy", baseURL: "https://api.example.com/v1", models: 2, modelIDs: ["a", "b"] }] },
+      addModel: {
+        ok: true,
+        message: "Added 2 model(s) to 'proxy' in /remote/project/opencode.jsonc.",
+        added: ["manual-1", "manual-2"],
+        skipped: [],
+        configPath: "/remote/project/opencode.jsonc",
+        discoveryKept: true,
+      },
+    },
+  })
+  await tui.setup(ctx)
+  await command(layers, "add-model").run()
+  const rpcCalls = calls.filter((c) => c.type === "rpc")
+  assert.deepEqual(rpcCalls.map((c) => c.name), ["status", "addModel"])
+  assert.deepEqual(rpcCalls[0].input, {})
+  assert.deepEqual(rpcCalls[0].options, { location: { directory: "/remote/project" } })
+  assert.deepEqual(rpcCalls[1].input, { providerID: "proxy", modelIDs: ["manual-1", "manual-2"] })
+  assert.deepEqual(rpcCalls[1].options, { location: { directory: "/remote/project" } })
+  assert.equal(toasts.at(-1).variant, "success")
+  assert.match(toasts.at(-1).message, /Added 2 model\(s\)/)
+})
+
+test("/add-model surfaces a failure result without success-only fields as the server message", async () => {
+  const { ctx, layers, calls, toasts } = createContext({
+    selects: ["proxy"],
+    prompts: ["bad#id"],
+    responses: {
+      status: { providers: [{ id: "proxy", baseURL: "https://api.example.com/v1", models: 0, modelIDs: [] }] },
+      addModel: { ok: false, code: "invalid", message: "No model was added. Skipped: bad#id." },
+    },
+  })
+  await tui.setup(ctx)
+  await command(layers, "add-model").run()
+  assert.deepEqual(calls.filter((c) => c.type === "rpc").map((c) => c.name), ["status", "addModel"])
+  assert.equal(toasts.at(-1).variant, "error")
+  assert.match(toasts.at(-1).message, /No model was added/)
+  assert.doesNotMatch(toasts.at(-1).message, /unexpected response/)
+})
+
+test("/add-model warns when no configured provider has a base URL and rejects a malformed status response", async () => {
+  const empty = createContext({ responses: { status: { providers: [] } } })
+  await tui.setup(empty.ctx)
+  await command(empty.layers, "add-model").run()
+  assert.match(empty.toasts.at(-1).message, /No providers with a base URL configured/)
+
+  const malformed = createContext({ responses: { status: { providers: [{ id: "proxy" }] } } })
+  await tui.setup(malformed.ctx)
+  await command(malformed.layers, "add-model").run()
   assert.equal(malformed.toasts.at(-1).variant, "error")
   assert.match(malformed.toasts.at(-1).message, /unexpected response/)
 })

@@ -5,6 +5,14 @@ All notable changes to `@plangto/opencode_fc_additionals_v2` are documented here
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [1.0.1] - 2026-12-17
+
+### Fixed
+- `/add-model` TUI command no longer always fails with "The server returned an unexpected response": the `status` RPC result was validated with the `refresh` guard instead of a `{ providers }` guard (`isStatusResult`).
+- `addModel` failure results (`{ ok: false, code, message }`) are now accepted by OpenCode 2.5.1's strict RPC output validation (previously `required` included success-only `added`/`skipped`, producing `rpc.invalid_output Missing key at ["added"]`).
+- OpenCode 2.5.1's built-in provider catalog (hundreds of `activation: "auto"` providers) is no longer treated as configured providers: auto/disabled providers are skipped during candidate selection and discovery, and only enabled project-config providers are listed by `status()` for the `/add-model` picker.
+- Added tests covering `/add-model` TUI flows, RPC output validation against the declared JSON Schemas, `addModel` success/failure results, and catalog provider exclusion.
+
 ## [1.0.0] - 2026-10-12
 
 ### Added
