@@ -6,7 +6,7 @@ import { clearModelsDevCache, discoverAndEnrich, enrichManualModel, type ApiStyl
 import { applyNativeModel, applyThinkingPreference, toNativeModel, toNativeModels, type NativeModel, type ThinkingPreference } from "./model.js"
 import type { PluginOptions, ModelOptions, ProviderOptions } from "./options.js"
 import { ConfigError, persistAutoRefresh, persistManualModels, persistModelThinking, persistProvider, readProviders, type PersistedModel } from "./persist.js"
-import type { AddModelResult, AddProviderResult, ModelDetail, ProviderStatus, RefreshResult, SetAutoRefreshResult, SetModelThinkingInput, SetModelThinkingResult } from "./rpc.js"
+import { MODEL_TYPES, isModelType, type AddModelResult, type AddProviderResult, type ModelDetail, type ModelType, type ProviderStatus, type RefreshResult, type SetAutoRefreshResult, type SetModelThinkingInput, type SetModelThinkingResult } from "./rpc.js"
 import { CancelledError, SafeError, checkBaseURL, displayURL, fingerprint, isHttpUrl, safeMessage, urlSecrets } from "./secure.js"
 
 export type { AddModelResult, AddProviderResult, ProviderStatus, RefreshResult, SetAutoRefreshInput, SetAutoRefreshResult, SetModelThinkingInput, SetModelThinkingResult } from "./rpc.js"
@@ -80,6 +80,8 @@ export interface AddProviderInput {
 export interface AddModelInput {
   readonly providerID: string
   readonly modelIDs: readonly string[]
+  /** OpenCode model kind to save (default `chat`). */
+  readonly type?: ModelType
 }
 
 /** What the host would authenticate a provider with; see `credentialIdentity`. */
@@ -394,10 +396,14 @@ export function createService(host: Host, options: PluginOptions, runtime: Servi
   function detailFromInfo(model: {
     readonly id: unknown
     readonly name: unknown
+    readonly type?: unknown
     readonly variants?: readonly { readonly id: unknown; readonly settings?: unknown }[]
     readonly limit?: { readonly context?: unknown; readonly output?: unknown }
     readonly capabilities?: { readonly input?: readonly unknown[]; readonly tools?: unknown }
   }): ModelDetail {
+    // OpenCode's runtime defaults a missing type to chat; unknown custom types stay omitted
+    // (the RPC schema/UI only knows the standard OpenCode kinds).
+    const type = model.type === undefined ? "chat" : isModelType(model.type) ? model.type : undefined
     const efforts: string[] = []
     let toggle = false
     let sawThinking = false
@@ -425,6 +431,7 @@ export function createService(host: Host, options: PluginOptions, runtime: Servi
     return {
       id: String(model.id),
       name: String(model.name),
+      ...(type !== undefined ? { type } : {}),
       ...(context !== undefined && Number.isFinite(context) && context >= 0 ? { context } : {}),
       ...(output !== undefined && Number.isFinite(output) && output >= 0 ? { output } : {}),
       input,
@@ -437,6 +444,7 @@ export function createService(host: Host, options: PluginOptions, runtime: Servi
     return {
       id,
       name: model.name,
+      type: model.type,
       context: model.limit.context,
       output: model.limit.output,
       input: [...model.capabilities.input],
@@ -1369,6 +1377,10 @@ export function createService(host: Host, options: PluginOptions, runtime: Servi
     if (rawIDs.length === 0) {
       return { ok: false, code: "invalid", message: "No model IDs given. Enter at least one model ID." }
     }
+    if (input.type !== undefined && !isModelType(input.type)) {
+      return { ok: false, code: "invalid", message: `Invalid model type '${String(input.type)}'. Use one of: ${MODEL_TYPES.join(", ")}.` }
+    }
+    const type: ModelType = input.type ?? "chat"
 
     await ensureObserved(signal)
     await ensureOwnership(signal)
@@ -1402,8 +1414,9 @@ export function createService(host: Host, options: PluginOptions, runtime: Servi
         skipped.push(`${result.id} (already defined)`)
         continue
       }
-      const native = toNativeModel(result.id, result.model, style)
-      models[result.id] = { ...result.model, ...(native && native.variants.length > 0 ? { variants: native.variants } : {}) }
+      const enriched: EnrichedModel = { ...result.model, type }
+      const native = toNativeModel(result.id, enriched, style)
+      models[result.id] = { ...enriched, ...(native && native.variants.length > 0 ? { variants: native.variants } : {}) }
       added.push(result.id)
     }
 
@@ -1439,7 +1452,7 @@ export function createService(host: Host, options: PluginOptions, runtime: Servi
       return { ok: false, code: "cancelled", message: `Cancelled after the model(s) were saved to ${configPath}.` }
     }
 
-    const lines = [`Added ${added.length} model(s) to '${id}' in ${configPath}.`]
+    const lines = [`Added ${added.length} model(s) to '${id}' in ${configPath}${type === "chat" ? "" : ` (type: ${type})`}.`]
     if (skipped.length > 0) lines.push(`Skipped: ${skipped.join(", ")}.`)
     if (!discoveryKept) {
       lines.push(

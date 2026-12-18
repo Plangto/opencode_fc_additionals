@@ -4,15 +4,16 @@ Dynamic model discovery for OpenAI-compatible and Anthropic-style providers in *
 [models.dev](https://models.dev) metadata (including configurable thinking/effort choices). This is the V2 companion of
 [`@plangto/opencode_fc_additionals`](https://github.com/Plangto/opencode_fc_additionals#readme), which keeps serving OpenCode V1.
 
-> Status: `1.0.x`, built and tested against the released `@opencode/plugin@2.0.21` /
-> `@opencode/cli@2.0.21`. The V2 plugin API is still evolving; pin this package.
+> Status: `1.1.x`, built and tested against the released `@opencode/plugin@2.0.21` /
+> `@opencode/cli@2.0.21` (with model-type routing verified on OpenCode 2.5.1). The V2 plugin API
+> is still evolving; pin this package.
 
 ## Which package do I need?
 
 | OpenCode | Package | Plugin config key | Provider config | Install |
 |---|---|---|---|---|
 | V1 (`>=1.14`) | `@plangto/opencode_fc_additionals` `2.x` | `"plugin": [...]` | `provider.<id>.options.baseURL` | `opencode plugin @plangto/opencode_fc_additionals` |
-| V2 (`2.0.21`) | `@plangto/opencode_fc_additionals_v2` `1.0.x` | `"plugins": [...]` | `providers.<id>.settings.baseURL` | add to `plugins` (below) or `opencode plugin add @plangto/opencode_fc_additionals_v2` |
+| V2 (`2.0.21`) | `@plangto/opencode_fc_additionals_v2` `1.1.x` | `"plugins": [...]` | `providers.<id>.settings.baseURL` | add to `plugins` (below) or `opencode plugin add @plangto/opencode_fc_additionals_v2` |
 
 The two packages are independent; install exactly one per OpenCode installation. Do not
 configure `@plangto/opencode_fc_additionals` (or a subpath of it) in OpenCode V2: its default
@@ -141,6 +142,26 @@ and is applied to the model's settings on the host. It can also be set over RPC 
 declare this plugin as an object entry, the choice applies to the current session only and the
 result says so. Models without configurable thinking options show an info message instead.
 
+### Model types
+
+Every model has an OpenCode `type`: `chat` (default), `decision`, `image`, `video`, `realtime`,
+`embedding` or `transcription`. Only `chat` models appear in session pickers; `decision` models
+are classifiers for decision/classify requests and cannot chat or call tools, and image, video,
+realtime, embedding and transcription models are not offered as chat sessions. The plugin keeps
+the type as first-class model metadata:
+
+- Discovered models use a known type reported by the endpoint or models.dev; an unknown or missing
+  type falls back to `chat`.
+- `Providers+` shows every model's type in its metadata line and badges non-chat types on the row.
+- Adding model IDs through `Providers+` (or `addModel` RPC) asks for the type, defaulting to
+  `chat`, and persists it on the provider's config model entry
+  (`providers.<id>.models.<modelID>.type`). Existing config entries keep their own `type`.
+- `status` reports `modelDetails[].type`, and `addModel({ providerID, modelIDs, type? })` accepts
+  only the known types above.
+
+Non-chat routing takes effect on OpenCode runtimes that support model `type` (verified on 2.5.1);
+on older runtimes the field is ignored and `chat` remains the safe default.
+
 ### Credentials
 
 Discovery authenticates with **the same credential OpenCode 2.0.21 uses to run the provider's
@@ -166,10 +187,10 @@ they are never kept for a different account, even if the new discovery fails.
 
 | Surface | Name | What it does |
 |---|---|---|
-| TUI | `/providers` (`Providers+`, palette: "Providers+ - providers & models", grouped under `opencode_fc_additionals`) + the clickable `Providers+` status-bar entry | Opens the `Providers+` dialog under the top `opencode_fc_additionals` header (the umbrella where future tools can be added). List view: always offers "Add provider" and "Refresh all providers", then every configured provider (base URL, model count, error/pending/auto badges). Provider detail view: "Add model IDs", "Auto refresh (5h)" toggle, "Reload models", Back, and **every** model row (no truncation) with its full `provider/model` ID, metadata and thinking badge. Selecting a model with thinking options opens the thinking/effort picker (current choice preselected; saved per provider/model and persisted under the plugin options); models without options show an info message. Keyboard: `enter` open/select, `a` add provider, `m` add model IDs, `t` auto refresh, `r` refresh all / reload provider, `←` back, `esc` close. The old separate `/add-provider`, `/add-model`/`/add-models` and `/reload-models`/`/refresh-models` TUI slash commands were removed; everything is in `Providers+`. |
+| TUI | `/providers` (`Providers+`, palette: "Providers+ - providers & models", grouped under `opencode_fc_additionals`) + the clickable `Providers+` status-bar entry | Opens the `Providers+` dialog under the top `opencode_fc_additionals` header (the umbrella where future tools can be added). List view: always offers "Add provider" and "Refresh all providers", then every configured provider (base URL, model count, error/pending/auto badges). Provider detail view: "Add model IDs", "Auto refresh (5h)" toggle, "Reload models", Back, and **every** model row (no truncation) with its full `provider/model` ID, metadata (including model `type`) and thinking badge; non-chat types get a type badge. Selecting a model with thinking options opens the thinking/effort picker (current choice preselected; saved per provider/model and persisted under the plugin options); models without options show an info message. The add-model wizard asks for the model type (`chat` default; `decision`, `image`, `video`, `realtime`, `embedding`, `transcription`). Keyboard: `enter` open/select, `a` add provider, `m` add model IDs, `t` auto refresh, `r` refresh all / reload provider, `←` back, `esc` close. The old separate `/add-provider`, `/add-model`/`/add-models` and `/reload-models`/`/refresh-models` TUI slash commands were removed; everything is in `Providers+`. |
 | Agent tool | `refresh-models` | Re-discovers every dynamic provider; optional `providerID`. |
 | Agent tool | `add-provider` | Restricted add on already approved origins (see Security model): new-provider adds are credential-free; updates of an existing provider on its same approved origin use its active credential. Accepts `apiStyle` (`"openai"`/`"anthropic"`). Anything else returns `approval_required` without contacting the endpoint. |
-| RPC | `@plangto/opencode_fc_additionals_v2` → `status`, `refresh`, `addProvider`, `addModel`, `setAutoRefresh`, `setModelThinking` | Shared server contract used by the TUI (exported from `@plangto/opencode_fc_additionals_v2/rpc`). `status` providers include `modelDetails` (name, limits, modalities, tools, reasoning, thinking support and saved preference) and `autoRefresh: true` when opted in. `setAutoRefresh({ providerID, enabled })` toggles the per-provider 5-hour timer; `setModelThinking({ providerID, modelID, enabled, effort? })` saves a model's thinking choice. Both report `persisted: false` when the config does not declare the plugin (session-only). |
+| RPC | `@plangto/opencode_fc_additionals_v2` → `status`, `refresh`, `addProvider`, `addModel`, `setAutoRefresh`, `setModelThinking` | Shared server contract used by the TUI (exported from `@plangto/opencode_fc_additionals_v2/rpc`). `status` providers include `modelDetails` (name, `type`, limits, modalities, tools, reasoning, thinking support and saved preference) and `autoRefresh: true` when opted in. `addModel({ providerID, modelIDs, type? })` accepts the known model types (`chat` default). `setAutoRefresh({ providerID, enabled })` toggles the per-provider 5-hour timer; `setModelThinking({ providerID, modelID, enabled, effort? })` saves a model's thinking choice. Both report `persisted: false` when the config does not declare the plugin (session-only). |
 
 In OpenCode 2.0.21 agent tools from plugins are exposed through Code Mode
 (`tools["refresh-models"]({})` inside `execute`), not as top-level function tools.

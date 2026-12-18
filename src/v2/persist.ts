@@ -4,6 +4,7 @@ import { hostname } from "node:os"
 import * as path from "node:path"
 import { randomBytes } from "node:crypto"
 import { SafeError } from "./secure.js"
+import type { ModelType } from "./rpc.js"
 import { applyEdits, modify, parse, printParseErrorCode, type ParseError } from "jsonc-parser"
 
 /** V2 project config names, in the order OpenCode prefers when both exist (`.jsonc` wins). */
@@ -33,6 +34,8 @@ export const PLUGIN_PACKAGE_NAMES = ["@plangto/opencode_fc_additionals_v2", "ope
 /** OpenCode-style model definition written under `providers.<id>.models.<modelID>`. */
 export interface PersistedModel {
   readonly name?: string
+  /** OpenCode model kind (`chat` default; set when adding model IDs). */
+  readonly type?: ModelType
   readonly family?: string
   readonly release_date?: string
   readonly status?: string

@@ -1,9 +1,19 @@
-import { errorMessage, rpcApi, type Context, type ProvidersApi } from "./client.js"
+import { errorMessage, MODEL_TYPES, rpcApi, type Context, type ModelType, type ProvidersApi } from "./client.js"
 import type { AddModelResult, AddProviderResult, RefreshResult } from "./rpc.js"
 
 /** User-facing wizard flows (prompts, selects, toasts). No filesystem or JSX here. */
 
 const PROVIDER_ID = /^[a-zA-Z0-9_-]+$/
+
+const MODEL_TYPE_OPTIONS: Record<ModelType, { readonly title: string; readonly description: string }> = {
+  chat: { title: "Chat (default)", description: "Chat models for sessions; shown in model pickers and can call tools" },
+  decision: { title: "Decision", description: "Classifier models for decision/classify requests; cannot chat or call tools" },
+  image: { title: "Image", description: "Image models; not offered for chat sessions or tools" },
+  video: { title: "Video", description: "Video models; not offered for chat sessions or tools" },
+  realtime: { title: "Realtime", description: "Realtime models; not offered as chat sessions" },
+  embedding: { title: "Embedding", description: "Embedding models; no chat or tools" },
+  transcription: { title: "Transcription", description: "Speech-to-text transcription models" },
+}
 
 function api(ctx: Context): ProvidersApi {
   return rpcApi(ctx)
@@ -171,10 +181,16 @@ export async function runAddModel(ctx: Context, providerID?: string): Promise<bo
   const modelIDs = rawIDs.split(/[\s,]+/).map((value) => value.trim()).filter((value) => value.length > 0)
   if (modelIDs.length === 0) return bail("Add model cancelled.")
 
+  const type = await ctx.ui.dialog.select<ModelType>({
+    title: "Model type - only chat models appear in session pickers",
+    options: MODEL_TYPES.map((value) => ({ value, ...MODEL_TYPE_OPTIONS[value] })),
+  })
+  if (type === undefined) return bail("Add model cancelled.")
+
   ctx.ui.toast.show({ message: `Adding ${modelIDs.length} model(s) to ${selected}...`, variant: "info" })
   let result: AddModelResult
   try {
-    result = await client.addModel({ providerID: selected, modelIDs })
+    result = await client.addModel({ providerID: selected, modelIDs, type })
   } catch (error) {
     ctx.ui.toast.show({ title: "Add model failed", message: errorMessage(error), variant: "error" })
     return false

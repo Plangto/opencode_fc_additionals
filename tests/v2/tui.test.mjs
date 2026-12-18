@@ -3,7 +3,7 @@ import assert from "node:assert/strict"
 import fs from "node:fs/promises"
 import tui, { id as tuiID } from "../../packages/v2/dist/v2/tui.js"
 import { rpcApi } from "../../packages/v2/dist/v2/client.js"
-import { createProvidersModel } from "../../packages/v2/dist/v2/providers-ui.js"
+import { createProvidersModel, metadataLine, modelTypeBadge } from "../../packages/v2/dist/v2/providers-ui.js"
 import { runAddModel, runAddProvider } from "../../packages/v2/dist/v2/flows.js"
 import { RPC_ID } from "../../packages/v2/dist/v2/rpc.js"
 import { assertNoSecret, until } from "./helpers.mjs"
@@ -55,7 +55,7 @@ function createContext({ prompts = [], confirms = [], selects = [], responses = 
           return confirms.shift()
         },
         select: async (options) => {
-          calls.push({ type: "select", title: options.title, optionCount: options.options.length })
+          calls.push({ type: "select", title: options.title, optionCount: options.options.length, values: options.options.map((o) => o.value) })
           // Empty queue: pick the first option (mirrors the wizard's default).
           return selects.length > 0 ? selects.shift() : options.options[0]?.value
         },
@@ -289,7 +289,7 @@ test("add-model flow lists providers from status, calls addModel with explicit l
   assert.deepEqual(rpcCalls.map((c) => c.name), ["status", "addModel"])
   assert.deepEqual(rpcCalls[0].input, {})
   assert.deepEqual(rpcCalls[0].options, { location: { directory: "/remote/project" } })
-  assert.deepEqual(rpcCalls[1].input, { providerID: "proxy", modelIDs: ["manual-1", "manual-2"] })
+  assert.deepEqual(rpcCalls[1].input, { providerID: "proxy", modelIDs: ["manual-1", "manual-2"], type: "chat" })
   assert.deepEqual(rpcCalls[1].options, { location: { directory: "/remote/project" } })
   assert.equal(toasts.at(-1).variant, "success")
   assert.match(toasts.at(-1).message, /Added 2 model\(s\)/)
@@ -312,7 +312,40 @@ test("add-model with a known provider skips the picker (fc_additionals detail fl
   const ok = await runAddModel(ctx, "proxy")
   assert.equal(ok, true)
   assert.deepEqual(calls.filter((c) => c.type === "rpc").map((c) => c.name), ["addModel"], "no provider picker roundtrip")
-  assert.deepEqual(calls.find((c) => c.type === "rpc").input, { providerID: "proxy", modelIDs: ["manual-1", "manual-2"] })
+  assert.deepEqual(calls.find((c) => c.type === "rpc").input, { providerID: "proxy", modelIDs: ["manual-1", "manual-2"], type: "chat" })
+})
+
+test("add-model offers the OpenCode model types (chat default) and sends the selected type", async () => {
+  const decision = createContext({
+    prompts: ["classifier-1"],
+    selects: ["decision"],
+    responses: {
+      addModel: {
+        ok: true,
+        message: "Added 1 model(s) to 'proxy' in /remote/project/opencode.jsonc (type: decision).",
+        added: ["classifier-1"],
+        skipped: [],
+        configPath: "/remote/project/opencode.jsonc",
+        discoveryKept: true,
+      },
+    },
+  })
+  const added = await runAddModel(decision.ctx, "proxy")
+  assert.equal(added, true)
+  const typeSelect = decision.calls.find((c) => c.type === "select")
+  assert.match(typeSelect.title, /Model type/)
+  assert.deepEqual(typeSelect.values, ["chat", "decision", "image", "video", "realtime", "embedding", "transcription"])
+  const rpcCall = decision.calls.find((c) => c.type === "rpc")
+  assert.deepEqual(rpcCall.input, { providerID: "proxy", modelIDs: ["classifier-1"], type: "decision" })
+  assert.equal(decision.toasts.at(-1).variant, "success")
+})
+
+test("cancelling the add-model type picker makes no addModel RPC call", async () => {
+  const { ctx, calls, toasts } = createContext({ prompts: ["classifier-1"], selects: [undefined], responses: {} })
+  const added = await runAddModel(ctx, "proxy")
+  assert.equal(added, false)
+  assert.equal(calls.some((c) => c.type === "rpc"), false)
+  assert.match(toasts.at(-1).message, /Add model cancelled/)
 })
 
 test("add-model surfaces a failure result without success-only fields as the server message", async () => {
@@ -374,6 +407,18 @@ async function createModel({ responses = {}, prompts = [], confirms = [], select
   // Re-declare the live getter: spreading env would snapshot `clears` as a plain value.
   return { model: created, ...env, get clears() { return env.clears } }
 }
+
+test("Providers+ metadata shows the model type and badges non-chat types", () => {
+  const chat = { id: "chat-1", name: "Chat Model", type: "chat", context: 128000, output: 8192, input: ["text"], tools: true }
+  const decision = { id: "classifier-1", name: "Classifier", type: "decision", context: 128000, output: 4096, input: ["text"], tools: false }
+  assert.match(metadataLine(chat), /^chat · Chat Model · /)
+  assert.match(metadataLine(chat), /tools/)
+  assert.equal(modelTypeBadge(chat), undefined, "the default chat type is not repeated as a badge")
+  assert.match(metadataLine(decision), /^decision · Classifier · /)
+  assert.match(metadataLine(decision), /no tools/)
+  assert.equal(modelTypeBadge(decision), "decision")
+  assert.equal(modelTypeBadge({ id: "legacy", name: "Legacy" }), undefined, "missing metadata stays untyped")
+})
 
 test("fc_additionals lists providers (always with add-provider and refresh-all) and opens a detail view with all model IDs", async () => {
   const { model } = await createModel({ responses: { status: { providers: STATUS_PROVIDERS } } })
@@ -592,7 +637,7 @@ test("fc_additionals add-model flow closes the dialog, runs the wizard for the p
   assert.equal(env.model.selected(), "proxy")
   await env.model.addModels()
   const addModel = env.calls.find((c) => c.type === "rpc" && c.name === "addModel")
-  assert.deepEqual(addModel.input, { providerID: "proxy", modelIDs: ["m1", "m2"] })
+  assert.deepEqual(addModel.input, { providerID: "proxy", modelIDs: ["m1", "m2"], type: "chat" })
   assert.deepEqual(reopens, ["proxy"])
   assert.ok(env.clears >= 1, "dialog cleared before the wizard prompts")
 })

@@ -509,8 +509,9 @@ function thinkingSummary(detail: ModelDetail): { readonly text: string; readonly
   return { text: `thinking ${prefix}${levels}`, fg: (ctx) => col(ctx.theme.text.feedback.warning.base) }
 }
 
-function metadataLine(detail: ModelDetail): string {
+export function metadataLine(detail: ModelDetail): string {
   const bits: string[] = []
+  if (detail.type !== undefined && detail.type.length > 0) bits.push(detail.type)
   if (detail.name.length > 0 && detail.name !== detail.id) bits.push(detail.name)
   if (detail.context !== undefined) bits.push(`${formatTokens(detail.context)} ctx`)
   if (detail.output !== undefined) bits.push(`${formatTokens(detail.output)} out`)
@@ -519,6 +520,11 @@ function metadataLine(detail: ModelDetail): string {
   else if (detail.tools === false) bits.push("no tools")
   if (detail.thinking === undefined && detail.reasoning === true) bits.push("reasoning")
   return bits.join(" · ")
+}
+
+/** Non-chat models get a type badge; chat is the default and only shown in the metadata line. */
+export function modelTypeBadge(detail: ModelDetail): string | undefined {
+  return detail.type !== undefined && detail.type !== "chat" ? detail.type : undefined
 }
 
 /** One clickable row: hover highlight, cursor arrow, optional detail and badge columns. */
@@ -600,11 +606,19 @@ function detailRowView(ctx: Context, model: ProvidersModel, row: Row): RowView {
     const detail = modelsOf(provider).find((entry) => entry.id === row.id)
     if (detail === undefined) return { label: row.id }
     const summary = thinkingSummary(detail)
+    const typeBadge = modelTypeBadge(detail)
+    const badgeBits = [...(typeBadge !== undefined ? [typeBadge] : []), ...(summary !== undefined ? [summary.text] : [])]
+    const badgeFg =
+      typeBadge !== undefined
+        ? col(ctx.theme.text.feedback.warning.base)
+        : summary !== undefined
+          ? summary.fg(ctx)
+          : undefined
     return {
       label: `${provider?.id ?? ""}/${detail.id}`,
       detail: metadataLine(detail),
       labelFg: col(ctx.theme.hue.interactive[200]),
-      ...(summary !== undefined ? { badge: summary.text, badgeFg: summary.fg(ctx) } : {}),
+      ...(badgeBits.length > 0 ? { badge: badgeBits.join(" · "), ...(badgeFg !== undefined ? { badgeFg } : {}) } : {}),
     }
   }
   return { label: actionLabel(model, row.kind === "action" ? row.id : "back") }

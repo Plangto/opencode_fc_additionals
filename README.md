@@ -33,7 +33,8 @@ An interactive TUI wizard for adding new providers:
 ### 5. `Providers+` TUI (V2, under `opencode_fc_additionals`)
 Open `/providers` (palette: "Providers+ - providers & models", grouped under `opencode_fc_additionals`) or click the `Providers+` entry in the status footer. The dialog shows a top `opencode_fc_additionals` header as the umbrella for future additions, with `Providers+` as the screen title:
 - Lists your configured providers (always with "Add provider…" and "Refresh all providers") with their base URLs, model counts and status badges
-- Opens a provider detail view showing **all** model IDs (no truncation) with full metadata (limits, modalities, tools, reasoning/thinking support and saved thinking choice), with actions to add model IDs to that provider, reload just that provider, and toggle **auto refresh** (re-discovery every 5 hours, default off; persisted per provider under the V2 plugin options)
+- Opens a provider detail view showing **all** model IDs (no truncation) with full metadata (model type, limits, modalities, tools, reasoning/thinking support and saved thinking choice), with actions to add model IDs to that provider, reload just that provider, and toggle **auto refresh** (re-discovery every 5 hours, default off; persisted per provider under the V2 plugin options)
+- Adding model IDs asks for the OpenCode model type (`chat` default, or `decision`, `image`, `video`, `realtime`, `embedding`, `transcription`); the type is persisted on the config model entry and non-chat types are badged in the detail view
 - Choosing a model with configurable thinking opens a thinking level/effort picker the first time, saves the choice per provider/model, and preselects it when reopened; models without thinking options show an info message
 - Keyboard: `enter` open/select, `a` add provider, `m` add model IDs, `t` auto refresh, `r` refresh all / reload provider, `←` back, `esc` close
 

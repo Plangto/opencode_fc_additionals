@@ -1,6 +1,6 @@
 ﻿import type { Plugin } from "@opencode/plugin"
 import { parseOptions } from "./options.js"
-import { DynamicProvidersRpc } from "./rpc.js"
+import { DynamicProvidersRpc, MODEL_TYPES, isModelType } from "./rpc.js"
 import { createService, legacyEnvName, type AddModelInput, type AddProviderInput, type RefreshResult, type SetAutoRefreshInput, type SetAutoRefreshResult, type SetModelThinkingInput, type SetModelThinkingResult } from "./service.js"
 
 export const id = "opencode-fc-additionals-v2"
@@ -44,7 +44,12 @@ export function parseAddModelInput(raw: unknown): AddModelInput | string {
   const modelIDs = Array.isArray(raw.modelIDs) ? raw.modelIDs.filter((value): value is string => typeof value === "string") : []
   if (!providerID) return "Invalid input: providerID is required."
   if (modelIDs.length === 0) return "Invalid input: at least one model ID is required."
-  return { providerID, modelIDs }
+  let type: AddModelInput["type"]
+  if (raw.type !== undefined) {
+    if (!isModelType(raw.type)) return `Invalid input: type must be one of ${MODEL_TYPES.join(", ")}.`
+    type = raw.type
+  }
+  return { providerID, modelIDs, ...(type !== undefined ? { type } : {}) }
 }
 
 export function parseSetAutoRefreshInput(raw: unknown): SetAutoRefreshInput | string {

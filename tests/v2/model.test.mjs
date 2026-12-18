@@ -1,8 +1,8 @@
 import { test } from "node:test"
 import assert from "node:assert/strict"
-import { clearModelsDevCache, enrichManualModel } from "../../packages/v2/dist/v2/discover.js"
+import { clearModelsDevCache, discoverAndEnrich, enrichManualModel } from "../../packages/v2/dist/v2/discover.js"
 import { applyNativeModel, applyThinkingPreference, thinkingSupportOf, toNativeModel, toNativeModels } from "../../packages/v2/dist/v2/model.js"
-import { Model, Schema, stubModelsDev } from "./helpers.mjs"
+import { Model, Schema, startFixture, stubModelsDev } from "./helpers.mjs"
 
 function apply(id, enriched, providerID = "proxy") {
   const native = toNativeModel(id, enriched)
@@ -22,6 +22,27 @@ test("unknown models default to tools=false and text-only, overriding V2 native 
   assert.equal(model.status, "active")
   assert.equal(model.enabled, true)
   assert.deepEqual(model.limit, { context: 128000, output: 4096 })
+})
+
+test("model type defaults to chat and preserves known types on the native model and host draft", () => {
+  const chatNative = toNativeModel("m", { name: "m", limit: { context: 1000, output: 100 } })
+  assert.equal(chatNative.type, "chat")
+  const chatDraft = Model.Info.default("proxy", "m")
+  applyNativeModel(chatDraft, chatNative)
+  assert.equal(chatDraft.type, "chat")
+  assert.equal(Schema.decodeUnknownSync(Model.Info)(chatDraft).name, "m")
+
+  // Decision models are classifier models routed by OpenCode for decision requests;
+  // their type must survive the native draft so OpenCode keeps them out of chat pickers.
+  const decisionNative = toNativeModel("classifier", { name: "Classifier", type: "decision", limit: { context: 1000, output: 100 } })
+  assert.equal(decisionNative.type, "decision")
+  const decisionDraft = Model.Info.default("proxy", "classifier")
+  applyNativeModel(decisionDraft, decisionNative)
+  assert.equal(decisionDraft.type, "decision")
+  assert.equal(Schema.decodeUnknownSync(Model.Info)(decisionDraft).name, "Classifier")
+
+  const unknownNative = toNativeModel("weird", { name: "Weird", type: "custom", limit: { context: 1000, output: 100 } })
+  assert.equal(unknownNative.type, "chat", "unknown custom kinds fall back to chat")
 })
 
 test("known metadata maps limits, costs with cache, release time, modalities and status", () => {
@@ -137,6 +158,81 @@ test("enrichManualModel persists reasoning_options metadata cleaned of invalid e
     }
   } finally {
     restore()
+    clearModelsDevCache()
+  }
+})
+
+test("discovery and manual enrichment honor known model types and ignore unknown ones", async () => {
+  const restore = stubModelsDev({
+    openai: {
+      models: {
+        "meta-decision": {
+          id: "meta-decision",
+          name: "Meta Decision",
+          type: "decision",
+          release_date: "2024-01-01",
+          attachment: false,
+          reasoning: false,
+          temperature: false,
+          tool_call: false,
+          cost: { input: 0, output: 0 },
+          limit: { context: 8000, output: 1000 },
+        },
+        "meta-embedding": {
+          id: "meta-embedding",
+          name: "Meta Embedding",
+          type: "embedding",
+          release_date: "2024-01-01",
+          attachment: false,
+          reasoning: false,
+          temperature: false,
+          tool_call: false,
+          cost: { input: 0, output: 0 },
+          limit: { context: 8000, output: 1000 },
+        },
+        "meta-invalid": {
+          id: "meta-invalid",
+          name: "Meta Invalid",
+          type: "not-a-type",
+          release_date: "2024-01-01",
+          attachment: false,
+          reasoning: false,
+          temperature: false,
+          tool_call: false,
+          cost: { input: 0, output: 0 },
+          limit: { context: 8000, output: 1000 },
+        },
+      },
+    },
+  })
+  const fixture = await startFixture({
+    models: [
+      { id: "remote-decision", type: "decision" },
+      { id: "remote-weird", type: "not-a-type" },
+      { id: "remote-embedding", type: "embedding" },
+      { id: "meta-decision" },
+      { id: "meta-embedding" },
+      { id: "meta-invalid" },
+    ],
+  })
+  try {
+    const discovered = await discoverAndEnrich(fixture.baseURL)
+    assert.equal(discovered["remote-decision"].type, "decision")
+    assert.equal(discovered["remote-embedding"].type, "embedding")
+    assert.equal(discovered["remote-weird"].type, undefined)
+    assert.equal(discovered["meta-decision"].type, "decision")
+    assert.equal(discovered["meta-embedding"].type, "embedding")
+    assert.equal(discovered["meta-invalid"].type, undefined)
+
+    const manual = await enrichManualModel("meta-embedding")
+    assert.equal("error" in manual, false)
+    if (!("error" in manual)) assert.equal(manual.model.type, "embedding")
+    const invalidManual = await enrichManualModel("meta-invalid")
+    assert.equal("error" in invalidManual, false)
+    if (!("error" in invalidManual)) assert.equal(invalidManual.model.type, undefined)
+  } finally {
+    restore()
+    await fixture.close()
     clearModelsDevCache()
   }
 })

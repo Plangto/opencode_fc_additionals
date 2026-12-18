@@ -2,8 +2,8 @@
 import assert from "node:assert/strict"
 import fs from "node:fs/promises"
 import path from "node:path"
-import plugin, { id as pluginID } from "../../packages/v2/dist/v2/server.js"
-import { DynamicProvidersRpc, RPC_ID, isAddModelResult, isAddProviderResult, isRefreshResult, isSetAutoRefreshResult, isSetModelThinkingResult, isStatusResult } from "../../packages/v2/dist/v2/rpc.js"
+import plugin, { id as pluginID, parseAddModelInput } from "../../packages/v2/dist/v2/server.js"
+import { DynamicProvidersRpc, MODEL_TYPES, RPC_ID, isAddModelResult, isAddProviderResult, isModelDetail, isRefreshResult, isSetAutoRefreshResult, isSetModelThinkingResult, isStatusResult } from "../../packages/v2/dist/v2/rpc.js"
 import { clearModelsDevCache } from "../../packages/v2/dist/v2/discover.js"
 import { createService } from "../../packages/v2/dist/v2/service.js"
 import { parseOptions } from "../../packages/v2/dist/v2/options.js"
@@ -265,6 +265,96 @@ test("RPC outputs match their declared JSON Schemas and client guards (2.5.1 rej
   }
 })
 
+test("addModel persists the selected model type, defaults to chat, rejects unknown types, and status reports it after reload", async () => {
+  const directory = await tempDir()
+  const configPath = path.join(directory, "opencode.jsonc")
+  await fs.writeFile(
+    configPath,
+    JSON.stringify(
+      { plugins: [{ package: "@plangto/opencode_fc_additionals_v2" }], providers: { proxy: { settings: { baseURL: fixture.baseURL } } } },
+      null,
+      2,
+    ),
+  )
+  const host = createHost({ directory, configFromFile: true })
+  host.options = {}
+  const cleanup = await plugin.setup(host)
+  await settle()
+  const handlers = rpc(host)
+  const methods = DynamicProvidersRpc.methods
+  try {
+    assert.deepEqual(methods.addModel.input.properties.type.enum, [...MODEL_TYPES])
+    assert.deepEqual(parseAddModelInput({ providerID: "proxy", modelIDs: ["m"], type: "decision" }), {
+      providerID: "proxy",
+      modelIDs: ["m"],
+      type: "decision",
+    })
+    assert.match(parseAddModelInput({ providerID: "proxy", modelIDs: ["m"], type: "bogus" }), /type must be one of/)
+
+    const invalid = await handlers.addModel({ providerID: "proxy", modelIDs: ["m"], type: "bogus" })
+    assert.equal(invalid.ok, false)
+    assert.equal(invalid.code, "invalid")
+    assert.match(invalid.message, /type must be one of/)
+    assert.deepEqual(jsonSchemaErrors(methods.addModel.output, invalid), [])
+    assert.equal(isAddModelResult(invalid), true)
+
+    const chat = await handlers.addModel({ providerID: "proxy", modelIDs: ["manual-chat"] })
+    assert.equal(chat.ok, true, chat.message)
+    assert.doesNotMatch(chat.message, /\(type:/, "the chat default is not noise in the success message")
+    const decision = await handlers.addModel({ providerID: "proxy", modelIDs: ["classifier-1"], type: "decision" })
+    assert.equal(decision.ok, true, decision.message)
+    assert.match(decision.message, /\(type: decision\)/)
+    assert.deepEqual(jsonSchemaErrors(methods.addModel.output, decision), [])
+    assert.equal(isAddModelResult(decision), true)
+
+    const saved = JSON.parse(await fs.readFile(configPath, "utf8"))
+    assert.deepEqual(Object.keys(saved.providers.proxy.models).sort(), ["classifier-1", "manual-chat"])
+    assert.equal(saved.providers.proxy.models["manual-chat"].type, "chat")
+    assert.equal(saved.providers.proxy.models["classifier-1"].type, "decision")
+  } finally {
+    await cleanup()
+  }
+
+  // A fresh host (plugin restart) reads the persisted types back from the config.
+  const restarted = createHost({ directory, configFromFile: true })
+  restarted.options = {}
+  const cleanupRestarted = await plugin.setup(restarted)
+  await settle()
+  try {
+    const status = await rpc(restarted).status({})
+    const proxy = status.providers.find((p) => p.id === "proxy")
+    assert.equal(proxy.modelDetails.find((d) => d.id === "manual-chat").type, "chat")
+    assert.equal(proxy.modelDetails.find((d) => d.id === "classifier-1").type, "decision")
+    assert.equal(isModelDetail(proxy.modelDetails.find((d) => d.id === "classifier-1")), true)
+    assert.equal(isModelDetail({ id: "bad", name: "Bad", type: "bogus" }), false, "unknown types fail the guard")
+    assert.deepEqual(jsonSchemaErrors(methods.status.output, status), [])
+    assert.equal(isStatusResult(status), true)
+    assert.equal(restarted.models().get("proxy/classifier-1").type, "decision")
+    assert.equal(restarted.models().get("proxy/manual-chat").type, "chat")
+  } finally {
+    await cleanupRestarted()
+  }
+})
+
+test("discovered models keep known endpoint types in status and native models while defaulting to chat", async () => {
+  fixture.state.models = [{ id: "fixture-a" }, { id: "classifier", type: "decision" }, { id: "weird", type: "custom" }]
+  const { host, cleanup } = await boot({ configProviders: { proxy: { settings: { baseURL: fixture.baseURL } } } })
+  try {
+    const status = await rpc(host).status({})
+    const proxy = status.providers.find((p) => p.id === "proxy")
+    assert.equal(proxy.modelDetails.find((d) => d.id === "fixture-a").type, "chat")
+    assert.equal(proxy.modelDetails.find((d) => d.id === "classifier").type, "decision")
+    assert.equal(proxy.modelDetails.find((d) => d.id === "weird").type, "chat")
+    assert.equal(host.records().get("proxy").models.get("classifier").type, "decision")
+    assert.equal(host.records().get("proxy").models.get("fixture-a").type, "chat")
+    assert.equal(host.records().get("proxy").models.get("weird").type, "chat")
+    assert.deepEqual(jsonSchemaErrors(DynamicProvidersRpc.methods.status.output, status), [])
+    assert.equal(isStatusResult(status), true)
+  } finally {
+    await cleanup()
+  }
+})
+
 test("setModelThinking persists per model, applies settings to the host model, and status reports details and preference", async () => {
   const directory = await tempDir()
   const configPath = path.join(directory, "opencode.jsonc")
@@ -285,6 +375,7 @@ test("setModelThinking persists per model, applies settings to the host model, a
     const proxy = status.providers.find((p) => p.id === "proxy")
     assert.deepEqual(proxy.modelIDs, ["fixture-a", "vendor/gpt-4o"])
     const detail = proxy.modelDetails.find((d) => d.id === "vendor/gpt-4o")
+    assert.equal(detail.type, "chat")
     assert.equal(detail.name, "GPT-4o")
     assert.equal(detail.context, 128000)
     assert.equal(detail.output, 16384)

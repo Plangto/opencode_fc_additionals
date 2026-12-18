@@ -5,6 +5,15 @@ All notable changes to `@plangto/opencode_fc_additionals_v2` are documented here
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [1.1.0] - 2026-12-19
+
+### Added
+- **Model `type` support (including decision models):** OpenCode model kinds (`chat` default, `decision`, `image`, `video`, `realtime`, `embedding`, `transcription`) are now first-class metadata alongside the existing persisted fields.
+  - Discovery and models.dev enrichment honor a known validated `type` from the endpoint or catalog (unknown/missing types fall back to `chat`); `toNativeModel` writes `type` onto the native model and host model draft so OpenCode routes non-chat kinds correctly (decision models serve decision/classify requests and cannot chat or call tools).
+  - The add-model wizard (`Providers+` → Add model IDs, and the underlying `addModel` RPC) asks for the model type with `chat` as the default and persists it under `providers.<id>.models.<modelID>.type`; success messages note non-chat types (`(type: decision)`).
+  - `status` `modelDetails` now include `type` (validated by the RPC schema and client guard), and `Providers+` shows the type in each model's metadata line and badges non-chat types on the row.
+  - Added focused tests for type propagation through discovery, manual enrichment, native conversion/model drafts, `addModel` persistence/reload, RPC input/output validation and guards, add-model type selection/cancel, and `Providers+` metadata/badges.
+
 ## [1.0.3] - 2026-12-18
 
 Republished as 1.0.3 because 1.0.2 was previously staged on npm and could not be published over.

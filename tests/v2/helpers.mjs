@@ -243,6 +243,7 @@ export function createHost({ directory, configProviders: staticConfig = {}, cata
 
   const applyModelConfig = (model, override) => {
     if (override.name !== undefined) model.name = override.name
+    if (override.type !== undefined) model.type = override.type
     if (override.modelID !== undefined) model.modelID = override.modelID
     if (override.family !== undefined) model.family = override.family
     if (override.capabilities !== undefined) model.capabilities = { ...model.capabilities, ...override.capabilities }

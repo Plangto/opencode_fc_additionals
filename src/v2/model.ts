@@ -1,6 +1,7 @@
 import type { Model } from "@opencode/plugin"
 import type { DeepMutable } from "@opencode/plugin/promise/types"
 import type { ApiStyle, EnrichedModel } from "./discover.js"
+import { isModelType, type ModelType } from "./rpc.js"
 
 type MutableModel = DeepMutable<Model.Info>
 
@@ -30,6 +31,8 @@ export interface NativeVariant {
 export interface NativeModel {
   readonly id: string
   readonly name: string
+  /** OpenCode model kind (`chat` default; decision/image/video/etc. are routed differently). */
+  readonly type: ModelType
   readonly family?: string
   readonly capabilities: {
     readonly tools: boolean
@@ -158,6 +161,7 @@ export function toNativeModel(id: string, model: EnrichedModel, style: ApiStyle 
   return {
     id,
     name: typeof model.name === "string" && model.name.length > 0 ? model.name : id,
+    type: isModelType(model.type) ? model.type : "chat",
     ...(typeof model.family === "string" && model.family.length > 0 ? { family: model.family } : {}),
     capabilities: { tools: model.tool_call === true, input, output },
     limit: {
@@ -203,6 +207,8 @@ export function applyNativeModel(
 ): void {
   draft.modelID = model.id as Model.Info["modelID"]
   draft.name = model.name
+  // `type` exists on OpenCode 2.5.1's Model.Info schema, not on the pinned 2.0.21 types.
+  ;(draft as MutableModel & { type?: string }).type = model.type
   // Optional schema fields are exact: an explicit `undefined` fails Model.Info decoding.
   if (model.family === undefined) delete draft.family
   else draft.family = model.family as NonNullable<Model.Info["family"]>

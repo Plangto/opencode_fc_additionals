@@ -9,12 +9,16 @@ import {
   isStatusResult,
   type AddModelResult,
   type AddProviderResult,
+  type ModelType,
   type RefreshResult,
   type SetAutoRefreshResult,
   type SetModelThinkingInput,
   type SetModelThinkingResult,
   type StatusResult,
 } from "./rpc.js"
+
+export { MODEL_TYPES } from "./rpc.js"
+export type { ModelType } from "./rpc.js"
 
 /** Shared TUI-side plumbing: the RPC client wrapper used by the commands and the Providers+ UI. */
 
@@ -50,7 +54,7 @@ export function rpcApi(ctx: Context) {
       if (!isAddProviderResult(result)) throw new UnexpectedResult()
       return result
     },
-    addModel: async (input: { providerID: string; modelIDs: string[] }): Promise<AddModelResult> => {
+    addModel: async (input: { providerID: string; modelIDs: string[]; type?: ModelType }): Promise<AddModelResult> => {
       const result: unknown = await client.addModel(input, options)
       if (!isAddModelResult(result)) throw new UnexpectedResult()
       return result

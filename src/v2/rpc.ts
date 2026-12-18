@@ -8,6 +8,16 @@ export const RPC_ID = "opencode-fc-additionals-v2"
 const providerID = { type: "string", minLength: 1, maxLength: 128 } as const
 const strings = { type: "array", items: { type: "string" } } as const
 
+/** Model kinds OpenCode routes differently (only `chat` models appear in session pickers). */
+export const MODEL_TYPES = ["chat", "decision", "image", "video", "realtime", "embedding", "transcription"] as const
+export type ModelType = (typeof MODEL_TYPES)[number]
+
+export function isModelType(value: unknown): value is ModelType {
+  return typeof value === "string" && (MODEL_TYPES as readonly string[]).includes(value)
+}
+
+const modelType = { type: "string", enum: MODEL_TYPES } as const
+
 const thinkingSupportSchema = {
   type: "object",
   properties: {
@@ -33,6 +43,7 @@ const modelDetailSchema = {
   properties: {
     id: { type: "string" },
     name: { type: "string" },
+    type: modelType,
     context: { type: "integer", minimum: 0 },
     output: { type: "integer", minimum: 0 },
     input: strings,
@@ -196,6 +207,7 @@ export const DynamicProvidersRpc = {
         properties: {
           providerID,
           modelIDs: { ...strings, minItems: 1, maxItems: 256 },
+          type: modelType,
         },
         required: ["providerID", "modelIDs"],
         additionalProperties: false,
@@ -248,6 +260,7 @@ export interface ModelThinkingPreference {
 export interface ModelDetail {
   readonly id: string
   readonly name: string
+  readonly type?: ModelType
   readonly context?: number
   readonly output?: number
   readonly input?: readonly string[]
@@ -408,6 +421,7 @@ export function isModelDetail(value: unknown): value is ModelDetail {
     isRecord(value) &&
     typeof value.id === "string" &&
     typeof value.name === "string" &&
+    optional(value.type, isModelType) &&
     optional(value.context, (v) => isCount(v)) &&
     optional(value.output, (v) => isCount(v)) &&
     optional(value.input, isStrings) &&

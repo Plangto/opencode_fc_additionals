@@ -2,6 +2,7 @@ import * as fs from "node:fs"
 import * as os from "node:os"
 import * as path from "node:path"
 import { CancelledError, SafeError, containsSecret } from "./secure.js"
+import { isModelType, type ModelType } from "./rpc.js"
 
 /**
  * V2 endpoint discovery and models.dev enrichment. Mirrors the V1 enrichment
@@ -23,6 +24,8 @@ export interface ReasoningOption {
 
 export interface EnrichedModel {
   name: string
+  /** Known OpenCode model kind when the endpoint or models.dev reports one. */
+  type?: ModelType
   family?: string
   release_date?: string
   status?: string
@@ -40,6 +43,7 @@ export interface EnrichedModel {
 interface ModelsDevModel {
   id: string
   name: string
+  type?: unknown
   family?: string
   release_date: string
   attachment: boolean
@@ -56,6 +60,8 @@ interface ModelsDevModel {
 interface EndpointModel {
   id: string
   name?: string
+  /** Some endpoints expose a model kind (OpenCode types only are honored). */
+  type?: unknown
   /** Anthropic-style display name (`display_name` maps onto `name`). */
   display_name?: string
   context_length?: number
@@ -367,6 +373,8 @@ export async function discoverAndEnrich(baseURL: string, options: DiscoverOption
       },
       modalities: meta?.modalities ?? { input: ["text"], output: ["text"] },
     }
+    const type = isModelType(item.type) ? item.type : isModelType(meta?.type) ? meta.type : undefined
+    if (type) model.type = type
     if (meta) {
       model.reasoning = caps.reasoning || meta.reasoning
       const options = reasoningOptions(meta.reasoning_options)
@@ -438,6 +446,7 @@ export async function enrichManualModel(
     },
     modalities: meta?.modalities ?? { input: ["text"], output: ["text"] },
   }
+  if (isModelType(meta?.type)) model.type = meta.type
   if (meta) {
     if (meta.reasoning) model.reasoning = true
     const options = reasoningOptions(meta.reasoning_options)
