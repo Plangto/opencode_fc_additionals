@@ -29,9 +29,9 @@ Desktop GUI parts):
 ```jsonc
 {
   "plugins": [
-    "@plangto/opencode_fc_additionals_v2@1.3.0"
+    "@plangto/opencode_fc_additionals_v2@1.3.1"
     // or with options:
-    // { "package": "@plangto/opencode_fc_additionals_v2@1.3.0", "options": { "displayStyle": "name" } }
+    // { "package": "@plangto/opencode_fc_additionals_v2@1.3.1", "options": { "displayStyle": "name" } }
   ]
 }
 ```
