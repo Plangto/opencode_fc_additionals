@@ -148,15 +148,27 @@ export function stubModelsDev(catalog = {}) {
  * (observed in UAT plugin.list order), so `configOrder: "after"` is the default;
  * "before" checks that the plugin does not depend on fold order.
  */
+/** Per-test global OpenCode config directory (written by the plugin for all projects). */
+export function testConfigDir(directory) {
+  return path.join(directory, ".opencode-global-config")
+}
+
+export function testConfigPath(directory, name = "opencode.jsonc") {
+  fsSync.mkdirSync(testConfigDir(directory), { recursive: true })
+  return path.join(testConfigDir(directory), name)
+}
+
 /**
- * `configFromFile: true` makes the stand-in config plugin read `<directory>/opencode.json(c)`
- * on every fold, like core's opencode.config.provider after a config.updated event.
+ * `configFromFile: true` makes the stand-in config plugin read the test's global
+ * `opencode.json(c)` on every fold, like core's opencode.config.provider after a
+ * config.updated event. The plugin writes providers/options to that global file.
  */
 export function createHost({ directory, configProviders: staticConfig = {}, catalogProviders = {}, credentials = {}, connectFails = false, configOrder = "after", events = true, configFromFile = false } = {}) {
+  process.env.OPENCODE_CONFIG_DIR = testConfigDir(directory)
   const readFileConfig = () => {
     for (const name of ["opencode.jsonc", "opencode.json"]) {
       try {
-        return parseJsonc(fsSync.readFileSync(path.join(directory, name), "utf8"))?.providers ?? {}
+        return parseJsonc(fsSync.readFileSync(path.join(testConfigDir(directory), name), "utf8"))?.providers ?? {}
       } catch (error) {
         if (error.code !== "ENOENT") return {}
       }
@@ -171,18 +183,23 @@ export function createHost({ directory, configProviders: staticConfig = {}, cata
   let records = new Map()
   let modelView = new Map()
   let integrations = new Map()
-  // Core 2.0.21 keeps a list of credentials per integration; connection.active() returns the
-  // newest one, then env names of the integration's env methods that are set (job-x5y9z3y2.js).
+  // Core 2.0.21+ keeps a list of credentials per integration; connection.active() returns the
+  // active one (newest by default), then env names of the integration's env methods that are set.
   let nextCredential = 0
   const credentialLists = new Map()
-  const addCredential = (integrationID, value) => {
+  const activeCredentials = new Map()
+  const addCredential = (integrationID, value, label = "test") => {
     const list = credentialLists.get(integrationID) ?? []
-    list.push({ id: `cred_${++nextCredential}`, integrationID, value })
+    const item = { id: `cred_${++nextCredential}`, integrationID, label, value }
+    list.push(item)
     credentialLists.set(integrationID, list)
+    activeCredentials.set(integrationID, item.id)
+    return item
   }
   for (const [id, value] of Object.entries(credentials)) addCredential(id, value)
   const stored = new Proxy({}, { get: (_, id) => credentialLists.get(id)?.at(-1)?.value })
-  const calls = { providerReload: 0, integrationReload: 0, connectKey: [], active: 0 }
+  const calls = { providerReload: 0, integrationReload: 0, connectKey: [], active: 0, credentialActivate: [] }
+  const pluginStorage = new Map()
   const subscribers = new Set()
   const emit = (event) => { for (const push of subscribers) push(event) }
 
@@ -375,11 +392,29 @@ export function createHost({ directory, configProviders: staticConfig = {}, cata
         calls.integrationReload++
         foldIntegrations()
       },
+      get: async ({ integrationID }) => {
+        const info = integrations.get(integrationID) ?? { id: integrationID, name: integrationID, methods: [] }
+        const connections = [
+          ...(credentialLists.get(integrationID) ?? []).map((item) => ({
+            type: "credential",
+            id: item.id,
+            label: item.label,
+            method: item.value.type,
+          })),
+          ...(info.methods ?? []).filter((m) => m.type === "env").flatMap((m) => m.names.map((name) => ({ type: "env", name }))),
+        ]
+        return { location: { directory, project: { id: "test" } }, data: { id: integrationID, name: info.name ?? integrationID, methods: info.methods ?? [], connections } }
+      },
+      list: async () => ({
+        location: { directory, project: { id: "test" } },
+        data: [...integrations.values()].map((info) => ({ id: info.id, name: info.name ?? info.id, methods: info.methods ?? [], connections: [] })),
+      }),
       connection: {
         active: async (id) => {
           calls.active++
-          const newest = credentialLists.get(id)?.at(-1)
-          if (newest) return { type: "credential", id: newest.id, label: "test", method: newest.value.type }
+          const list = credentialLists.get(id) ?? []
+          const active = list.find((item) => item.id === activeCredentials.get(id)) ?? list.at(-1)
+          if (active) return { type: "credential", id: active.id, label: active.label, method: active.value.type }
           const env = (integrations.get(id)?.methods ?? []).filter((m) => m.type === "env").flatMap((m) => m.names).find((name) => process.env[name])
           return env ? { type: "env", name: env } : undefined
         },
@@ -391,19 +426,38 @@ export function createHost({ directory, configProviders: staticConfig = {}, cata
       },
       connect: {
         key: async (input) => {
-          calls.connectKey.push({ integrationID: input.integrationID })
+          calls.connectKey.push({ integrationID: input.integrationID, ...(input.label !== undefined ? { label: input.label } : {}) })
           if (connectFails) throw new Error(`credential store unavailable for ${input.key}`)
           if (!integrations.get(input.integrationID)?.methods.some((m) => m.type === "key")) {
             throw new Error(`Key method not found: ${input.integrationID}`)
           }
-          addCredential(input.integrationID, { type: "key", key: input.key })
+          addCredential(input.integrationID, { type: "key", key: input.key }, input.label ?? "API key")
           emit({ type: "credential.updated", data: {} })
         },
       },
     },
+    credential: {
+      activate: async (input) => {
+        calls.credentialActivate.push(input.credentialID)
+        for (const list of credentialLists.values()) {
+          const item = list.find((entry) => entry.id === input.credentialID)
+          if (!item) continue
+          activeCredentials.set(item.integrationID, item.id)
+          emit({ type: "credential.switched", data: { integrationID: item.integrationID, credentialID: item.id } })
+          return
+        }
+        throw new Error(`Credential not found: ${input.credentialID}`)
+      },
+    },
+    storage: {
+      get: async (key) => (pluginStorage.has(key) ? structuredClone(pluginStorage.get(key)) : undefined),
+      set: async (key, value) => { pluginStorage.set(key, structuredClone(value)) },
+      remove: async (key) => { pluginStorage.delete(key) },
+      scan: async () => ({ entries: [] }),
+    },
     /** Stores a credential like /connect does on the server (newest becomes active) and publishes the event. */
-    connect(integrationID, value) {
-      addCredential(integrationID, value)
+    connect(integrationID, value, label = "test") {
+      addCredential(integrationID, value, label)
       emit({ type: "credential.updated", data: {} })
       emit({ type: "credential.switched", data: { integrationID } })
     },

@@ -13,7 +13,7 @@ import { parseOptions } from "../../packages/v2/dist/v2/options.js"
 import { isAddProviderResult, isRefreshResult } from "../../packages/v2/dist/v2/rpc.js"
 import { ConfigError, persistProvider, readProviderIds } from "../../packages/v2/dist/v2/persist.js"
 import { clearModelsDevCache } from "../../packages/v2/dist/v2/discover.js"
-import { createHost, settle, startFixture, stubModelsDev, SYMLINK_SKIP, tempDir, until } from "./helpers.mjs"
+import { createHost, settle, startFixture, stubModelsDev, SYMLINK_SKIP, tempDir, testConfigPath, until } from "./helpers.mjs"
 
 let restore
 let fixture
@@ -29,7 +29,7 @@ afterEach(async () => {
   await fixture.close()
 })
 
-const configFile = (directory) => path.join(directory, "opencode.jsonc")
+const configFile = (directory) => testConfigPath(directory, "opencode.jsonc")
 const readConfig = async (directory) => JSON.parse(await fs.readFile(configFile(directory), "utf8"))
 const rpc = (host) => host.rpcs.at(-1).handlers
 const models = (host, id) => {

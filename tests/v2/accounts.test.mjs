@@ -1,0 +1,176 @@
+import { test, beforeEach, afterEach } from "node:test"
+import assert from "node:assert/strict"
+import fs from "node:fs/promises"
+import plugin from "../../packages/v2/dist/v2/server.js"
+import { isManageResult, isStatusResult } from "../../packages/v2/dist/v2/rpc.js"
+import { clearModelsDevCache } from "../../packages/v2/dist/v2/discover.js"
+import { parseOptions } from "../../packages/v2/dist/v2/options.js"
+import {
+  assertNoSecret,
+  createHost,
+  jsonSchemaErrors,
+  settle,
+  startFixture,
+  stubModelsDev,
+  tempDir,
+  testConfigPath,
+} from "./helpers.mjs"
+
+const KEY_ONE = "sk-test-account-one"
+const KEY_TWO = "sk-test-account-two"
+let restore
+let fixture
+
+beforeEach(async () => {
+  clearModelsDevCache()
+  restore = stubModelsDev({})
+  fixture = await startFixture({ models: [] })
+  fixture.state.modelsByKey = {
+    [`Bearer ${KEY_ONE}`]: ["model-one"],
+    [`Bearer ${KEY_TWO}`]: ["model-two"],
+  }
+})
+
+afterEach(async () => {
+  restore()
+  await fixture.close()
+  delete process.env.OPENCODE_LOCAL_PROXY_API_KEY
+})
+
+async function boot(hostOptions = {}) {
+  const directory = hostOptions.directory ?? (await tempDir())
+  const host = createHost({
+    directory,
+    configProviders: { proxy: { name: "Proxy", settings: { baseURL: fixture.baseURL } } },
+    ...hostOptions,
+  })
+  host.options = {}
+  const cleanup = await plugin.setup(host)
+  await settle()
+  const handlers = host.rpcs[0].handlers
+  await handlers.status({})
+  return { host, cleanup, directory, handlers }
+}
+
+test("accounts can be named, listed, switched and removed; status stays secret-free", async () => {
+  const { host, cleanup, handlers } = await boot()
+  try {
+    const added1 = await handlers.addAccount({ providerID: "proxy", label: "Personal", apiKey: KEY_ONE })
+    assert.equal(isManageResult(added1), true)
+    assert.equal(added1.ok, true, JSON.stringify(added1))
+    assert.deepEqual(added1.accounts?.map((a) => [a.label, a.active]), [["Personal", true]])
+    assertNoSecret(added1, "addAccount result", [KEY_ONE])
+    assert.deepEqual([...host.records().get("proxy").models.keys()], ["model-one"])
+
+    const added2 = await handlers.addAccount({ providerID: "proxy", label: "Work", apiKey: KEY_TWO })
+    assert.equal(added2.ok, true, JSON.stringify(added2))
+    assert.deepEqual(
+      added2.accounts?.map((a) => [a.label, a.active]),
+      [
+        ["Personal", false],
+        ["Work", true],
+      ],
+    )
+    assert.deepEqual([...host.records().get("proxy").models.keys()], ["model-two"])
+
+    const status = await handlers.status({})
+    assert.equal(isStatusResult(status), true)
+    assert.deepEqual(jsonSchemaErrors(handlers, status), [])
+    const proxy = status.providers.find((p) => p.id === "proxy")
+    assert.equal(proxy.accounts.length, 2)
+    assertNoSecret(status, "status", [KEY_ONE, KEY_TWO])
+
+    const personal = proxy.accounts.find((a) => a.label === "Personal")
+    const work = proxy.accounts.find((a) => a.label === "Work")
+    const switched = await handlers.switchAccount({ providerID: "proxy", accountID: personal.id })
+    assert.equal(switched.ok, true, JSON.stringify(switched))
+    assert.equal(switched.accounts.find((a) => a.label === "Personal").active, true)
+    assert.equal(switched.accounts.find((a) => a.label === "Work").active, false)
+    assert.deepEqual([...host.records().get("proxy").models.keys()], ["model-one"])
+    assert.equal(fixture.state.seenAuth.at(-1), `Bearer ${KEY_ONE}`)
+
+    const removedInactive = await handlers.removeAccount({ providerID: "proxy", accountID: work.id })
+    assert.equal(removedInactive.ok, true, JSON.stringify(removedInactive))
+    assert.deepEqual(removedInactive.accounts?.map((a) => a.label), ["Personal"])
+    assert.match(removedInactive.message, /removed/i)
+
+    // Removing the active account switches to the remaining account first.
+    const added3 = await handlers.addAccount({ providerID: "proxy", label: "Work 2", apiKey: KEY_TWO })
+    assert.equal(added3.ok, true)
+    const work2 = added3.accounts.find((a) => a.label === "Work 2")
+    const removedActive = await handlers.removeAccount({ providerID: "proxy", accountID: work2.id })
+    assert.equal(removedActive.ok, true, JSON.stringify(removedActive))
+    assert.deepEqual(
+      removedActive.accounts?.map((a) => [a.label, a.active]),
+      [["Personal", true]],
+    )
+    assert.match(removedActive.message, /switched to 'Personal'/)
+    assert.deepEqual([...host.records().get("proxy").models.keys()], ["model-one"])
+
+    // Only account cannot be removed while OpenCode lacks credential deletion for plugins.
+    const last = await handlers.removeAccount({ providerID: "proxy", accountID: personal.id })
+    assert.equal(last.ok, false)
+    assert.equal(last.code, "invalid")
+
+    const badLabel = await handlers.addAccount({ providerID: "proxy", label: "   ", apiKey: KEY_ONE })
+    assert.equal(badLabel.ok, false)
+    assert.equal(badLabel.code, "invalid")
+
+    const missing = await handlers.addAccount({ providerID: "nope", label: "X", apiKey: KEY_ONE })
+    assert.equal(missing.ok, false)
+    assert.equal(missing.code, "invalid")
+  } finally {
+    await cleanup()
+  }
+})
+
+test("a provider with models: {} stays eligible even when the host already carries its models", async () => {
+  fixture.state.modelsByKey = undefined
+  fixture.state.models = ["alpha", "beta"]
+  const directory = await tempDir()
+  const configFile = testConfigPath(directory, "opencode.jsonc")
+  await fs.writeFile(configFile, JSON.stringify({ providers: { proxy: { settings: { baseURL: fixture.baseURL } } } }, null, 2))
+  const { host, cleanup, handlers } = await boot({ directory, configFromFile: true })
+  try {
+    const config = JSON.parse(await fs.readFile(configFile, "utf8"))
+    config.providers.proxy.models = {}
+    await fs.writeFile(configFile, JSON.stringify(config, null, 2))
+    await host.configReload()
+    const refreshed = await handlers.refresh({ providerID: "proxy" })
+    assert.deepEqual(refreshed.updatedProviderIds, ["proxy"], JSON.stringify(refreshed))
+    assert.deepEqual(refreshed.errors, [])
+    assert.deepEqual([...host.records().get("proxy").models.keys()].sort(), ["alpha", "beta"])
+    const status = await handlers.status({})
+    const proxy = status.providers.find((p) => p.id === "proxy")
+    assert.equal(proxy.models, 2)
+    assert.deepEqual(proxy.modelIDs.slice().sort(), ["alpha", "beta"])
+  } finally {
+    await cleanup()
+  }
+})
+
+test("removeProvider deletes providers.<id> globally, reloads the host and drops status", async () => {
+  const { host, cleanup, directory, handlers } = await boot({ configFromFile: true })
+  try {
+    const configFile = testConfigPath(directory, "opencode.jsonc")
+    await fs.writeFile(configFile, '{\n  // keep this comment\n  "providers": {\n    "proxy": { "settings": { "baseURL": "' + fixture.baseURL + '" } }\n  }\n}\n')
+    await host.configReload()
+    await handlers.status({})
+
+    const removed = await handlers.removeProvider({ providerID: "proxy" })
+    assert.equal(removed.ok, true, JSON.stringify(removed))
+    const text = await fs.readFile(configFile, "utf8")
+    assert.match(text, /keep this comment/)
+    assert.equal(text.includes('"proxy"'), false)
+    await host.configReload()
+    assert.equal(host.records().get("proxy"), undefined)
+    const status = await handlers.status({})
+    assert.equal(status.providers.some((p) => p.id === "proxy"), false)
+
+    const again = await handlers.removeProvider({ providerID: "proxy" })
+    assert.equal(again.ok, false)
+    assert.equal(again.code, "invalid")
+  } finally {
+    await cleanup()
+  }
+})

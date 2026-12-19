@@ -4,16 +4,16 @@ Dynamic model discovery for OpenAI-compatible and Anthropic-style providers in *
 [models.dev](https://models.dev) metadata (including configurable thinking/effort choices). This is the V2 companion of
 [`@plangto/opencode_fc_additionals`](https://github.com/Plangto/opencode_fc_additionals#readme), which keeps serving OpenCode V1.
 
-> Status: `1.1.x`, built and tested against the released `@opencode/plugin@2.0.21` /
-> `@opencode/cli@2.0.21` (with model-type routing verified on OpenCode 2.5.1). The V2 plugin API
-> is still evolving; pin this package.
+> Status: `1.3.x`, targeting `@opencode/plugin@2.6.4` / `@opencode/cli@2.6.4`. It ships the
+> server, TUI, RPC and the OpenCode Desktop GUI part (`./gui-experimental`, GUI contract `1.22`).
+> The V2 plugin API is still evolving; pin this package.
 
 ## Which package do I need?
 
 | OpenCode | Package | Plugin config key | Provider config | Install |
 |---|---|---|---|---|
 | V1 (`>=1.14`) | `@plangto/opencode_fc_additionals` `2.x` | `"plugin": [...]` | `provider.<id>.options.baseURL` | `opencode plugin @plangto/opencode_fc_additionals` |
-| V2 (`2.0.21`) | `@plangto/opencode_fc_additionals_v2` `1.1.x` | `"plugins": [...]` | `providers.<id>.settings.baseURL` | add to `plugins` (below) or `opencode plugin add @plangto/opencode_fc_additionals_v2` |
+| V2 (`2.6.4`) | `@plangto/opencode_fc_additionals_v2` `1.3.x` | `"plugins": [...]` | `providers.<id>.settings.baseURL` | add to `plugins` (below) or `opencode plugin add @plangto/opencode_fc_additionals_v2` |
 
 The two packages are independent; install exactly one per OpenCode installation. Do not
 configure `@plangto/opencode_fc_additionals` (or a subpath of it) in OpenCode V2: its default
@@ -23,20 +23,22 @@ double install cannot register the same ID twice.
 
 ## Install
 
-Project or global `opencode.json(c)`:
+Global `~/.config/opencode/opencode.json(c)` (recommended; one entry loads the server, TUI and
+Desktop GUI parts):
 
 ```jsonc
 {
   "plugins": [
-    "@plangto/opencode_fc_additionals_v2@1.0.0"
+    "@plangto/opencode_fc_additionals_v2@1.3.0"
     // or with options:
-    // { "package": "@plangto/opencode_fc_additionals_v2@1.0.0", "options": { "displayStyle": "name" } }
+    // { "package": "@plangto/opencode_fc_additionals_v2@1.3.0", "options": { "displayStyle": "name" } }
   ]
 }
 ```
 
-OpenCode installs the package itself (production dependencies only, install scripts disabled).
-The only runtime dependency is `jsonc-parser`.
+Project configs still work, but providers and plugin options are written to the global config so
+all projects share them. OpenCode installs the package itself (production dependencies only,
+install scripts disabled). The only runtime dependency is `jsonc-parser`.
 
 ## Configure a provider
 
@@ -120,7 +122,8 @@ every **5 hours**. It never polls other providers: each opted-in provider gets i
 fired timer re-arms itself, and disabling the toggle (or removing the provider) clears it. Toggle
 it in the Providers+ dialog (select a provider → "Auto refresh (5h)") or over RPC
 (`setAutoRefresh`); the setting is persisted per provider under this plugin's
-`options.providers.<id>.autoRefresh`. When the project config does not declare this plugin as an
+`options.providers.<id>.autoRefresh`. The global config is preferred when it declares this plugin
+(otherwise the project config is used if it declares it). When neither declares this plugin as an
 object entry, the toggle applies to the current session only and says so — the plugin never
 invents a second registration of itself.
 
@@ -138,8 +141,9 @@ saved choice so you can change it later. The choice is saved under
 `options.providers.<provider>.models.<modelID>.thinking` as `{ "enabled": true, "effort": "high" }`
 (or `{ "enabled": false }`), where `<modelID>` is the effective model ID (including `modelPrefix`),
 and is applied to the model's settings on the host. It can also be set over RPC with
-`setModelThinking({ providerID, modelID, enabled, effort? })`. If the project config does not
-declare this plugin as an object entry, the choice applies to the current session only and the
+`setModelThinking({ providerID, modelID, enabled, effort? })`. The global config is preferred when
+it declares this plugin (otherwise the project config is used if it declares it). If neither
+declares this plugin as an object entry, the choice applies to the current session only and the
 result says so. Models without configurable thinking options show an info message instead.
 
 ### Model types
@@ -183,6 +187,35 @@ credential change (`credential.updated`/`credential.switched`), or a refresh res
 connection, the previous connection's models are removed and the provider is re-discovered;
 they are never kept for a different account, even if the new discovery fails.
 
+## Providers+ Desktop GUI (OpenCode 2.6.4)
+
+The package exports `./gui-experimental` → `gui/plugin.toml` (GUI contract `1.22`). OpenCode Desktop
+2.6.x loads the GUI part from the same `plugins` entry as the server and TUI parts; there is no
+separate GUI install step. The GUI talks to the server over the same RPC methods as the TUI and
+requests only the `server-rpc` capability.
+
+`Providers+` shows up as:
+
+- a **session side panel** (`Providers+`, also offered in a narrow window's tabs),
+- a **Settings page** (`Providers+`),
+- a **titlebar button** (`Providers+`),
+- a **command palette entry** (`Providers+: providers & models`, group `opencode_fc_additionals`) and
+  the `/providers` slash command.
+
+It lists all configured dynamic providers (base URL, model count, active account, pending/error/
+auto-refresh badges). Each row has a small refresh icon to refresh that provider's models; **Refresh
+all** refreshes every provider and reloads the status (there is no separate reload-status button).
+Opening a provider shows every model with metadata, named accounts (**Add account** with a name and
+API key, **Use** to switch, **Delete** to remove), **Add model IDs** with a type, thinking
+level/effort, **Refresh models**, the 5-hour auto refresh toggle, and **Delete provider**.
+Provider and model changes are saved to the global config. Deleting an active account first
+switches to another account; OpenCode 2.6.4 cannot remove the last active credential from a plugin,
+and removed keys remain in OpenCode's `/connect` credential store until removed there.
+
+> The Desktop GUI plugin API is experimental and may change between OpenCode releases. Legacy
+> Electron `@opencode/plugin/gui` bundles are not used; this package ships the 2.6.x
+> `plugin.toml` + `init.ts` form.
+
 ## Commands, tools and RPC
 
 | Surface | Name | What it does |
@@ -190,9 +223,10 @@ they are never kept for a different account, even if the new discovery fails.
 | TUI | `/providers` (`Providers+`, palette: "Providers+ - providers & models", grouped under `opencode_fc_additionals`) + the clickable `Providers+` status-bar entry | Opens the `Providers+` dialog under the top `opencode_fc_additionals` header (the umbrella where future tools can be added). List view: always offers "Add provider" and "Refresh all providers", then every configured provider (base URL, model count, error/pending/auto badges). Provider detail view: "Add model IDs", "Auto refresh (5h)" toggle, "Reload models", Back, and **every** model row (no truncation) with its full `provider/model` ID, metadata (including model `type`) and thinking badge; non-chat types get a type badge. Selecting a model with thinking options opens the thinking/effort picker (current choice preselected; saved per provider/model and persisted under the plugin options); models without options show an info message. The add-model wizard asks for the model type (`chat` default; `decision`, `image`, `video`, `realtime`, `embedding`, `transcription`). Keyboard: `enter` open/select, `a` add provider, `m` add model IDs, `t` auto refresh, `r` refresh all / reload provider, `←` back, `esc` close. The old separate `/add-provider`, `/add-model`/`/add-models` and `/reload-models`/`/refresh-models` TUI slash commands were removed; everything is in `Providers+`. |
 | Agent tool | `refresh-models` | Re-discovers every dynamic provider; optional `providerID`. |
 | Agent tool | `add-provider` | Restricted add on already approved origins (see Security model): new-provider adds are credential-free; updates of an existing provider on its same approved origin use its active credential. Accepts `apiStyle` (`"openai"`/`"anthropic"`). Anything else returns `approval_required` without contacting the endpoint. |
-| RPC | `@plangto/opencode_fc_additionals_v2` → `status`, `refresh`, `addProvider`, `addModel`, `setAutoRefresh`, `setModelThinking` | Shared server contract used by the TUI (exported from `@plangto/opencode_fc_additionals_v2/rpc`). `status` providers include `modelDetails` (name, `type`, limits, modalities, tools, reasoning, thinking support and saved preference) and `autoRefresh: true` when opted in. `addModel({ providerID, modelIDs, type? })` accepts the known model types (`chat` default). `setAutoRefresh({ providerID, enabled })` toggles the per-provider 5-hour timer; `setModelThinking({ providerID, modelID, enabled, effort? })` saves a model's thinking choice. Both report `persisted: false` when the config does not declare the plugin (session-only). |
+| GUI (OpenCode 2.6.4 Desktop) | `Providers+` panel, Settings page, titlebar button, command `/providers` | Same provider/model/thinking/refresh UI as the TUI, built on the server RPC, plus named accounts (add, switch, delete), delete provider, and a per-provider refresh icon button. |
+| RPC | `@plangto/opencode_fc_additionals_v2` → `status`, `refresh`, `addProvider`, `addModel`, `setAutoRefresh`, `setModelThinking`, `addAccount`, `switchAccount`, `removeAccount`, `removeProvider` | Shared server contract used by the TUI and Desktop GUI (exported from `@plangto/opencode_fc_additionals_v2/rpc`). `status` providers include `modelDetails` (name, `type`, limits, modalities, tools, reasoning, thinking support and saved preference), `autoRefresh: true` when opted in, and secret-free `accounts` (`id`, `label`, `method`, `active`). `addModel({ providerID, modelIDs, type? })` accepts the known model types (`chat` default). `addAccount({ providerID, label, apiKey })` stores and selects an account; `switchAccount({ providerID, accountID })` activates one; `removeAccount({ providerID, accountID })` switches away if needed and removes it from Providers+; `removeProvider({ providerID })` deletes `providers.<id>` from the global config. `setAutoRefresh` and `setModelThinking` report `persisted: false` when the config does not declare the plugin (session-only). |
 
-In OpenCode 2.0.21 agent tools from plugins are exposed through Code Mode
+In OpenCode 2.x agent tools from plugins are exposed through Code Mode
 (`tools["refresh-models"]({})` inside `execute`), not as top-level function tools.
 
 All discovery, credential storage and config writes happen on the **server** for the TUI's
@@ -266,8 +300,9 @@ credential-bearing setting.
 
 ## What adding a provider writes
 
-Only `providers.<id>` in the location's project config — `opencode.jsonc` if present, else
-`opencode.json`, else a new `opencode.jsonc`:
+Only `providers.<id>` in the **global** OpenCode config — `~/.config/opencode/opencode.jsonc` if
+present and non-empty, else `opencode.json` in the same directory, else a new `opencode.jsonc`
+(`$OPENCODE_CONFIG_DIR` overrides the directory; `$XDG_CONFIG_HOME/opencode` is also supported):
 
 ```jsonc
 "my-proxy": { "name": "…", "package": "@opencode/ai/providers/openai-compatible", "settings": { "baseURL": "…" } }
@@ -299,7 +334,7 @@ Writes are transactional against other writers:
   naming both files until you remove them by hand (it does not block writers while the lock
   itself is free). Release removes only a lock carrying the holder's token. Immediately before
   committing, the holder re-verifies that it still owns the lock (else `busy`, nothing written).
-- Just before committing, the config path is resolved again: if the project config was retargeted
+- Just before committing, the config path is resolved again: if the global config was retargeted
   (symlink changed) or a `.jsonc`/`.json` file appeared or vanished, the edit is re-applied to the
   file now selected; the previously resolved file is never written.
 - Writers that do not take the lock (your editor, OpenCode itself) are detected if they change the
@@ -319,7 +354,7 @@ A provider that is **new** to OpenCode is usable immediately: the plugin injects
 OpenCode's own config reload provides it, then stops (it checks this by folding once without its
 injection). If you delete it from config, change its URL/package, or give it explicit models
 before or after that, the injection and its models are retired. An **existing** provider switches
-to the new URL when OpenCode reloads the config (2.0.21 does so automatically on file change);
+to the new URL when OpenCode reloads the config (2.6.4 does so automatically on file change);
 the models discovered by the update are applied at that moment.
 
 ## Migrating from the V1 package
@@ -333,7 +368,7 @@ the models discovered by the update are applied at that moment.
 | `options.apiKey` / `auth.set` | `/connect`, TUI wizard, or `OPENCODE_LOCAL_<ID>_API_KEY` (`settings.apiKey` still works) |
 | `dynamic: true` | plugin option `providers.<id>.discover: true` |
 | `displayStyle` on the provider | plugin option `displayStyle` / `providers.<id>.displayStyle` |
-| writes models into `config.json` | never persists discovered models |
+| writes `provider.<id>` into the global `opencode.json(c)` | writes `providers.<id>` into the global `opencode.json(c)`; never persists discovered models |
 
 No automatic conversion is performed.
 
@@ -342,7 +377,9 @@ No automatic conversion is performed.
 - TUI dialog prompts in 2.0.21 have no masked input: the optional API key is visible while typed,
   and the wizard says so before you type. Leave it empty to skip and configure the key another
   way (e.g. an environment variable); this package does not verify how other OpenCode UIs display
-  keys.
+  keys. The Desktop GUI uses a secret prompt for the API key.
+- The Desktop GUI part targets OpenCode 2.6.4's experimental GUI contract `1.22`; older Desktop
+  versions ignore it and keep the server/TUI parts.
 - `refresh-models` / the Providers+ refresh actions clear this package's models.dev cache
   (`$XDG_CACHE_HOME` or `~/.cache`, `opencode-dynamic-providers-v2/models-dev.json`) and re-fetch
   `https://models.dev/api.json`.

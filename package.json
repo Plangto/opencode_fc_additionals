@@ -1,4 +1,4 @@
-﻿{
+{
   "name": "@plangto/opencode_fc_additionals",
   "version": "2.2.0",
   "description": "Dynamic model discovery for OpenAI-compatible providers in OpenCode with models.dev enrichment",
@@ -44,7 +44,9 @@
     "url": "git+https://github.com/Plangto/opencode_fc_additionals.git"
   },
   "dependencies": {
-    "@opencode-ai/plugin": "^1.14.0"
+    "@opencode-ai/plugin": "^1.14.0",
+    "@opencode/plugin": "^2.6.4",
+    "jsonc-parser": "3.3.1"
   },
   "devDependencies": {
     "@opencode-ai/sdk": "^1.14.0",

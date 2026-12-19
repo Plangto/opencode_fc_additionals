@@ -1,12 +1,12 @@
 ﻿import type { Plugin } from "@opencode/plugin"
 import { parseOptions } from "./options.js"
 import { DynamicProvidersRpc, MODEL_TYPES, isModelType } from "./rpc.js"
-import { createService, legacyEnvName, type AddModelInput, type AddProviderInput, type RefreshResult, type SetAutoRefreshInput, type SetAutoRefreshResult, type SetModelThinkingInput, type SetModelThinkingResult } from "./service.js"
+import { createService, legacyEnvName, type AddAccountInput, type AddModelInput, type AddProviderInput, type RefreshResult, type RemoveAccountInput, type RemoveProviderInput, type SetAutoRefreshInput, type SetAutoRefreshResult, type SetModelThinkingInput, type SetModelThinkingResult, type SwitchAccountInput } from "./service.js"
 
 export const id = "opencode-fc-additionals-v2"
 
 export { DynamicProvidersRpc, RPC_ID } from "./rpc.js"
-export type { AddModelResult, AddProviderResult, ProviderStatus, RefreshResult, SetAutoRefreshResult, SetModelThinkingResult } from "./rpc.js"
+export type { AddAccountInput, AddModelResult, AddProviderResult, ManageResult, ProviderAccount, ProviderStatus, RefreshResult, RemoveAccountInput, RemoveProviderInput, SetAutoRefreshResult, SetModelThinkingResult, SwitchAccountInput } from "./rpc.js"
 
 function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === "object" && value !== null && !Array.isArray(value)
@@ -50,6 +50,38 @@ export function parseAddModelInput(raw: unknown): AddModelInput | string {
     type = raw.type
   }
   return { providerID, modelIDs, ...(type !== undefined ? { type } : {}) }
+}
+
+export function parseAddAccountInput(raw: unknown): AddAccountInput | string {
+  if (!isRecord(raw)) return "Invalid input: expected an object."
+  const providerID = optionalString(raw.providerID)?.trim()
+  const label = optionalString(raw.label)?.trim()
+  const apiKey = optionalString(raw.apiKey)
+  if (!providerID) return "Invalid input: providerID is required."
+  if (!label) return "Invalid input: label is required."
+  if (label.length > 64) return "Invalid input: label must be 64 characters or fewer."
+  if (!apiKey || !apiKey.trim()) return "Invalid input: apiKey is required."
+  return { providerID, label, apiKey }
+}
+
+export function parseSwitchAccountInput(raw: unknown): SwitchAccountInput | string {
+  if (!isRecord(raw)) return "Invalid input: expected an object."
+  const providerID = optionalString(raw.providerID)?.trim()
+  const accountID = optionalString(raw.accountID)?.trim()
+  if (!providerID) return "Invalid input: providerID is required."
+  if (!accountID) return "Invalid input: accountID is required."
+  return { providerID, accountID }
+}
+
+export function parseRemoveAccountInput(raw: unknown): RemoveAccountInput | string {
+  return parseSwitchAccountInput(raw)
+}
+
+export function parseRemoveProviderInput(raw: unknown): RemoveProviderInput | string {
+  if (!isRecord(raw)) return "Invalid input: expected an object."
+  const providerID = optionalString(raw.providerID)?.trim()
+  if (!providerID) return "Invalid input: providerID is required."
+  return { providerID }
 }
 
 export function parseSetAutoRefreshInput(raw: unknown): SetAutoRefreshInput | string {
@@ -177,6 +209,26 @@ const setup: Plugin.Plugin["setup"] = async (ctx) => {
       const parsed = parseSetModelThinkingInput(input)
       if (typeof parsed === "string") return { ok: false, code: "invalid", message: parsed }
       return service.setModelThinking(parsed, { signal: context?.signal })
+    },
+    addAccount: async (input, context) => {
+      const parsed = parseAddAccountInput(input)
+      if (typeof parsed === "string") return { ok: false, code: "invalid", message: parsed }
+      return service.addAccount(parsed, { signal: context?.signal })
+    },
+    switchAccount: async (input, context) => {
+      const parsed = parseSwitchAccountInput(input)
+      if (typeof parsed === "string") return { ok: false, code: "invalid", message: parsed }
+      return service.switchAccount(parsed, { signal: context?.signal })
+    },
+    removeAccount: async (input, context) => {
+      const parsed = parseRemoveAccountInput(input)
+      if (typeof parsed === "string") return { ok: false, code: "invalid", message: parsed }
+      return service.removeAccount(parsed, { signal: context?.signal })
+    },
+    removeProvider: async (input, context) => {
+      const parsed = parseRemoveProviderInput(input)
+      if (typeof parsed === "string") return { ok: false, code: "invalid", message: parsed }
+      return service.removeProvider(parsed, { signal: context?.signal })
     },
   })
 

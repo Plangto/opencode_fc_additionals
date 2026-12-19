@@ -6,7 +6,7 @@ import fs from "node:fs/promises"
 import path from "node:path"
 import plugin from "../../packages/v2/dist/v2/server.js"
 import { clearModelsDevCache } from "../../packages/v2/dist/v2/discover.js"
-import { assertNoSecret, createHost, settle, startFixture, stubModelsDev, tempDir, toolContext, until } from "./helpers.mjs"
+import { assertNoSecret, createHost, settle, startFixture, stubModelsDev, tempDir, testConfigPath, toolContext, until } from "./helpers.mjs"
 
 let restore
 let fixture
@@ -41,7 +41,7 @@ const models = (host, id) => {
   return record ? [...record.models.keys()].sort() : undefined
 }
 const exists = (file) => fs.stat(file).then(() => true, () => false)
-const configFile = (directory) => path.join(directory, "opencode.jsonc")
+const configFile = (directory) => testConfigPath(directory, "opencode.jsonc")
 const readConfig = async (directory) => JSON.parse(await fs.readFile(configFile(directory), "utf8"))
 const origin = (url) => new URL(url).origin
 

@@ -56,6 +56,21 @@ const modelDetailSchema = {
   additionalProperties: false,
 } as const
 
+export const ACCOUNT_METHODS = ["key", "oauth", "external", "env"] as const
+export type AccountMethod = (typeof ACCOUNT_METHODS)[number]
+
+const accountStatus = {
+  type: "object",
+  properties: {
+    id: { type: "string" },
+    label: { type: "string" },
+    method: { type: "string", enum: ACCOUNT_METHODS },
+    active: { type: "boolean" },
+  },
+  required: ["id", "label", "method", "active"],
+  additionalProperties: false,
+} as const
+
 const providerStatus = {
   type: "object",
   properties: {
@@ -68,6 +83,7 @@ const providerStatus = {
     lastError: { type: "string" },
     pending: { type: "boolean" },
     autoRefresh: { type: "boolean" },
+    accounts: { type: "array", items: accountStatus },
   },
   required: ["id", "baseURL", "models", "modelIDs"],
   additionalProperties: false,
@@ -135,6 +151,20 @@ const statusOutput = {
 
 export const AUTO_REFRESH_ERROR_CODES = ["invalid", "config_error", "cancelled"] as const
 export const MODEL_THINKING_ERROR_CODES = ["invalid", "config_error", "cancelled"] as const
+export const MANAGE_ERROR_CODES = ["invalid", "credential_error", "config_error", "conflict", "cancelled"] as const
+
+const manageOutput = {
+  type: "object",
+  properties: {
+    ok: { type: "boolean" },
+    code: { type: "string", enum: MANAGE_ERROR_CODES },
+    message: { type: "string" },
+    providerID: { type: "string" },
+    accounts: { type: "array", items: accountStatus },
+  },
+  required: ["ok", "message"],
+  additionalProperties: false,
+} as const
 
 const setAutoRefreshOutput = {
   type: "object",
@@ -240,6 +270,52 @@ export const DynamicProvidersRpc = {
       },
       output: setModelThinkingOutput,
     },
+    addAccount: {
+      input: {
+        type: "object",
+        properties: {
+          providerID,
+          label: { type: "string", minLength: 1, maxLength: 64 },
+          apiKey: { type: "string", minLength: 1, maxLength: 8192 },
+        },
+        required: ["providerID", "label", "apiKey"],
+        additionalProperties: false,
+      },
+      output: manageOutput,
+    },
+    switchAccount: {
+      input: {
+        type: "object",
+        properties: {
+          providerID,
+          accountID: { type: "string", minLength: 1, maxLength: 256 },
+        },
+        required: ["providerID", "accountID"],
+        additionalProperties: false,
+      },
+      output: manageOutput,
+    },
+    removeAccount: {
+      input: {
+        type: "object",
+        properties: {
+          providerID,
+          accountID: { type: "string", minLength: 1, maxLength: 256 },
+        },
+        required: ["providerID", "accountID"],
+        additionalProperties: false,
+      },
+      output: manageOutput,
+    },
+    removeProvider: {
+      input: {
+        type: "object",
+        properties: { providerID },
+        required: ["providerID"],
+        additionalProperties: false,
+      },
+      output: manageOutput,
+    },
   },
   events: {},
 } as const satisfies Rpc.PortableDefinition
@@ -284,6 +360,16 @@ export interface ProviderStatus {
   readonly pending?: boolean
   /** Per-provider 5-hour auto refresh is on (default off). */
   readonly autoRefresh?: boolean
+  /** Named accounts from OpenCode's credential store for this provider. */
+  readonly accounts?: readonly ProviderAccount[]
+}
+
+/** Secret-free account descriptor shown in Providers+. */
+export interface ProviderAccount {
+  readonly id: string
+  readonly label: string
+  readonly method: AccountMethod
+  readonly active: boolean
 }
 
 export interface StatusResult {
@@ -357,6 +443,41 @@ export type SetAutoRefreshResult =
       readonly message: string
     }
 
+export type ManageErrorCode = (typeof MANAGE_ERROR_CODES)[number]
+
+export type ManageResult =
+  | {
+      readonly ok: true
+      readonly message: string
+      readonly providerID?: string
+      readonly accounts?: readonly ProviderAccount[]
+    }
+  | {
+      readonly ok: false
+      readonly code: ManageErrorCode
+      readonly message: string
+    }
+
+export type AddAccountInput = {
+  readonly providerID: string
+  readonly label: string
+  readonly apiKey: string
+}
+
+export type SwitchAccountInput = {
+  readonly providerID: string
+  readonly accountID: string
+}
+
+export type RemoveAccountInput = {
+  readonly providerID: string
+  readonly accountID: string
+}
+
+export type RemoveProviderInput = {
+  readonly providerID: string
+}
+
 export type ModelThinkingErrorCode = (typeof MODEL_THINKING_ERROR_CODES)[number]
 
 export type SetModelThinkingInput = {
@@ -393,6 +514,28 @@ const isCount = (value: unknown): value is number => typeof value === "number" &
 
 const optional = (value: unknown, check: (value: unknown) => boolean) => value === undefined || check(value)
 
+export function isProviderAccount(value: unknown): value is ProviderAccount {
+  return (
+    isRecord(value) &&
+    typeof value.id === "string" &&
+    typeof value.label === "string" &&
+    typeof value.method === "string" &&
+    (ACCOUNT_METHODS as readonly string[]).includes(value.method) &&
+    typeof value.active === "boolean"
+  )
+}
+
+export function isManageResult(value: unknown): value is ManageResult {
+  if (!isRecord(value) || typeof value.message !== "string") return false
+  if (value.ok === true) {
+    return (
+      optional(value.providerID, (v) => typeof v === "string") &&
+      optional(value.accounts, (v) => Array.isArray(v) && v.every(isProviderAccount))
+    )
+  }
+  return value.ok === false && typeof value.code === "string" && (MANAGE_ERROR_CODES as readonly string[]).includes(value.code)
+}
+
 export function isProviderStatus(value: unknown): value is ProviderStatus {
   return (
     isRecord(value) &&
@@ -404,7 +547,8 @@ export function isProviderStatus(value: unknown): value is ProviderStatus {
     optional(value.refreshedAt, (v) => typeof v === "number" && Number.isFinite(v)) &&
     optional(value.lastError, (v) => typeof v === "string") &&
     optional(value.pending, (v) => typeof v === "boolean") &&
-    optional(value.autoRefresh, (v) => typeof v === "boolean")
+    optional(value.autoRefresh, (v) => typeof v === "boolean") &&
+    optional(value.accounts, (v) => Array.isArray(v) && v.every(isProviderAccount))
   )
 }
 

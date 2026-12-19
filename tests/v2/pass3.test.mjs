@@ -11,7 +11,7 @@ import { fork } from "node:child_process"
 import plugin from "../../packages/v2/dist/v2/server.js"
 import { persistProvider, readProviderIds } from "../../packages/v2/dist/v2/persist.js"
 import { clearModelsDevCache } from "../../packages/v2/dist/v2/discover.js"
-import { createHost, settle, startFixture, stubModelsDev, tempDir } from "./helpers.mjs"
+import { createHost, settle, startFixture, stubModelsDev, tempDir, testConfigPath } from "./helpers.mjs"
 
 const NATIVE = "@opencode/ai/providers/openai-compatible"
 const entry = { package: NATIVE, baseURL: "http://127.0.0.1:9/v1" }
@@ -120,7 +120,7 @@ afterEach(async () => {
 })
 
 const rpc = (host) => host.rpcs.at(-1).handlers
-const configFile = (directory) => path.join(directory, "opencode.jsonc")
+const configFile = (directory) => testConfigPath(directory, "opencode.jsonc")
 const models = (host, id) => {
   const record = host.records().get(id)
   return record ? [...record.models.keys()].sort() : undefined

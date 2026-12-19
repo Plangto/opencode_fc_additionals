@@ -17,10 +17,12 @@ import {
   startFixture,
   stubModelsDev,
   tempDir,
+  testConfigPath,
   until,
 } from "./helpers.mjs"
 
 const NATIVE = "@opencode/ai/providers/openai-compatible"
+const configFile = (directory) => testConfigPath(directory, "opencode.jsonc")
 let restore
 let fixture
 
@@ -74,7 +76,18 @@ test("default export matches the V2 loader contract { id, setup } and is not a V
   assert.equal(typeof plugin.setup, "function")
   assert.equal("server" in plugin, false)
   assert.equal(DynamicProvidersRpc.id, RPC_ID)
-  assert.deepEqual(Object.keys(DynamicProvidersRpc.methods).sort(), ["addModel", "addProvider", "refresh", "setAutoRefresh", "setModelThinking", "status"])
+  assert.deepEqual(Object.keys(DynamicProvidersRpc.methods).sort(), [
+    "addAccount",
+    "addModel",
+    "addProvider",
+    "refresh",
+    "removeAccount",
+    "removeProvider",
+    "setAutoRefresh",
+    "setModelThinking",
+    "status",
+    "switchAccount",
+  ])
 })
 
 test("RPC and tool schemas avoid JSON Schema keywords the 2.0.21 host rejects (pattern)", async () => {
@@ -161,12 +174,12 @@ test("status lists enabled config providers only, never the auto catalog", async
   const viaCatalog = await rpc(host).addModel({ providerID: "302ai", modelIDs: ["gpt-4o"] })
   assert.equal(viaCatalog.ok, false)
   assert.equal(viaCatalog.code, "invalid")
-  assert.match(viaCatalog.message, /does not exist in this project/)
+  assert.match(viaCatalog.message, /does not exist in the global OpenCode config/)
 })
 
 test("RPC outputs match their declared JSON Schemas and client guards (2.5.1 rejects invalid outputs)", async () => {
   const directory = await tempDir()
-  const configPath = path.join(directory, "opencode.jsonc")
+  const configPath = configFile(directory)
   const pluginEntry = { package: "@plangto/opencode_fc_additionals_v2" }
   await fs.writeFile(
     configPath,
@@ -267,7 +280,7 @@ test("RPC outputs match their declared JSON Schemas and client guards (2.5.1 rej
 
 test("addModel persists the selected model type, defaults to chat, rejects unknown types, and status reports it after reload", async () => {
   const directory = await tempDir()
-  const configPath = path.join(directory, "opencode.jsonc")
+  const configPath = configFile(directory)
   await fs.writeFile(
     configPath,
     JSON.stringify(
@@ -357,7 +370,7 @@ test("discovered models keep known endpoint types in status and native models wh
 
 test("setModelThinking persists per model, applies settings to the host model, and status reports details and preference", async () => {
   const directory = await tempDir()
-  const configPath = path.join(directory, "opencode.jsonc")
+  const configPath = configFile(directory)
   await fs.writeFile(
     configPath,
     JSON.stringify(
@@ -433,7 +446,7 @@ test("setModelThinking persists per model, applies settings to the host model, a
 
 test("setModelThinking without a plugin entry stays session-only and still applies in this session", async () => {
   const directory = await tempDir()
-  const configPath = path.join(directory, "opencode.jsonc")
+  const configPath = configFile(directory)
   const original = JSON.stringify({ providers: { proxy: { settings: { baseURL: fixture.baseURL } } } }, null, 2)
   await fs.writeFile(configPath, original)
   const host = createHost({ directory, configFromFile: true })
@@ -461,7 +474,7 @@ test("setModelThinking without a plugin entry stays session-only and still appli
 test("setModelThinking rejects unknown providers/models, unsupported efforts and malformed input", async () => {
   const directory = await tempDir()
   await fs.writeFile(
-    path.join(directory, "opencode.jsonc"),
+    configFile(directory),
     JSON.stringify({ plugins: [{ package: "@plangto/opencode_fc_additionals_v2" }], providers: { proxy: { settings: { baseURL: fixture.baseURL } } } }, null, 2),
   )
   const host = createHost({ directory, configFromFile: true })
@@ -487,7 +500,7 @@ test("setModelThinking rejects unknown providers/models, unsupported efforts and
     checkFailure(await handlers.setModelThinking({ providerID: "proxy", modelID: "", enabled: true }), /modelID is required/)
     checkFailure(await handlers.setModelThinking({ providerID: "proxy", modelID: "vendor/gpt-4o", enabled: true, effort: "" }), /effort must be a non-empty string/)
     // Nothing was persisted by any rejected call.
-    const saved = JSON.parse(await fs.readFile(path.join(directory, "opencode.jsonc"), "utf8"))
+    const saved = JSON.parse(await fs.readFile(configFile(directory), "utf8"))
     assert.equal(saved.plugins[0].options, undefined)
   } finally {
     await cleanup()
@@ -496,7 +509,7 @@ test("setModelThinking rejects unknown providers/models, unsupported efforts and
 
 test("setAutoRefresh persists per provider under the plugin's options and status reports it", async () => {
   const directory = await tempDir()
-  const configPath = path.join(directory, "opencode.jsonc")
+  const configPath = configFile(directory)
   await fs.writeFile(
     configPath,
     JSON.stringify(
@@ -533,7 +546,7 @@ test("setAutoRefresh persists per provider under the plugin's options and status
 
 test("setAutoRefresh without a plugin entry stays session-only and says so", async () => {
   const directory = await tempDir()
-  await fs.writeFile(path.join(directory, "opencode.jsonc"), JSON.stringify({ providers: { proxy: { settings: { baseURL: fixture.baseURL } } } }, null, 2))
+  await fs.writeFile(configFile(directory), JSON.stringify({ providers: { proxy: { settings: { baseURL: fixture.baseURL } } } }, null, 2))
   const host = createHost({ directory, configFromFile: true })
   host.options = {}
   const cleanup = await plugin.setup(host)
@@ -544,7 +557,7 @@ test("setAutoRefresh without a plugin entry stays session-only and says so", asy
     assert.equal(result.persisted, false, "the config does not declare the plugin")
     assert.equal("configPath" in result, false)
     assert.match(result.message, /Session only/)
-    const saved = JSON.parse(await fs.readFile(path.join(directory, "opencode.jsonc"), "utf8"))
+    const saved = JSON.parse(await fs.readFile(configFile(directory), "utf8"))
     assert.equal(saved.plugins, undefined, "no plugin registration is invented")
     const status = await rpc(host).status({})
     assert.equal(status.providers.find((p) => p.id === "proxy").autoRefresh, true, "session override still applies")
@@ -555,7 +568,7 @@ test("setAutoRefresh without a plugin entry stays session-only and says so", asy
 
 test("setAutoRefresh accepts string plugin entries (converted in place) and rejects malformed/unknown input", async () => {
   const directory = await tempDir()
-  const configPath = path.join(directory, "opencode.jsonc")
+  const configPath = configFile(directory)
   await fs.writeFile(
     configPath,
     ['{', `  "plugins": ["@plangto/opencode_fc_additionals_v2@1.0.2"],`, `  "providers": { "proxy": { "settings": { "baseURL": "${fixture.baseURL}" } } }`, '}'].join("\n"),
@@ -808,21 +821,26 @@ test("integration transform registers key and legacy env methods for managed pro
 test("add-provider via RPC: discovers with the key, persists secret-free config, stores key via integration", async () => {
   fixture.state.requireKey = "sk-test-added-key"
   const directory = await tempDir()
-  await fs.writeFile(path.join(directory, "opencode.jsonc"), '{\n  // keep me\n  "model": "x/y"\n}\n')
+  await fs.writeFile(configFile(directory), '{\n  // keep me\n  "model": "x/y"\n}\n')
   const { host } = await boot({ directory })
   const result = await rpc(host).addProvider({ providerID: "added", baseURL: `${fixture.baseURL}/`, apiKey: "sk-test-added-key" })
   assert.equal(result.ok, true, result.message)
   assert.equal(result.modelCount, 2)
   assert.equal(result.credentialStored, true)
-  assert.equal(result.configPath, path.join(directory, "opencode.jsonc"))
+  assert.equal(result.configPath, configFile(directory))
   assertNoSecret(result, "add result")
 
-  const text = await fs.readFile(path.join(directory, "opencode.jsonc"), "utf8")
+  const text = await fs.readFile(configFile(directory), "utf8")
   assert.match(text, /\/\/ keep me/)
   assert.equal(text.includes("sk-test"), false, "secret never written to config")
   assert.match(text, /"baseURL": "http:\/\/127\.0\.0\.1:\d+\/v1"/)
   assert.match(text, new RegExp(`"package": "${NATIVE.replaceAll("/", "\\/")}"`))
-  assert.deepEqual(await fs.readdir(directory), ["opencode.jsonc"])
+  assert.equal(
+    await fs.stat(path.join(directory, "opencode.jsonc")).then(() => true, () => false),
+    false,
+    "no per-project config is written",
+  )
+  assert.deepEqual(await fs.readdir(path.dirname(configFile(directory))), ["opencode.jsonc"])
 
   assert.deepEqual(host.calls.connectKey, [{ integrationID: "added" }])
   assert.deepEqual(host.stored.added, { type: "key", key: "sk-test-added-key" })
@@ -861,7 +879,7 @@ test("add-provider duplicates require overwrite; overwrite updates in place; inv
     assert.equal(out.code, "invalid")
     assertNoSecret(out)
   }
-  const ids = Object.keys(JSON.parse(await fs.readFile(path.join(directory, "opencode.jsonc"), "utf8")).providers)
+  const ids = Object.keys(JSON.parse(await fs.readFile(configFile(directory), "utf8")).providers)
   assert.deepEqual(ids, ["fresh"])
 })
 
@@ -886,19 +904,19 @@ test("add-provider keeps the secret out of config when the credential store fail
   assert.equal(result.credentialStored, false)
   assert.match(result.warnings[0], /could not be stored/)
   assertNoSecret(result)
-  assert.equal((await fs.readFile(path.join(directory, "opencode.jsonc"), "utf8")).includes("sk-test"), false)
+  assert.equal((await fs.readFile(configFile(directory), "utf8")).includes("sk-test"), false)
 })
 
 test("add-provider tool never accepts API keys and refuses malformed config", async () => {
   const directory = await tempDir()
-  await fs.writeFile(path.join(directory, "opencode.json"), "{ broken")
+  await fs.writeFile(testConfigPath(directory, "opencode.json"), "{ broken")
   const { host } = await boot({ directory })
   const add = tool(host, "add-provider")
   assert.equal("apiKey" in add.input.properties, false)
   assert.equal(add.input.additionalProperties, false)
   const out = await add.execute({ providerID: "x", baseURL: fixture.baseURL, apiKey: "sk-test-tool" }, {})
   assert.match(out.content, /malformed/)
-  assert.equal(await fs.readFile(path.join(directory, "opencode.json"), "utf8"), "{ broken")
+  assert.equal(await fs.readFile(testConfigPath(directory, "opencode.json"), "utf8"), "{ broken")
   assertNoSecret(out.content)
   assert.equal(fixture.state.seenAuth.includes("Bearer sk-test-tool"), false)
 })
@@ -928,7 +946,7 @@ test("concurrent refresh and add calls are serialized without lost updates", asy
   ])
   assert.equal(results[1].ok, true)
   assert.equal(results[2].ok, true)
-  const ids = Object.keys(JSON.parse(await fs.readFile(path.join(directory, "opencode.jsonc"), "utf8")).providers).sort()
+  const ids = Object.keys(JSON.parse(await fs.readFile(configFile(directory), "utf8")).providers).sort()
   assert.deepEqual(ids, ["a1", "a2"])
 })
 

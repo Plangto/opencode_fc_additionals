@@ -4,13 +4,17 @@ This plugin extends OpenCode with dynamic model discovery for OpenAI-compatible 
 
 npm: [`@plangto/opencode_fc_additionals`](https://www.npmjs.com/package/@plangto/opencode_fc_additionals) (OpenCode V1) · [`@plangto/opencode_fc_additionals_v2`](https://www.npmjs.com/package/@plangto/opencode_fc_additionals_v2) (OpenCode V2)
 
-> **OpenCode V2:** this package targets OpenCode V1. For OpenCode V2 (`2.0.21`) install
+> **OpenCode V2:** this package targets OpenCode V1. For OpenCode V2 (`2.6.4`, with Desktop GUI support) install
 > [`@plangto/opencode_fc_additionals_v2`](https://github.com/Plangto/opencode_fc_additionals/blob/main/packages/v2/README.md) instead:
 >
 > | OpenCode | Package | Config |
 > |---|---|---|
 > | V1 (`>=1.14`) | `@plangto/opencode_fc_additionals` (this package) | `"plugin"`, `provider.<id>.options.baseURL` |
-> | V2 (`2.0.21`) | `@plangto/opencode_fc_additionals_v2` | `"plugins"`, `providers.<id>.settings.baseURL` |
+> | V2 (`2.6.4`) | `@plangto/opencode_fc_additionals_v2` (`1.3.x`) | `"plugins"`, `providers.<id>.settings.baseURL` |
+>
+> **Global config:** both tracks save providers (and V2 plugin options) in your global
+> `~/.config/opencode/opencode.json(c)` so every project shares them. Nothing is written to a
+> project's `opencode.json(c)`.
 
 ## Features
 
@@ -37,6 +41,9 @@ Open `/providers` (palette: "Providers+ - providers & models", grouped under `op
 - Adding model IDs asks for the OpenCode model type (`chat` default, or `decision`, `image`, `video`, `realtime`, `embedding`, `transcription`); the type is persisted on the config model entry and non-chat types are badged in the detail view
 - Choosing a model with configurable thinking opens a thinking level/effort picker the first time, saves the choice per provider/model, and preselects it when reopened; models without thinking options show an info message
 - Keyboard: `enter` open/select, `a` add provider, `m` add model IDs, `t` auto refresh, `r` refresh all / reload provider, `←` back, `esc` close
+
+#### 5b. `Providers+` Desktop GUI (V2, OpenCode 2.6.4)
+The V2 package also ships an OpenCode Desktop GUI part (`./gui-experimental`, contract `1.22`). It loads from the same `plugins` entry as the server and TUI — no extra install step. `Providers+` appears as a session side panel, a Settings page, a titlebar button, a command palette entry and the `/providers` slash command. It offers the provider list with a per-provider refresh icon, model metadata, add-provider/add-model flows, named accounts (add, switch, delete), delete provider, thinking level picker, refresh and 5-hour auto refresh over the server RPC. **Refresh all** also reloads status.
 
 ### 6. `/add-model` Slash Command (V1 TUI) - Manual Model IDs
 Add model IDs **per provider** by hand, for endpoints that do not list every model they serve:
@@ -75,7 +82,7 @@ or add it to the `plugin` array of `opencode.json(c)`:
 }
 ```
 
-### OpenCode V2 (`2.0.21`): `@plangto/opencode_fc_additionals_v2`
+### OpenCode V2 (`2.6.4`): `@plangto/opencode_fc_additionals_v2`
 
 ```bash
 opencode plugin add @plangto/opencode_fc_additionals_v2
@@ -98,18 +105,24 @@ npm ci --ignore-scripts
 npm run build
 ```
 
-Then point `plugins` at the built `dist/v2` directory using its absolute path (a directory, not a
-file; OpenCode V2 loads `server.js`, `tui.js` and `rpc.js` from it):
+Then point `plugins` at the `packages/v2` package directory using its absolute path (a directory,
+not a file): OpenCode V2 loads the server, TUI and RPC parts from `dist/v2` plus the Desktop GUI
+part from `gui/plugin.toml` through the package's exports. Pointing directly at `dist/v2` loads
+only the server/TUI/RPC parts, not the GUI.
 
 ```jsonc
 {
-  "plugins": ["file:///absolute/path/to/opencode_fc_additionals/packages/v2/dist/v2"]
+  "plugins": ["file:///absolute/path/to/opencode_fc_additionals/packages/v2"]
 }
 ```
 
 See the [V2 README](https://github.com/Plangto/opencode_fc_additionals/blob/main/packages/v2/README.md) for V2 configuration (`providers.<id>.settings.baseURL`).
 
 ## Configuration
+
+> Provider entries from the TUI, GUI and agent tools are saved to the global config
+> `~/.config/opencode/opencode.json(c)` (`$OPENCODE_CONFIG_DIR` overrides the directory). V1 writes
+> `provider.<id>`; V2 writes `providers.<id>` and plugin options under its `plugins` entry.
 
 ### Adding a Provider via TUI (V1)
 Run `/add-provider` in the OpenCode TUI and follow the interactive prompts. Choose the API style when prompted (OpenAI-compatible or Anthropic Messages). The provider will be added with `dynamic: true` so models are discovered automatically on each startup.

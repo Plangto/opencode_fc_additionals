@@ -9,7 +9,7 @@ import path from "node:path"
 import { syncBuiltinESMExports } from "node:module"
 import plugin from "../../packages/v2/dist/v2/server.js"
 import { clearModelsDevCache } from "../../packages/v2/dist/v2/discover.js"
-import { createHost, settle, startFixture, stubModelsDev, tempDir, until } from "./helpers.mjs"
+import { createHost, settle, startFixture, stubModelsDev, tempDir, testConfigPath, until } from "./helpers.mjs"
 
 const NATIVE = "@opencode/ai/providers/openai-compatible"
 const KEY = "fake-pass5-key-012345"
@@ -29,7 +29,7 @@ afterEach(async () => {
 })
 
 const rpc = (host) => host.rpcs.at(-1).handlers
-const configFile = (directory) => path.join(directory, "opencode.jsonc")
+const configFile = (directory) => testConfigPath(directory, "opencode.jsonc")
 const readSaved = async (directory) => JSON.parse(await fs.readFile(configFile(directory), "utf8"))
 const managed = async (host, id) => (await rpc(host).status({})).providers.some((p) => p.id === id)
 // Injected/discovered inventory retirement is observed on the host's model records: a config

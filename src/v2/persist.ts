@@ -1,15 +1,33 @@
 import * as fs from "node:fs/promises"
 import { readFileSync, readlinkSync } from "node:fs"
-import { hostname } from "node:os"
+import { homedir, hostname } from "node:os"
 import * as path from "node:path"
 import { randomBytes } from "node:crypto"
 import { SafeError } from "./secure.js"
 import type { ModelType } from "./rpc.js"
 import { applyEdits, modify, parse, printParseErrorCode, type ParseError } from "jsonc-parser"
 
-/** V2 project config names, in the order OpenCode prefers when both exist (`.jsonc` wins). */
+/** V2 config names, in the order OpenCode prefers when both exist (`.jsonc` wins). */
 export const CONFIG_NAMES = ["opencode.jsonc", "opencode.json"] as const
 const DEFAULT_CONFIG_NAME = "opencode.jsonc"
+
+/**
+ * Global OpenCode config directory shared by all projects: `~/.config/opencode`
+ * (or `$OPENCODE_CONFIG_DIR`, or `$XDG_CONFIG_HOME/opencode`). On Windows this is
+ * `%USERPROFILE%\.config\opencode`, matching OpenCode itself.
+ */
+export function resolveGlobalConfigDir(): string {
+  const override = process.env.OPENCODE_CONFIG_DIR?.trim()
+  if (override) {
+    const expanded = override === "~" || override.startsWith("~/") || override.startsWith("~\\")
+      ? path.join(homedir(), override.slice(1))
+      : override
+    return path.resolve(expanded)
+  }
+  const xdg = process.env.XDG_CONFIG_HOME?.trim()
+  const base = xdg ? path.resolve(xdg) : path.join(homedir(), ".config")
+  return path.join(base, "opencode")
+}
 
 export class ConfigError extends SafeError {
   constructor(
@@ -266,13 +284,19 @@ async function exists(file: string): Promise<boolean> {
   }
 }
 
-/** Resolves the project config file this plugin owns writes to: `<directory>/opencode.json(c)`. */
+/** Resolves the config file in `directory`: `<directory>/opencode.json(c)`. */
 export async function resolveConfigPath(directory: string): Promise<{ path: string; exists: boolean }> {
   if (!path.isAbsolute(directory)) throw new ConfigError("Location directory must be absolute", "invalid")
+  let emptyFallback: string | undefined
   for (const name of CONFIG_NAMES) {
     const candidate = path.join(directory, name)
-    if (await exists(candidate)) return { path: candidate, exists: true }
+    if (!(await exists(candidate))) continue
+    // A stray empty file next to a populated config should not capture writes.
+    const text = await fs.readFile(candidate, "utf8").catch(() => "")
+    if (text.trim().length > 0) return { path: candidate, exists: true }
+    if (emptyFallback === undefined) emptyFallback = candidate
   }
+  if (emptyFallback !== undefined) return { path: emptyFallback, exists: true }
   return { path: path.join(directory, DEFAULT_CONFIG_NAME), exists: false }
 }
 
@@ -281,14 +305,16 @@ async function canonicalTarget(directory: string): Promise<{ path: string; canon
   const target = await resolveConfigPath(directory)
   try {
     if (target.exists) return { ...target, canonical: await fs.realpath(target.path) }
+    await fs.mkdir(directory, { recursive: true })
     return { ...target, canonical: path.join(await fs.realpath(directory), path.basename(target.path)) }
   } catch {
-    throw new ConfigError(`Project directory ${directory} is not accessible`, "invalid")
+    throw new ConfigError(`Config directory ${directory} is not accessible`, "invalid")
   }
 }
 
 /** Parses JSONC strictly: any syntax error, or a non-object root, is a hard failure. */
 export function parseConfig(text: string, file: string): Record<string, unknown> {
+  if (text.trim().length === 0) return {}
   const errors: ParseError[] = []
   const value = parse(text, errors, { allowTrailingComma: true, disallowComments: false })
   if (errors.length > 0) {
@@ -304,7 +330,44 @@ export function parseConfig(text: string, file: string): Record<string, unknown>
   return value as Record<string, unknown>
 }
 
-/** `providers` of the project config (empty when there is no config). */
+/** `providers` of the given OpenCode config directory (empty when there is no config). */
+/**
+ * Synchronous, best-effort view of which providers declare explicit models in the global
+ * config file. Used by provider transforms to tell config-owned models from models OpenCode
+ * or an earlier discovery already attached to a provider.
+ */
+export function readConfiguredModelsSync(directory: string): Map<string, "empty" | "explicit"> {
+  const result = new Map<string, "empty" | "explicit">()
+  if (!path.isAbsolute(directory)) return result
+  for (const name of CONFIG_NAMES) {
+    const file = path.join(directory, name)
+    let text: string
+    try {
+      text = readFileSync(file, "utf8")
+    } catch {
+      continue
+    }
+    if (text.trim().length === 0) continue
+    let config: Record<string, unknown>
+    try {
+      config = parseConfig(text, file)
+    } catch {
+      continue
+    }
+    const providers = config.providers
+    if (!isRecord(providers)) return result
+    for (const [id, entry] of Object.entries(providers)) {
+      if (!isRecord(entry)) continue
+      const models = entry.models
+      // Only an explicit `models` map is decisive: `{}` keeps dynamic discovery on, while a
+      // missing map falls back to the host record (another config layer may own the models).
+      if (isRecord(models)) result.set(id, Object.keys(models).length > 0 ? "explicit" : "empty")
+    }
+    return result
+  }
+  return result
+}
+
 export async function readProviders(directory: string): Promise<Record<string, unknown>> {
   const target = await resolveConfigPath(directory)
   if (!target.exists) return {}
@@ -439,6 +502,63 @@ export async function persistProvider(
     if (outcome) return outcome
   }
   throw new ConfigError(`Config ${directory} kept changing while saving; nothing was overwritten. Try again.`, "conflict")
+}
+
+/** Removes `providers.<id>` from the global OpenCode config, preserving comments and other entries. */
+export async function removeProvider(
+  directory: string,
+  providerID: string,
+  options: {
+    readonly signal?: AbortSignal
+    /** Test seam: how long to wait for a live lock owner (default 10 s). */
+    readonly lockTimeout?: number
+  } = {},
+): Promise<{ readonly path: string }> {
+  if (!path.isAbsolute(directory)) throw new ConfigError("Location directory must be absolute", "invalid")
+  for (let attempt = 0; attempt < MAX_ATTEMPTS; attempt++) {
+    throwIfAborted(options.signal)
+    const target = await canonicalTarget(directory)
+    const sameTarget = async () => {
+      const again = await canonicalTarget(directory)
+      return again.path === target.path && again.canonical === target.canonical && again.exists === target.exists
+    }
+    const outcome = await withLock(target.canonical, () =>
+      withFileLock(target.canonical, options.signal, options.lockTimeout ?? LOCK_TIMEOUT, async (held) => {
+        if (!(await sameTarget())) return undefined
+        const original = target.exists ? await fs.readFile(target.canonical, "utf8") : undefined
+        if (original === undefined) throw new ConfigError(`Provider '${providerID}' does not exist in ${target.path}`, "invalid")
+        const next = editRemoveProvider(original, target.path, providerID)
+        const precommit = async () => {
+          await held.verify()
+          if (!(await sameTarget())) throw new Conflict()
+        }
+        try {
+          await atomicWrite(target.canonical, next, original, options.signal, undefined, precommit)
+        } catch (error) {
+          if (error instanceof Conflict) return undefined
+          throw error
+        }
+        return { path: target.path }
+      }),
+    )
+    if (outcome) return outcome
+  }
+  throw new ConfigError(`Config ${directory} kept changing while saving; nothing was overwritten. Try again.`, "conflict")
+}
+
+function editRemoveProvider(text: string, file: string, providerID: string): string {
+  const config = parseConfig(text, file)
+  const providers = config.providers
+  if (providers !== undefined && (typeof providers !== "object" || providers === null || Array.isArray(providers))) {
+    throw new ConfigError(`Refusing to modify ${file}: "providers" must be an object`, "malformed")
+  }
+  const existing = (providers as Record<string, unknown> | undefined)?.[providerID]
+  if (existing === undefined) {
+    throw new ConfigError(`Provider '${providerID}' does not exist in ${file}`, "invalid")
+  }
+  const next = applyEdits(text, modify(text, ["providers", providerID], undefined, FORMAT))
+  parseConfig(next, file)
+  return next.endsWith("\n") ? next : `${next}\n`
 }
 
 function edit(
@@ -627,15 +747,35 @@ function nestedValue(keys: readonly string[], value: unknown): unknown {
 }
 
 /**
- * Writes `plugins[<entry>].options.providers.<id>.<rest...> = value` into the project
- * config. The last `plugins` entry that declares one of this plugin's packages is the
- * effective one (OpenCode resolves later entries over earlier ones); an object entry is
- * updated in place and a string entry is converted to an object entry carrying the option.
- * When the config does not declare this plugin at all, nothing is written (`persisted: false`)
- * — creating a second registration here could override options the user configured elsewhere
- * (e.g. in the global config).
+ * Writes plugin-owned options to the global config when it declares this plugin (the normal
+ * setup); otherwise falls back to the project config when that declares it. The last `plugins`
+ * entry that declares one of this plugin's packages is the effective one (OpenCode resolves
+ * later entries over earlier ones); an object entry is updated in place and a string entry is
+ * converted to an object entry carrying the option. When neither config declares this plugin
+ * at all, nothing is written (`persisted: false`) — creating a second registration could
+ * override options the user configured elsewhere.
  */
 async function persistPluginOption(
+  projectDirectory: string,
+  providerID: string,
+  rest: readonly string[],
+  value: unknown,
+  options: {
+    readonly signal?: AbortSignal
+    /** Test seam: how long to wait for a live lock owner (default 10 s). */
+    readonly lockTimeout?: number
+  } = {},
+): Promise<PluginOptionPersistResult> {
+  if (!path.isAbsolute(projectDirectory)) throw new ConfigError("Location directory must be absolute", "invalid")
+  const globalDirectory = resolveGlobalConfigDir()
+  const globalResult = await persistPluginOptionIn(globalDirectory, providerID, rest, value, options)
+  if (globalResult.persisted) return globalResult
+  if (path.resolve(projectDirectory) === path.resolve(globalDirectory)) return globalResult
+  const projectResult = await persistPluginOptionIn(projectDirectory, providerID, rest, value, options)
+  return projectResult.persisted ? projectResult : globalResult
+}
+
+async function persistPluginOptionIn(
   directory: string,
   providerID: string,
   rest: readonly string[],
@@ -682,8 +822,9 @@ async function persistPluginOption(
 }
 
 /**
- * Writes `plugins[<entry>].options.providers.<id>.autoRefresh = enabled` into the project
- * config, so the per-provider auto refresh survives restarts.
+ * Writes `plugins[<entry>].options.providers.<id>.autoRefresh = enabled` into the global
+ * config (or the project config when only it declares the plugin), so the per-provider auto
+ * refresh survives restarts.
  */
 export async function persistAutoRefresh(
   directory: string,
@@ -699,8 +840,9 @@ export async function persistAutoRefresh(
 }
 
 /**
- * Writes `plugins[<entry>].options.providers.<id>.models.<modelID>.thinking` into the project
- * config, so a model's thinking/effort choice survives restarts.
+ * Writes `plugins[<entry>].options.providers.<id>.models.<modelID>.thinking` into the global
+ * config (or the project config when only it declares the plugin), so a model's thinking/effort
+ * choice survives restarts.
  */
 export async function persistModelThinking(
   directory: string,

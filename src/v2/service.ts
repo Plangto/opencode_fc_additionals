@@ -5,11 +5,11 @@ import type { ModelEditor } from "@opencode/plugin/promise/model"
 import { clearModelsDevCache, discoverAndEnrich, enrichManualModel, type ApiStyle, type DisplayStyle, type EnrichedModel } from "./discover.js"
 import { applyNativeModel, applyThinkingPreference, toNativeModel, toNativeModels, type NativeModel, type ThinkingPreference } from "./model.js"
 import type { PluginOptions, ModelOptions, ProviderOptions } from "./options.js"
-import { ConfigError, persistAutoRefresh, persistManualModels, persistModelThinking, persistProvider, readProviders, type PersistedModel } from "./persist.js"
-import { MODEL_TYPES, isModelType, type AddModelResult, type AddProviderResult, type ModelDetail, type ModelType, type ProviderStatus, type RefreshResult, type SetAutoRefreshResult, type SetModelThinkingInput, type SetModelThinkingResult } from "./rpc.js"
+import { ConfigError, persistAutoRefresh, persistManualModels, persistModelThinking, persistProvider, readConfiguredModelsSync, readProviders, removeProvider as removeProviderFromConfig, resolveGlobalConfigDir, type PersistedModel } from "./persist.js"
+import { MODEL_TYPES, isModelType, type AddAccountInput, type AddModelResult, type AddProviderResult, type ManageResult, type ModelDetail, type ModelType, type ProviderAccount, type ProviderStatus, type RefreshResult, type RemoveAccountInput, type RemoveProviderInput, type SetAutoRefreshResult, type SetModelThinkingInput, type SetModelThinkingResult, type SwitchAccountInput } from "./rpc.js"
 import { CancelledError, SafeError, checkBaseURL, displayURL, fingerprint, isHttpUrl, safeMessage, urlSecrets } from "./secure.js"
 
-export type { AddModelResult, AddProviderResult, ProviderStatus, RefreshResult, SetAutoRefreshInput, SetAutoRefreshResult, SetModelThinkingInput, SetModelThinkingResult } from "./rpc.js"
+export type { AddAccountInput, AddModelResult, AddProviderResult, ManageResult, ProviderAccount, ProviderStatus, RefreshResult, RemoveAccountInput, RemoveProviderInput, SetAutoRefreshInput, SetAutoRefreshResult, SetModelThinkingInput, SetModelThinkingResult, SwitchAccountInput } from "./rpc.js"
 
 export const NATIVE_PACKAGE = "@opencode/ai/providers/openai-compatible"
 /** Native Anthropic Messages-style package: same discovery, different wire protocol. */
@@ -45,7 +45,14 @@ export interface ServiceRuntime {
   readonly autoRefreshMs?: number
 }
 
-export type Host = Pick<Plugin.Context, "location" | "provider" | "integration" | "model"> & Partial<Pick<Plugin.Context, "event">>
+export type Host = Pick<Plugin.Context, "location" | "provider" | "integration" | "model"> &
+  Partial<Pick<Plugin.Context, "event" | "storage">> & {
+    /** Available in OpenCode 2.6.x; `remove` is a future-compatible hook (absent in 2.6.4). */
+    readonly credential?: {
+      activate(input: { readonly credentialID: string }): Promise<void>
+      remove?(input: { readonly credentialID: string }): Promise<void>
+    }
+  }
 
 /**
  * Who is asking. `user`: an interactive RPC client (TUI wizard), which is trusted to
@@ -236,6 +243,9 @@ export function createService(host: Host, options: PluginOptions, runtime: Servi
   let ownershipStale = false
   // Folds that happen while this plugin reloads the host are its own; others are external.
   let selfReloads = 0
+  // True when a provider disappeared on a fold while the host still held injected models;
+  // the next refresh/action reloads the host without stale injections before returning.
+  let hostFoldStale = false
 
   const lifetime = new AbortController()
   let queue: Promise<unknown> = Promise.resolve()
@@ -243,6 +253,11 @@ export function createService(host: Host, options: PluginOptions, runtime: Servi
   let flags: Reconcile = { reload: false, discover: false, verify: false, pending: false, ownership: false }
   let timer: ReturnType<typeof setTimeout> | undefined
   let followUp: ReturnType<typeof setTimeout> | undefined
+  // Secret-free account metadata cached for synchronous status(); refreshed during reconcile/RPC.
+  let accountCache = new Map<string, readonly ProviderAccount[]>()
+  // Account removals hidden locally when OpenCode's plugin API cannot delete credentials.
+  const localHiddenAccounts = new Set<string>()
+  const HIDDEN_ACCOUNTS_KEY = "hiddenAccounts"
   // One timer per provider with `autoRefresh: true`; never a global poll.
   const autoTimers = new Map<string, ReturnType<typeof setTimeout>>()
 
@@ -284,6 +299,10 @@ export function createService(host: Host, options: PluginOptions, runtime: Servi
   function selectCandidates(records: readonly ProviderRecord[]) {
     const next = new Map<string, Candidate>()
     const known = new Map<string, Fact>()
+    // Config models only opt a provider out when the global config actually declares them;
+    // `models: {}` (or no models key) means a provider stays eligible even if OpenCode already
+    // carries models for it (for example from an earlier discovery or its own catalog).
+    const configuredModels = readConfiguredModelsSync(resolveGlobalConfigDir())
     for (const record of records) {
       const id = record.provider.id as string
       // OpenCode 2.5's built-in catalog registers hundreds of providers as `auto` (and disabled
@@ -308,8 +327,12 @@ export function createService(host: Host, options: PluginOptions, runtime: Servi
       if (!COMPATIBLE_PACKAGES.has(record.provider.package ?? "")) continue
       if (opt?.discover !== true) {
         if (NATIVE_DISCOVERY.has(id)) continue
-        // Source models (catalog or explicit config models) mean the user owns the inventory.
-        if (explicitModels(id, record)) continue
+        // Explicit config models (or source models from another config layer) mean the user
+        // owns the inventory. A provider with an empty models map in the global config file
+        // stays eligible even when the host already has models attached to it.
+        const configured = configuredModels.get(id)
+        const ownsInventory = configured === "explicit" ? true : configured === "empty" ? false : explicitModels(id, record)
+        if (ownsInventory) continue
       }
       next.set(id, {
         id,
@@ -391,6 +414,97 @@ export function createService(host: Host, options: PluginOptions, runtime: Servi
     const ids = new Set([...candidates.keys(), ...pending.keys()])
     for (const [id, fact] of facts) if (fact.baseURL && !fact.linked) ids.add(id)
     return [...ids].sort()
+  }
+
+  async function hiddenAccountIds(): Promise<Set<string>> {
+    const hidden = new Set<string>(localHiddenAccounts)
+    try {
+      const value = await host.storage?.get(HIDDEN_ACCOUNTS_KEY)
+      if (Array.isArray(value)) for (const item of value) if (typeof item === "string") hidden.add(item)
+    } catch {
+      // Storage is optional; local state still hides the account for this session.
+    }
+    return hidden
+  }
+
+  async function hideAccount(credentialID: string): Promise<void> {
+    localHiddenAccounts.add(credentialID)
+    const hidden = await hiddenAccountIds()
+    hidden.add(credentialID)
+    try {
+      await host.storage?.set(HIDDEN_ACCOUNTS_KEY, [...hidden])
+    } catch {
+      // In-memory hiding still works when storage is unavailable.
+    }
+  }
+
+  function accountMethod(raw: unknown): ProviderAccount["method"] {
+    return raw === "oauth" || raw === "external" || raw === "env" ? raw : "key"
+  }
+
+  /** Lists stored accounts for the provider's integration, without secrets. */
+  async function listAccounts(integrationID: string): Promise<ProviderAccount[]> {
+    const hidden = await hiddenAccountIds()
+    let info: unknown
+    try {
+      const result = await host.integration.get({ integrationID })
+      info = isRecord(result) && isRecord(result.data) ? result.data : result
+    } catch {
+      return []
+    }
+    const connections = isRecord(info) && Array.isArray(info.connections) ? info.connections : []
+    let activeConnection: unknown
+    try {
+      activeConnection = await host.integration.connection.active(integrationID)
+    } catch {
+      activeConnection = undefined
+    }
+    const activeID =
+      isRecord(activeConnection) && activeConnection.type === "credential" && typeof activeConnection.id === "string"
+        ? activeConnection.id
+        : undefined
+    const activeEnv =
+      isRecord(activeConnection) && activeConnection.type === "env" && typeof activeConnection.name === "string"
+        ? activeConnection.name
+        : undefined
+    const accounts: ProviderAccount[] = []
+    const seen = new Set<string>()
+    for (const connection of connections) {
+      if (!isRecord(connection)) continue
+      if (connection.type === "credential" && typeof connection.id === "string") {
+        if (hidden.has(connection.id) || seen.has(connection.id)) continue
+        seen.add(connection.id)
+        const method = accountMethod(connection.method)
+        const label = typeof connection.label === "string" && connection.label.trim() ? connection.label.trim() : "API key"
+        accounts.push({
+          id: connection.id,
+          label,
+          method: method === "env" ? "key" : method,
+          active: activeID === connection.id,
+        })
+      } else if (connection.type === "env" && typeof connection.name === "string") {
+        const active = activeEnv === connection.name
+        if (!active && !process.env[connection.name]) continue
+        const id = `env:${connection.name}`
+        if (seen.has(id)) continue
+        seen.add(id)
+        accounts.push({ id, label: `Environment: ${connection.name}`, method: "env", active })
+      }
+    }
+    return accounts
+  }
+
+  function integrationIdOf(id: string): string {
+    return candidates.get(id)?.integrationID ?? facts.get(id)?.integrationID ?? id
+  }
+
+  async function refreshAccountCache(): Promise<void> {
+    const next = new Map<string, readonly ProviderAccount[]>()
+    for (const id of statusProviderIds()) {
+      const accounts = await listAccounts(integrationIdOf(id))
+      if (accounts.length > 0) next.set(id, accounts)
+    }
+    accountCache = next
   }
 
   function detailFromInfo(model: {
@@ -501,8 +615,10 @@ export function createService(host: Host, options: PluginOptions, runtime: Servi
         const now = next.get(id)
         if (now && now.source === before.source) continue
         // Removed, ineligible, or a different source (URL, package, integration): never reuse.
+        const hadInventory = inventory.has(id)
         if (pending.has(id)) retirePending(id)
         else drop(id)
+        if (!now && hadInventory) hostFoldStale = true
         if (prepared.get(id)?.source !== now?.source) prepared.delete(id)
         patch.reload = true
       }
@@ -600,6 +716,7 @@ export function createService(host: Host, options: PluginOptions, runtime: Servi
 
   async function reloadHost(signal: AbortSignal) {
     checkpoint(signal)
+    hostFoldStale = false
     await withSelfReload(async () => {
       await host.integration.reload()
       checkpoint(signal)
@@ -626,13 +743,13 @@ export function createService(host: Host, options: PluginOptions, runtime: Servi
   }
 
   /**
-   * Session additions are retired as soon as the authoritative project config no longer
+   * Session additions are retired as soon as the authoritative global config no longer
    * contains exactly what was written (deleted, other URL/package, explicit models).
    */
   async function checkPendingConfig(signal: AbortSignal): Promise<boolean> {
     let file: Record<string, unknown>
     try {
-      file = await readProviders(host.location.directory)
+      file = await readProviders(resolveGlobalConfigDir())
     } catch {
       return false // Malformed mid-edit: decide on the next fold.
     }
@@ -816,6 +933,7 @@ export function createService(host: Host, options: PluginOptions, runtime: Servi
       const baseURL = candidates.get(id)?.baseURL ?? pending.get(id)?.baseURL ?? facts.get(id)?.baseURL ?? ""
       const error = lastErrors.get(id)
       const modelDetails = statusModelDetails(id)
+      const accounts = accountCache.get(id)
       return {
         id,
         baseURL: baseURL ? displayURL(baseURL) : "",
@@ -826,6 +944,7 @@ export function createService(host: Host, options: PluginOptions, runtime: Servi
         ...(error !== undefined ? { lastError: error } : {}),
         ...(pending.has(id) ? { pending: true } : {}),
         ...(providerOptions(options, optionOverrides, id)?.autoRefresh === true ? { autoRefresh: true } : {}),
+        ...(accounts && accounts.length > 0 ? { accounts } : {}),
       }
     })
   }
@@ -871,6 +990,7 @@ export function createService(host: Host, options: PluginOptions, runtime: Servi
     // An explicit refresh always re-establishes config ownership (deterministic recovery path).
     if (!input.unattempted && needsOwnershipProbe()) ownershipStale = true
     await ensureOwnership(signal)
+    if (hostFoldStale) await reloadHost(signal)
     const selected = [...candidates.values()].filter(
       (c) =>
         (!input.providerID || c.id === input.providerID) &&
@@ -936,6 +1056,7 @@ export function createService(host: Host, options: PluginOptions, runtime: Servi
     }
 
     if (changed) await reloadHost(signal)
+    await refreshAccountCache()
     return { providerCount: selected.length, totalModels, failures, updatedProviderIds: updated, warnings, errors, providers: status() }
   }
 
@@ -1026,7 +1147,8 @@ export function createService(host: Host, options: PluginOptions, runtime: Servi
 
     await ensureObserved(signal)
     await ensureOwnership(signal)
-    const directory = host.location.directory
+    // Providers are written to the global OpenCode config shared by all projects.
+    const directory = resolveGlobalConfigDir()
     let file: Record<string, unknown>
     try {
       file = await readProviders(directory)
@@ -1363,6 +1485,260 @@ export function createService(host: Host, options: PluginOptions, runtime: Servi
     )
   }
 
+  function accountTarget(id: string): CredentialTarget | undefined {
+    const candidate = candidates.get(id)
+    if (candidate) {
+      return { id, integrationID: candidate.integrationID, ...(candidate.settingsKey ? { settingsKey: candidate.settingsKey } : {}) }
+    }
+    if (pending.has(id)) return { id, integrationID: id }
+    const fact = facts.get(id)
+    if (fact && fact.baseURL && !fact.linked) {
+      return { id, integrationID: fact.integrationID, ...(fact.settingsKey ? { settingsKey: fact.settingsKey } : {}) }
+    }
+    return undefined
+  }
+
+  async function addAccountLocked(input: AddAccountInput, signal: AbortSignal): Promise<ManageResult> {
+    const idError = validateProviderId(input.providerID)
+    if (idError) return { ok: false, code: "invalid", message: idError }
+    const id = input.providerID
+    const label = input.label.trim()
+    if (!label || label.length > 64) {
+      return { ok: false, code: "invalid", message: "Account name must be 1 to 64 characters." }
+    }
+    if (!input.apiKey.trim()) return { ok: false, code: "invalid", message: "API key is required for an account." }
+    await ensureObserved(signal)
+    await ensureOwnership(signal)
+    const target = accountTarget(id)
+    if (!target) return { ok: false, code: "invalid", message: `Provider '${id}' is not a configured dynamic provider.` }
+    checkpoint(signal)
+    try {
+      await host.integration.connect.key({ integrationID: target.integrationID, key: input.apiKey.trim(), label })
+    } catch (error) {
+      return {
+        ok: false,
+        code: "credential_error",
+        message: `Could not save the API key for '${id}': ${safeMessage(error, [input.apiKey])}`,
+      }
+    }
+    checkpoint(signal)
+    const result = await refreshLocked({ providerID: id, clearCache: true }, signal)
+    await refreshAccountCache()
+    const accounts = accountCache.get(id) ?? []
+    const failure = result.failures > 0 ? result.errors[0] : undefined
+    return {
+      ok: true,
+      providerID: id,
+      message: failure
+        ? `Account '${label}' added to '${id}' and selected, but model reload failed: ${failure}`
+        : `Account '${label}' added to '${id}' and selected.`,
+      accounts,
+    }
+  }
+
+  function addAccount(input: AddAccountInput, call: CallOptions = {}): Promise<ManageResult> {
+    const signal = link(call.signal)
+    return serialize(
+      signal,
+      () => addAccountLocked(input, signal),
+      () => ({ ok: false, code: "cancelled", message: "Cancelled: the request was aborted or the plugin was unloaded. Nothing was changed." }),
+    )
+  }
+
+  async function switchAccountLocked(input: SwitchAccountInput, signal: AbortSignal): Promise<ManageResult> {
+    const idError = validateProviderId(input.providerID)
+    if (idError) return { ok: false, code: "invalid", message: idError }
+    const id = input.providerID
+    const accountID = input.accountID.trim()
+    if (!accountID) return { ok: false, code: "invalid", message: "Account ID is required." }
+    await ensureObserved(signal)
+    await ensureOwnership(signal)
+    const target = accountTarget(id)
+    if (!target) return { ok: false, code: "invalid", message: `Provider '${id}' is not a configured dynamic provider.` }
+    checkpoint(signal)
+    const accounts = await listAccounts(target.integrationID)
+    const account = accounts.find((item) => item.id === accountID)
+    if (!account) return { ok: false, code: "invalid", message: `Account '${accountID}' was not found for '${id}'.` }
+    if (account.method === "env") {
+      return { ok: false, code: "invalid", message: "Environment accounts are set by environment variables and cannot be selected here." }
+    }
+    if (account.active) {
+      return { ok: true, providerID: id, message: `Account '${account.label}' is already active for '${id}'.`, accounts }
+    }
+    if (!host.credential?.activate) {
+      return { ok: false, code: "credential_error", message: "This OpenCode version does not let plugins switch accounts." }
+    }
+    try {
+      await host.credential.activate({ credentialID: accountID })
+    } catch (error) {
+      return { ok: false, code: "credential_error", message: `Could not switch '${id}' to '${account.label}': ${safeMessage(error)}` }
+    }
+    checkpoint(signal)
+    const result = await refreshLocked({ providerID: id, clearCache: true }, signal)
+    await refreshAccountCache()
+    const updated = accountCache.get(id) ?? []
+    const failure = result.failures > 0 ? result.errors[0] : undefined
+    return {
+      ok: true,
+      providerID: id,
+      message: failure
+        ? `Switched '${id}' to account '${account.label}', but model reload failed: ${failure}`
+        : `Switched '${id}' to account '${account.label}'.`,
+      accounts: updated,
+    }
+  }
+
+  function switchAccount(input: SwitchAccountInput, call: CallOptions = {}): Promise<ManageResult> {
+    const signal = link(call.signal)
+    return serialize(
+      signal,
+      () => switchAccountLocked(input, signal),
+      () => ({ ok: false, code: "cancelled", message: "Cancelled: the request was aborted or the plugin was unloaded. Nothing was changed." }),
+    )
+  }
+
+  async function removeAccountLocked(input: RemoveAccountInput, signal: AbortSignal): Promise<ManageResult> {
+    const idError = validateProviderId(input.providerID)
+    if (idError) return { ok: false, code: "invalid", message: idError }
+    const id = input.providerID
+    const accountID = input.accountID.trim()
+    if (!accountID) return { ok: false, code: "invalid", message: "Account ID is required." }
+    await ensureObserved(signal)
+    await ensureOwnership(signal)
+    const target = accountTarget(id)
+    if (!target) return { ok: false, code: "invalid", message: `Provider '${id}' is not a configured dynamic provider.` }
+    checkpoint(signal)
+    const accounts = await listAccounts(target.integrationID)
+    const account = accounts.find((item) => item.id === accountID)
+    if (!account) return { ok: false, code: "invalid", message: `Account '${accountID}' was not found for '${id}'.` }
+    if (account.method === "env") {
+      return { ok: false, code: "invalid", message: "Environment accounts cannot be removed here. Unset the environment variable instead." }
+    }
+    const credentialAPI = host.credential
+    if (credentialAPI?.remove) {
+      try {
+        await credentialAPI.remove({ credentialID: accountID })
+      } catch (error) {
+        return { ok: false, code: "credential_error", message: `Could not remove account '${account.label}': ${safeMessage(error)}` }
+      }
+      checkpoint(signal)
+      if (account.active) {
+        const result = await refreshLocked({ providerID: id, clearCache: true }, signal)
+        await refreshAccountCache()
+        const failure = result.failures > 0 ? result.errors[0] : undefined
+        return {
+          ok: true,
+          providerID: id,
+          message: failure
+            ? `Account '${account.label}' removed from '${id}', but model reload failed: ${failure}`
+            : `Account '${account.label}' removed from '${id}'.`,
+          accounts: accountCache.get(id) ?? [],
+        }
+      }
+      await refreshAccountCache()
+      return { ok: true, providerID: id, message: `Account '${account.label}' removed from '${id}'.`, accounts: accountCache.get(id) ?? [] }
+    }
+    // OpenCode 2.6.4 exposes only credential activation to plugins, not deletion. Switch
+    // away from an active account first, then hide the removed account from this UI.
+    let switchedTo: string | undefined
+    if (account.active) {
+      const next = accounts.find((item) => item.id !== account.id && item.method !== "env")
+      if (!next) {
+        return {
+          ok: false,
+          code: "invalid",
+          message: `Cannot remove the active account '${account.label}' because it is the only account. Add another account first.`,
+        }
+      }
+      if (!credentialAPI?.activate) {
+        return { ok: false, code: "credential_error", message: "This OpenCode version does not let plugins switch accounts." }
+      }
+      try {
+        await credentialAPI.activate({ credentialID: next.id })
+      } catch (error) {
+        return { ok: false, code: "credential_error", message: `Could not switch '${id}' to '${next.label}': ${safeMessage(error)}` }
+      }
+      switchedTo = next.label
+    }
+    await hideAccount(accountID)
+    checkpoint(signal)
+    let failure: string | undefined
+    if (account.active) {
+      const result = await refreshLocked({ providerID: id, clearCache: true }, signal)
+      failure = result.failures > 0 ? result.errors[0] : undefined
+    }
+    await refreshAccountCache()
+    const switched = switchedTo ? ` and switched to '${switchedTo}'` : ""
+    return {
+      ok: true,
+      providerID: id,
+      message: failure
+        ? `Account '${account.label}' removed from '${id}'${switched}, but model reload failed: ${failure}.`
+        : `Account '${account.label}' removed from '${id}'${switched}.`,
+      accounts: accountCache.get(id) ?? [],
+    }
+  }
+
+  function removeAccount(input: RemoveAccountInput, call: CallOptions = {}): Promise<ManageResult> {
+    const signal = link(call.signal)
+    return serialize(
+      signal,
+      () => removeAccountLocked(input, signal),
+      () => ({ ok: false, code: "cancelled", message: "Cancelled: the request was aborted or the plugin was unloaded. Nothing was changed." }),
+    )
+  }
+
+  async function removeProviderLocked(input: RemoveProviderInput, signal: AbortSignal): Promise<ManageResult> {
+    const idError = validateProviderId(input.providerID)
+    if (idError) return { ok: false, code: "invalid", message: idError }
+    const id = input.providerID
+    await ensureObserved(signal)
+    await ensureOwnership(signal)
+    checkpoint(signal)
+    let configPath: string
+    try {
+      const removed = await removeProviderFromConfig(resolveGlobalConfigDir(), id, { signal })
+      configPath = removed.path
+    } catch (error) {
+      if (error instanceof CancelledError) throw error
+      return {
+        ok: false,
+        code: error instanceof ConfigError && (error.code === "invalid" || error.code === "conflict") ? error.code : "config_error",
+        message: safeMessage(error),
+      }
+    }
+    checkpoint(signal)
+    retirePending(id)
+    drop(id)
+    prepared.delete(id)
+    optionOverrides.delete(id)
+    customModels.delete(id)
+    candidates.delete(id)
+    facts.delete(id)
+    let reloadWarning = ""
+    try {
+      await reloadHost(signal)
+    } catch (error) {
+      if (error instanceof CancelledError) throw error
+      reloadWarning = ` OpenCode reload failed: ${safeMessage(error)}`
+    }
+    await refreshAccountCache()
+    return {
+      ok: true,
+      providerID: id,
+      message: `Provider '${id}' removed from ${configPath}.${reloadWarning}`,
+    }
+  }
+
+  function removeProvider(input: RemoveProviderInput, call: CallOptions = {}): Promise<ManageResult> {
+    const signal = link(call.signal)
+    return serialize(
+      signal,
+      () => removeProviderLocked(input, signal),
+      () => ({ ok: false, code: "cancelled", message: "Cancelled: the request was aborted or the plugin was unloaded. Nothing was changed." }),
+    )
+  }
+
   /**
    * Manually adds model IDs to an existing provider, writing them into the project config
    * (`providers.<id>.models`) enriched with models.dev metadata. Manual models are
@@ -1384,7 +1760,7 @@ export function createService(host: Host, options: PluginOptions, runtime: Servi
 
     await ensureObserved(signal)
     await ensureOwnership(signal)
-    const directory = host.location.directory
+    const directory = resolveGlobalConfigDir()
     let entry: unknown
     try {
       entry = (await readProviders(directory))[id]
@@ -1393,7 +1769,7 @@ export function createService(host: Host, options: PluginOptions, runtime: Servi
     }
     checkpoint(signal)
     if (entry === undefined || !isRecord(entry)) {
-      return { ok: false, code: "invalid", message: `Provider '${id}' does not exist in this project's config. Add it from Providers+ (/providers) first.` }
+      return { ok: false, code: "invalid", message: `Provider '${id}' does not exist in the global OpenCode config. Add it from Providers+ first.` }
     }
 
     const existingModels = isRecord(entry.models) ? Object.keys(entry.models) : []
@@ -1488,7 +1864,7 @@ export function createService(host: Host, options: PluginOptions, runtime: Servi
     const known =
       facts.has(id) || candidates.has(id) || pending.has(id) || inventory.has(id) || lastErrors.has(id)
     if (!known) {
-      return { ok: false, code: "invalid", message: `Provider '${id}' is not a configured dynamic provider in this project.` }
+      return { ok: false, code: "invalid", message: `Provider '${id}' is not a configured dynamic provider.` }
     }
     // Session override first: the toggle works even when persistence is unavailable.
     optionOverrides.set(id, { ...optionOverrides.get(id), autoRefresh: input.enabled })
@@ -1511,8 +1887,8 @@ export function createService(host: Host, options: PluginOptions, runtime: Servi
     const lines = [`Auto refresh ${input.enabled ? "enabled" : "disabled"} for '${id}' (every 5 hours).`]
     if (!persisted) {
       lines.push(
-        "Session only: this project's config does not declare this plugin as an object entry, so the setting was not saved. " +
-          `Use "plugins": [{ "package": "@plangto/opencode_fc_additionals_v2", "options": {} }] to persist per-provider settings.`,
+        "Session only: your OpenCode config does not declare this plugin as an object entry, so the setting was not saved. " +
+          `Add "plugins": [{ "package": "@plangto/opencode_fc_additionals_v2", "options": {} }] to your global opencode.json(c) to persist per-provider settings.`,
       )
     }
     return {
@@ -1616,8 +1992,8 @@ export function createService(host: Host, options: PluginOptions, runtime: Servi
     ]
     if (!persisted) {
       lines.push(
-        "Session only: this project's config does not declare this plugin as an object entry, so the setting was not saved. " +
-          `Use "plugins": [{ "package": "@plangto/opencode_fc_additionals_v2", "options": {} }] to persist per-model settings.`,
+        "Session only: your OpenCode config does not declare this plugin as an object entry, so the setting was not saved. " +
+          `Add "plugins": [{ "package": "@plangto/opencode_fc_additionals_v2", "options": {} }] to your global opencode.json(c) to persist per-model settings.`,
       )
     }
     return {
@@ -1685,6 +2061,10 @@ export function createService(host: Host, options: PluginOptions, runtime: Servi
     refresh,
     addProvider,
     addModel,
+    addAccount,
+    switchAccount,
+    removeAccount,
+    removeProvider,
     setAutoRefresh,
     setModelThinking,
     status,
@@ -1699,7 +2079,14 @@ export function createService(host: Host, options: PluginOptions, runtime: Servi
     /** Status after any in-flight or queued work settles. */
     settledStatus: (call: CallOptions = {}) => {
       const signal = link(call.signal)
-      return serialize(signal, async () => status(), status)
+      return serialize(
+        signal,
+        async () => {
+          await refreshAccountCache()
+          return status()
+        },
+        status,
+      )
     },
     /**
      * Stops admission, aborts in-flight discovery, settles queued callers as cancelled,

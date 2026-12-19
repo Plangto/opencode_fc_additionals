@@ -1,0 +1,913 @@
+import plugin from "@opencode/plugin"
+import ui from "@opencode/ui"
+
+const RPC_ID = "opencode-fc-additionals-v2"
+const MODEL_TYPES = ["chat", "decision", "image", "video", "realtime", "embedding", "transcription"] as const
+
+interface ModelDetail {
+  readonly id: string
+  readonly name: string
+  readonly type?: string
+  readonly context?: number
+  readonly output?: number
+  readonly input?: readonly string[]
+  readonly tools?: boolean
+  readonly reasoning?: boolean
+  readonly thinking?: { readonly toggle: boolean; readonly efforts: readonly string[] }
+  readonly preference?: { readonly enabled: boolean; readonly effort?: string }
+}
+
+interface ProviderAccount {
+  readonly id: string
+  readonly label: string
+  readonly method: string
+  readonly active: boolean
+}
+
+interface ProviderStatus {
+  readonly id: string
+  readonly baseURL: string
+  readonly models: number
+  readonly modelIDs: readonly string[]
+  readonly modelDetails?: readonly ModelDetail[]
+  readonly refreshedAt?: number
+  readonly lastError?: string
+  readonly pending?: boolean
+  readonly autoRefresh?: boolean
+  readonly accounts?: readonly ProviderAccount[]
+}
+
+interface StatusResult {
+  readonly providers: readonly ProviderStatus[]
+}
+
+interface RefreshResult {
+  readonly providerCount: number
+  readonly totalModels: number
+  readonly failures: number
+  readonly updatedProviderIds: readonly string[]
+  readonly warnings: readonly string[]
+  readonly errors: readonly string[]
+}
+
+interface ActionResult {
+  readonly ok: boolean
+  readonly message?: string
+  readonly code?: string
+}
+
+function errorText(error: unknown): string {
+  if (typeof error === "object" && error !== null && typeof (error as { message?: unknown }).message === "string") {
+    return (error as { message: string }).message
+  }
+  return String(error)
+}
+
+export default plugin.defineWindow((ctx) => {
+  const Server = ctx.GetService("Server")
+  const Layout = ctx.GetService("Layout")
+  const Dialog = ctx.GetService("Dialog")
+  const Toast = ctx.GetService("Toast")
+  const App = ctx.GetService("App")
+
+  let providers: ProviderStatus[] = []
+  let selected: string | null = null
+  let loading = true
+  let error = ""
+  let busy = ""
+  const changed = ctx.CreateSignal()
+
+  function touch(): void {
+    changed.Fire()
+  }
+
+  async function callRpc<T>(method: string, input: unknown = {}): Promise<T> {
+    const res = await Server.RpcAsync<T>(RPC_ID, method, input)
+    if (!res.ok) {
+      const json = res.json as { message?: unknown; error?: unknown } | undefined
+      const fromJson =
+        json && typeof json.message === "string"
+          ? json.message
+          : json && typeof json.error === "string"
+            ? json.error
+            : undefined
+      const text = (res.text ?? "").trim()
+      let fromText: string | undefined
+      if (text) {
+        try {
+          const parsed = JSON.parse(text) as { message?: unknown; error?: unknown }
+          if (typeof parsed.message === "string") fromText = parsed.message
+          else if (typeof parsed.error === "string") fromText = parsed.error
+        } catch {
+          fromText = text.slice(0, 500)
+        }
+      }
+      throw new Error(fromJson ?? fromText ?? res.error ?? `Request failed (${res.status})`)
+    }
+    const body = res.json as { readonly output?: T } | T | undefined
+    // Plugin RPC success responses are wrapped as {"output": <method result>}.
+    if (body && typeof body === "object" && "output" in body) return (body as { readonly output: T }).output
+    return body as T
+  }
+
+  async function loadStatus(): Promise<void> {
+    try {
+      const data = await callRpc<StatusResult>("status", {})
+      providers = Array.isArray(data?.providers) ? data.providers : []
+      if (selected && !providers.some((provider) => provider.id === selected)) selected = null
+      error = ""
+    } catch (cause) {
+      error = errorText(cause)
+    } finally {
+      loading = false
+      touch()
+    }
+  }
+
+  function openProviders(): void {
+    const route = App.Route()
+    if (route && (route.kind === "session" || route.kind === "draft")) Layout.OpenPanel("providers")
+    else Layout.OpenSettings("providers")
+  }
+
+  function startRefresh(providerID?: string): void {
+    if (busy) return
+    busy = providerID ? `refresh:${providerID}` : "refresh-all"
+    touch()
+    task.spawn(async () => {
+      try {
+        const res = await callRpc<RefreshResult>("refresh", providerID ? { providerID } : {})
+        if (res.failures > 0) {
+          Toast.Error(
+            "Providers+ refresh failed",
+            (res.errors ?? []).join("\n") || `${res.failures} provider(s) failed.`,
+          )
+        } else {
+          Toast.Success(
+            "Providers+ refreshed",
+            `Reloaded ${res.totalModels} model(s) from ${(res.updatedProviderIds ?? []).length} provider(s).`,
+          )
+        }
+        for (const warning of res.warnings ?? []) Toast.Info("Providers+ warning", warning)
+        await loadStatus()
+      } catch (cause) {
+        Toast.Error("Providers+ refresh failed", errorText(cause))
+      } finally {
+        busy = ""
+        touch()
+      }
+    })
+  }
+
+  function addProviderFlow(): void {
+    if (busy) return
+    task.spawn(async () => {
+      let label = "add-provider"
+      try {
+        const providerID = (await Dialog.PromptAsync({
+          title: "Add provider — Provider ID",
+          body: "Alphanumeric, hyphens and underscores only. Saved to your global OpenCode config.",
+          placeholder: "my-proxy",
+          confirmLabel: "Next",
+        }))?.trim()
+        if (!providerID) return
+
+        const baseURL = (await Dialog.PromptAsync({
+          title: "Add provider — Base URL",
+          body: "API endpoint shared by all projects.",
+          placeholder: "https://api.example.com/v1",
+          confirmLabel: "Next",
+        }))?.trim()
+        if (!baseURL) return
+
+        const nameRaw = await Dialog.PromptAsync({
+          title: "Add provider — Display name",
+          body: "Optional. Leave empty to use the ID.",
+          placeholder: "My Proxy",
+          confirmLabel: "Next",
+        })
+        if (nameRaw === null) return
+
+        const apiKeyRaw = await Dialog.PromptAsync({
+          title: "Add provider — API key",
+          body: "Optional. Stored with OpenCode credentials; leave empty if not needed.",
+          placeholder: "sk-...",
+          confirmLabel: "Next",
+          secret: true,
+        })
+        if (apiKeyRaw === null) return
+
+        const apiStyle = await Dialog.SelectAsync({
+          title: "Add provider — API style",
+          options: [
+            { value: "openai", label: "OpenAI-compatible", description: "GET /models with Bearer auth (default)" },
+            { value: "anthropic", label: "Anthropic Messages", description: "x-api-key and anthropic-version headers" },
+          ],
+        })
+        if (!apiStyle) return
+
+        busy = label
+        touch()
+        const input: Record<string, unknown> = {
+          providerID,
+          baseURL,
+          apiStyle: apiStyle === "anthropic" ? "anthropic" : "openai",
+        }
+        if (nameRaw.trim()) input.name = nameRaw.trim()
+        if (apiKeyRaw.trim()) input.apiKey = apiKeyRaw.trim()
+        const res = await callRpc<ActionResult>("addProvider", input)
+        if (res?.ok) {
+          Toast.Success("Provider added", res.message ?? `Provider '${providerID}' added.`)
+          selected = providerID
+          await loadStatus()
+        } else {
+          Toast.Error("Provider not added", res?.message ?? "Request failed.")
+        }
+      } catch (cause) {
+        Toast.Error("Provider not added", errorText(cause))
+      } finally {
+        if (busy === label) {
+          busy = ""
+          touch()
+        }
+      }
+    })
+  }
+
+  function addModelsFlow(provider: ProviderStatus): void {
+    if (busy) return
+    task.spawn(async () => {
+      let label = `add-model:${provider.id}`
+      try {
+        const raw = await Dialog.PromptAsync({
+          title: `Add model IDs — ${provider.id}`,
+          body: "Comma or space separated model IDs. Saved to your global OpenCode config.",
+          placeholder: "model-a, model-b",
+          confirmLabel: "Next",
+        })
+        if (!raw || !raw.trim()) return
+        const modelIDs = raw
+          .split(/[\s,]+/)
+          .map((value) => value.trim())
+          .filter((value) => value.length > 0)
+        if (modelIDs.length === 0) return
+
+        const type = await Dialog.SelectAsync({
+          title: "Model type",
+          options: MODEL_TYPES.map((value) => ({
+            value,
+            label: value,
+            description: value === "chat" ? "Chat model (default)" : `OpenCode ${value} model`,
+          })),
+        })
+        if (!type) return
+
+        busy = label
+        touch()
+        const res = await callRpc<ActionResult & { readonly added?: readonly string[] }>("addModel", {
+          providerID: provider.id,
+          modelIDs,
+          type,
+        })
+        if (res?.ok) {
+          Toast.Success("Models added", res.message ?? `Added ${modelIDs.length} model(s).`)
+          await loadStatus()
+        } else {
+          Toast.Error("Models not added", res?.message ?? "Request failed.")
+        }
+      } catch (cause) {
+        Toast.Error("Models not added", errorText(cause))
+      } finally {
+        if (busy === label) {
+          busy = ""
+          touch()
+        }
+      }
+    })
+  }
+
+  function toggleAutoRefresh(provider: ProviderStatus, enabled: boolean): void {
+    if (busy) return
+    const label = `auto:${provider.id}`
+    busy = label
+    touch()
+    task.spawn(async () => {
+      try {
+        const res = await callRpc<ActionResult>("setAutoRefresh", { providerID: provider.id, enabled })
+        if (res?.ok) Toast.Success("Auto refresh updated", res.message ?? "")
+        else Toast.Error("Auto refresh not saved", res?.message ?? "Request failed.")
+        await loadStatus()
+      } catch (cause) {
+        Toast.Error("Auto refresh not saved", errorText(cause))
+      } finally {
+        if (busy === label) {
+          busy = ""
+          touch()
+        }
+      }
+    })
+  }
+
+  function pickThinking(provider: ProviderStatus, model: ModelDetail): void {
+    if (busy) return
+    const support = model.thinking
+    if (!support) {
+      Toast.Info("Thinking", `Model '${model.id}' has no configurable thinking options.`)
+      return
+    }
+    task.spawn(async () => {
+      let label = `thinking:${provider.id}:${model.id}`
+      try {
+        const options: DialogSelectOption[] = []
+        const efforts = support.efforts ?? []
+        for (const effort of efforts) {
+          options.push({
+            value: `on:${effort}`,
+            label: `Thinking: ${effort}`,
+            description: `Enable thinking with effort ${effort}`,
+          })
+        }
+        if (efforts.length === 0 && support.toggle) options.push({ value: "on", label: "Thinking: on" })
+        if (support.toggle || efforts.includes("none")) options.push({ value: "off", label: "Thinking: off" })
+        if (options.length === 0) return
+
+        let current: string | undefined
+        if (model.preference) {
+          if (!model.preference.enabled) current = "off"
+          else if (model.preference.effort) current = `on:${model.preference.effort}`
+          else current = "on"
+        }
+        const pick = await Dialog.SelectAsync({
+          title: `Thinking — ${provider.id}/${model.id}`,
+          body: "Choose the thinking level or turn thinking off.",
+          options,
+          ...(current && options.some((option) => option.value === current) ? { value: current } : {}),
+        })
+        if (!pick) return
+
+        const input: Record<string, unknown> = { providerID: provider.id, modelID: model.id, enabled: pick !== "off" }
+        if (pick.startsWith("on:")) input.effort = pick.slice(3)
+        busy = label
+        touch()
+        const res = await callRpc<ActionResult>("setModelThinking", input)
+        if (res?.ok) {
+          Toast.Success("Thinking saved", res.message ?? "")
+          await loadStatus()
+        } else {
+          Toast.Error("Thinking not saved", res?.message ?? "Request failed.")
+        }
+      } catch (cause) {
+        Toast.Error("Thinking not saved", errorText(cause))
+      } finally {
+        if (busy === label) {
+          busy = ""
+          touch()
+        }
+      }
+    })
+  }
+
+  function addAccountFlow(provider: ProviderStatus): void {
+    if (busy) return
+    task.spawn(async () => {
+      let label = `add-account:${provider.id}`
+      try {
+        const accountLabel = (await Dialog.PromptAsync({
+          title: `Add account — ${provider.id}`,
+          body: "Enter a name for this account.",
+          placeholder: "Personal",
+          confirmLabel: "Next",
+        }))?.trim()
+        if (!accountLabel) return
+
+        const apiKeyRaw = await Dialog.PromptAsync({
+          title: `Add account — API key (${accountLabel})`,
+          body: "The key is stored in OpenCode credentials.",
+          placeholder: "sk-...",
+          confirmLabel: "Add account",
+          secret: true,
+        })
+        if (!apiKeyRaw || !apiKeyRaw.trim()) return
+
+        busy = label
+        touch()
+        const res = await callRpc<ActionResult>("addAccount", {
+          providerID: provider.id,
+          label: accountLabel,
+          apiKey: apiKeyRaw.trim(),
+        })
+        if (res?.ok) Toast.Success("Account added", res.message ?? `Account '${accountLabel}' added.`)
+        else Toast.Error("Account not added", res?.message ?? "Request failed.")
+        await loadStatus()
+      } catch (cause) {
+        Toast.Error("Account not added", errorText(cause))
+      } finally {
+        if (busy === label) {
+          busy = ""
+          touch()
+        }
+      }
+    })
+  }
+
+  function switchAccount(provider: ProviderStatus, account: ProviderAccount): void {
+    if (busy || account.active) return
+    const label = `switch-account:${provider.id}:${account.id}`
+    busy = label
+    touch()
+    task.spawn(async () => {
+      try {
+        const res = await callRpc<ActionResult>("switchAccount", { providerID: provider.id, accountID: account.id })
+        if (res?.ok) Toast.Success("Account selected", res.message ?? `Switched to '${account.label}'.`)
+        else Toast.Error("Account not selected", res?.message ?? "Request failed.")
+        await loadStatus()
+      } catch (cause) {
+        Toast.Error("Account not selected", errorText(cause))
+      } finally {
+        if (busy === label) {
+          busy = ""
+          touch()
+        }
+      }
+    })
+  }
+
+  function removeAccountFlow(provider: ProviderStatus, account: ProviderAccount): void {
+    if (busy) return
+    task.spawn(async () => {
+      let label = `remove-account:${provider.id}:${account.id}`
+      try {
+        const confirmed = await Dialog.ConfirmAsync({
+          title: `Remove account — ${account.label}`,
+          body: `Remove account '${account.label}' from '${provider.id}'?`,
+          confirmLabel: "Remove account",
+          destructive: true,
+        })
+        if (!confirmed) return
+        busy = label
+        touch()
+        const res = await callRpc<ActionResult>("removeAccount", { providerID: provider.id, accountID: account.id })
+        if (res?.ok) Toast.Success("Account removed", res.message ?? `Account '${account.label}' removed.`)
+        else Toast.Error("Account not removed", res?.message ?? "Request failed.")
+        await loadStatus()
+      } catch (cause) {
+        Toast.Error("Account not removed", errorText(cause))
+      } finally {
+        if (busy === label) {
+          busy = ""
+          touch()
+        }
+      }
+    })
+  }
+
+  function removeProviderFlow(provider: ProviderStatus): void {
+    if (busy) return
+    task.spawn(async () => {
+      let label = `remove-provider:${provider.id}`
+      try {
+        const confirmed = await Dialog.ConfirmAsync({
+          title: `Delete provider — ${provider.id}`,
+          body: `Delete provider '${provider.id}' from your global OpenCode config?`,
+          confirmLabel: "Delete provider",
+          destructive: true,
+        })
+        if (!confirmed) return
+        busy = label
+        touch()
+        const res = await callRpc<ActionResult>("removeProvider", { providerID: provider.id })
+        if (res?.ok) {
+          Toast.Success("Provider deleted", res.message ?? `Provider '${provider.id}' deleted.`)
+          selected = null
+        } else {
+          Toast.Error("Provider not deleted", res?.message ?? "Request failed.")
+        }
+        await loadStatus()
+      } catch (cause) {
+        Toast.Error("Provider not deleted", errorText(cause))
+      } finally {
+        if (busy === label) {
+          busy = ""
+          touch()
+        }
+      }
+    })
+  }
+
+  function accountRow(view: View, provider: ProviderStatus, account: ProviderAccount): UiNode {
+    const active = account.active
+    const isEnv = account.method === "env"
+    const switching = busy === `switch-account:${provider.id}:${account.id}`
+    return ui.frame(
+      {
+        key: `account-${provider.id}-${account.id}`,
+        direction: "row",
+        w: "full",
+        align: "center",
+        gap: 8,
+        px: 10,
+        py: 8,
+        fill: "surface-1",
+        border: "border-weak",
+        borderWidth: 1,
+        radius: 6,
+      },
+      [
+        ui.col({ grow: 1, gap: 2 }, [
+          ui.row({ align: "center", gap: 6, wrap: true }, [
+            ui.text(account.label, { size: 12, weight: "semibold", color: "text-strong" }),
+            ...(active ? [ui.badge({ text: "active", variant: "accent" })] : []),
+          ]),
+          ui.text(isEnv ? "Environment variable" : account.method === "key" ? "API key" : account.method, {
+            size: 11,
+            color: "text-weak",
+          }),
+        ]),
+        ...(!active && !isEnv
+          ? [
+              ui.button({
+                text: switching ? "Switching..." : "Use",
+                size: "small",
+                variant: "outline",
+                disabled: busy !== "",
+                onPress: view.Handler(() => switchAccount(provider, account)),
+              }),
+            ]
+          : []),
+        ...(!isEnv
+          ? [
+              ui.button({
+                text: "Delete",
+                size: "small",
+                variant: "ghost",
+                disabled: busy !== "",
+                onPress: view.Handler(() => removeAccountFlow(provider, account)),
+              }),
+            ]
+          : []),
+      ],
+    )
+  }
+
+  function providerList(view: View): UiNode[] {
+    return providers.map((provider) => {
+      const open = view.Handler(() => {
+        selected = provider.id
+        touch()
+      })
+      const badges: UiNode[] = []
+      if (provider.pending) badges.push(ui.badge({ text: "pending", variant: "warning" }))
+      if (provider.autoRefresh) badges.push(ui.badge({ text: "auto refresh 5h", variant: "accent" }))
+      if (provider.lastError) badges.push(ui.badge({ text: "error", variant: "danger" }))
+      const activeAccount = (provider.accounts ?? []).find((account) => account.active)
+      const refreshing = busy === `refresh:${provider.id}`
+      return ui.frame(
+        {
+          key: `provider-${provider.id}`,
+          direction: "row",
+          w: "full",
+          align: "center",
+          gap: 10,
+          px: 12,
+          py: 10,
+          fill: "surface-1",
+          border: "border-weak",
+          borderWidth: 1,
+          radius: 8,
+          onPress: open,
+        },
+        [
+          ui.col({ grow: 1, gap: 2 }, [
+            ui.row({ align: "center", gap: 6, wrap: true }, [
+              ui.text(provider.id, { size: 13, weight: "semibold", color: "text-strong" }),
+              ...badges,
+            ]),
+            ui.text(provider.baseURL, { size: 11, mono: true, color: "text-weak", truncate: true }),
+            ...(activeAccount
+              ? [ui.text(`Account: ${activeAccount.label}`, { size: 11, color: "text-weak", truncate: true })]
+              : []),
+            ...(provider.lastError
+              ? [ui.text(provider.lastError, { size: 11, color: "status-danger", wrap: true })]
+              : []),
+          ]),
+          ui.text(`${provider.models} model${provider.models === 1 ? "" : "s"}`, { size: 11, color: "text-weak" }),
+          ui.iconButton({
+            key: `refresh-${provider.id}`,
+            icon: "refresh",
+            label: `Refresh ${provider.id}`,
+            help: refreshing ? "Refreshing models..." : "Refresh models",
+            variant: "ghost",
+            size: "small",
+            disabled: busy !== "",
+            onPress: view.Handler(() => startRefresh(provider.id)),
+          }),
+          ui.button({ text: "Open", size: "small", variant: "outline", onPress: open }),
+        ],
+      )
+    })
+  }
+
+  function modelRow(view: View, provider: ProviderStatus, model: ModelDetail): UiNode {
+    const meta: string[] = []
+    if (model.context !== undefined) meta.push(`context ${model.context}`)
+    if (model.output !== undefined) meta.push(`output ${model.output}`)
+    if (model.input && model.input.length > 0) meta.push(`input ${model.input.join(", ")}`)
+    meta.push(model.tools ? "tools" : "no tools")
+    if (model.reasoning) meta.push("reasoning")
+    const type = model.type ?? "chat"
+    const preference = model.preference
+    const preferenceText = preference
+      ? preference.enabled
+        ? preference.effort
+          ? `on (${preference.effort})`
+          : "on"
+        : "off"
+      : undefined
+    const badges: UiNode[] = []
+    if (type !== "chat") badges.push(ui.badge({ text: type, variant: "neutral" }))
+    if (model.thinking) {
+      badges.push(ui.badge({ text: `thinking${preferenceText ? `: ${preferenceText}` : ""}`, variant: "accent" }))
+    }
+    return ui.frame(
+      {
+        key: `model-${model.id}`,
+        direction: "row",
+        w: "full",
+        align: "center",
+        gap: 10,
+        px: 10,
+        py: 8,
+        fill: "surface-1",
+        border: "border-weak",
+        borderWidth: 1,
+        radius: 6,
+      },
+      [
+        ui.col({ grow: 1, gap: 2 }, [
+          ui.row({ align: "center", gap: 6, wrap: true }, [
+            ui.text(model.id, { size: 12, mono: true, color: "text-strong", wrap: true }),
+            ...badges,
+          ]),
+          ...(model.name && model.name !== model.id
+            ? [ui.text(model.name, { size: 11, color: "text-weak", wrap: true })]
+            : []),
+          ui.text(meta.join(" · "), { size: 11, color: "text-weak", wrap: true }),
+        ]),
+        ...(model.thinking
+          ? [
+              ui.button({
+                text: "Thinking...",
+                size: "small",
+                variant: "outline",
+                disabled: busy !== "",
+                onPress: view.Handler(() => pickThinking(provider, model)),
+              }),
+            ]
+          : []),
+      ],
+    )
+  }
+
+  function detailView(view: View, provider: ProviderStatus): UiNode {
+    const back = view.Handler(() => {
+      selected = null
+      touch()
+    })
+    const models = Array.isArray(provider.modelDetails) ? provider.modelDetails : []
+    const badges: UiNode[] = []
+    if (provider.pending) badges.push(ui.badge({ text: "pending", variant: "warning" }))
+    if (provider.autoRefresh) badges.push(ui.badge({ text: "auto refresh 5h", variant: "accent" }))
+    if (provider.lastError) badges.push(ui.badge({ text: "error", variant: "danger" }))
+    const refreshLabel = busy === `refresh:${provider.id}` ? "Refreshing..." : "Refresh models"
+    const accounts = Array.isArray(provider.accounts) ? provider.accounts : []
+    const deleting = busy === `remove-provider:${provider.id}`
+    return ui.col({ w: "full", gap: 10 }, [
+      ui.row({ w: "full", align: "center", gap: 8, wrap: true }, [
+        ui.button({ text: "Back", size: "small", variant: "ghost", icon: "arrow-left", onPress: back }),
+        ui.text(provider.id, { size: 17, weight: "semibold", color: "text-strong" }),
+        ...badges,
+      ]),
+      ui.text(provider.baseURL, { size: 12, mono: true, color: "text-weak", wrap: true }),
+      ...(provider.lastError
+        ? [
+            ui.frame(
+              { w: "full", px: 10, py: 8, fill: "status-danger-bg", border: "status-danger", borderWidth: 1, radius: 6 },
+              [ui.text(provider.lastError, { size: 12, color: "status-danger", wrap: true })],
+            ),
+          ]
+        : []),
+      ui.row({ w: "full", align: "center", gap: 8, wrap: true }, [
+        ui.button({
+          text: refreshLabel,
+          size: "small",
+          variant: "outline",
+          icon: "refresh",
+          disabled: busy !== "",
+          onPress: view.Handler(() => startRefresh(provider.id)),
+        }),
+        ui.button({
+          text: "Add model IDs",
+          size: "small",
+          variant: "outline",
+          icon: "plus",
+          disabled: busy !== "",
+          onPress: view.Handler(() => addModelsFlow(provider)),
+        }),
+        ui.row({ align: "center", gap: 6 }, [
+          ui.text("Auto refresh (5h)", { size: 12, color: "text-base" }),
+          ui.switch({
+            checked: provider.autoRefresh === true,
+            disabled: busy !== "",
+            onChange: view.Handler((event) =>
+              toggleAutoRefresh(
+                provider,
+                event.checked === undefined ? !(provider.autoRefresh === true) : event.checked,
+              ),
+            ),
+          }),
+        ]),
+      ]),
+      ui.divider(),
+      ui.row({ w: "full", align: "center", justify: "between", gap: 8, wrap: true }, [
+        ui.text("Accounts", { size: 12, weight: "semibold", color: "text-strong" }),
+        ui.button({
+          text: "Add account",
+          size: "small",
+          variant: "outline",
+          icon: "plus",
+          disabled: busy !== "",
+          onPress: view.Handler(() => addAccountFlow(provider)),
+        }),
+      ]),
+      ...(accounts.length === 0
+        ? [ui.text("No accounts yet.", { size: 12, color: "text-weak", wrap: true })]
+        : [ui.col({ w: "full", gap: 6 }, accounts.map((account) => accountRow(view, provider, account)))]),
+      ui.divider(),
+      ui.row({ w: "full", align: "center", gap: 8 }, [
+        ui.text(`${provider.models} model${provider.models === 1 ? "" : "s"}`, {
+          size: 12,
+          weight: "semibold",
+          color: "text-strong",
+        }),
+        ...(provider.refreshedAt
+          ? [
+              ui.text(`Updated ${new Date(provider.refreshedAt).toLocaleString()}`, {
+                size: 11,
+                color: "text-weak",
+              }),
+            ]
+          : []),
+      ]),
+      ...(models.length === 0
+        ? [ui.text("No models discovered yet. Refresh models or add model IDs.", { size: 12, color: "text-weak", wrap: true })]
+        : [ui.col({ w: "full", gap: 6 }, models.map((model) => modelRow(view, provider, model)))]),
+      ui.divider(),
+      ui.row({ w: "full", align: "center", justify: "end", gap: 8, wrap: true }, [
+        ui.button({
+          text: deleting ? "Deleting..." : "Delete provider",
+          size: "small",
+          variant: "danger",
+          icon: "trash",
+          disabled: busy !== "",
+          onPress: view.Handler(() => removeProviderFlow(provider)),
+        }),
+      ]),
+    ])
+  }
+
+  function buildPanel(view: View): UiNode {
+    const header = ui.col({ w: "full", gap: 4 }, [
+      ui.text("opencode_fc_additionals", { size: 11, color: "text-weak" }),
+      ui.row({ w: "full", align: "center", justify: "between", gap: 8, wrap: true }, [
+        ui.text("Providers+", { size: 20, weight: "semibold", color: "text-strong" }),
+        ui.row({ align: "center", gap: 6, wrap: true }, [
+          ui.button({
+            text: "Add provider",
+            size: "small",
+            variant: "primary",
+            icon: "plus",
+            disabled: busy !== "",
+            onPress: view.Handler(() => addProviderFlow()),
+          }),
+          ui.button({
+            text: busy === "refresh-all" ? "Refreshing..." : "Refresh all",
+            size: "small",
+            variant: "outline",
+            icon: "refresh",
+            disabled: busy !== "",
+            onPress: view.Handler(() => startRefresh()),
+          }),
+        ]),
+      ]),
+    ])
+
+    const body: UiNode[] = []
+    if (error) {
+      body.push(
+        ui.frame(
+          { w: "full", px: 10, py: 8, fill: "status-danger-bg", border: "status-danger", borderWidth: 1, radius: 6 },
+          [ui.text(error, { size: 12, color: "status-danger", wrap: true })],
+        ),
+      )
+    }
+
+    const current = selected ? providers.find((provider) => provider.id === selected) : undefined
+    if (loading) {
+      body.push(ui.text("Loading providers...", { size: 12, color: "text-weak" }))
+    } else if (current) {
+      body.push(detailView(view, current))
+    } else if (providers.length === 0) {
+      body.push(
+        ui.col({ w: "full", gap: 6, pad: 12, fill: "surface-1", border: "border-weak", borderWidth: 1, radius: 8 }, [
+          ui.text("No dynamic providers configured.", { size: 13, weight: "semibold", color: "text-strong" }),
+          ui.text(
+            "Add a provider, or set providers.<id>.settings.baseURL in your global opencode.json(c). Providers are shared by all projects.",
+            { size: 12, color: "text-weak", wrap: true },
+          ),
+        ]),
+      )
+    } else {
+      body.push(ui.col({ w: "full", gap: 8 }, providerList(view)))
+    }
+
+    body.push(
+      ui.text("Providers and models are saved to your global OpenCode config. TUI command: /providers", {
+        size: 11,
+        color: "text-weaker",
+        wrap: true,
+      }),
+    )
+
+    return ui.col({ w: "full", gap: 10, pad: 14, fill: "bg-base", scrollY: true }, [
+      header,
+      ui.divider(),
+      ...body,
+    ])
+  }
+
+  const render = (view: View) =>
+    view.Memo(
+      "providers-plus",
+      `${changed.Version()}:${loading}:${selected ?? ""}:${busy}:${error}:${providers
+        .map((provider) => `${provider.id}:${provider.models}:${provider.autoRefresh === true}:${provider.pending === true}:${provider.lastError ?? ""}:${(provider.accounts ?? []).map((account) => `${account.id}:${account.label}:${account.active ? 1 : 0}`).join(",")}`)
+        .join("|")}`,
+      () => buildPanel(view),
+    )
+
+  ctx.AddPanel({
+    id: "providers",
+    title: "Providers+",
+    description: "Manage dynamic providers and models",
+    icon: "providers",
+    order: 20,
+    mobile: { title: "Providers+", order: 20, kind: "tab", icon: "providers" },
+    render: (view) => render(view),
+  })
+
+  ctx.AddSettingsPage({
+    id: "providers",
+    title: "Providers+",
+    description: "opencode_fc_additionals: dynamic providers, models, thinking levels and refreshes",
+    icon: "providers",
+    render: (view) => render(view),
+  })
+
+  ctx.AddCommand({
+    id: "open",
+    title: "Providers+: providers & models",
+    description:
+      "opencode_fc_additionals: manage providers and models, add model IDs, pick thinking level, refresh",
+    keywords: "opencode_fc_additionals providers models thinking refresh",
+    group: "opencode_fc_additionals",
+    slash: { name: "providers" },
+    run: () => openProviders(),
+  })
+
+  ctx.AddTitlebarItem({
+    id: "open-providers",
+    alwaysInTitlebar: true,
+    show: () => ({ icon: "providers", label: "Providers+", busy: busy !== "" }),
+    run: () => openProviders(),
+  })
+
+  try {
+    Server.OnEvent("config.updated", { allServers: true }).Connect(() => {
+      task.spawn(async () => {
+        await loadStatus()
+      })
+    })
+    Server.Connected.Connect((connected) => {
+      if (connected) {
+        task.spawn(async () => {
+          await loadStatus()
+        })
+      }
+    })
+  } catch {
+    // Events are optional: manual refresh and every action still reload the status.
+  }
+
+  task.spawn(async () => {
+    await loadStatus()
+  })
+})

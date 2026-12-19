@@ -11,6 +11,9 @@ import { SYMLINK_SKIP, tempDir } from "./helpers.mjs"
 
 const { parse: parseJsonc } = createRequire(import.meta.url)("../../packages/v2/node_modules/jsonc-parser")
 
+// Keep global-config writes (plugin options) inside a per-process temp directory.
+process.env.OPENCODE_CONFIG_DIR = fsSync.mkdtempSync(path.join(os.tmpdir(), "dcp-v2-global-"))
+
 const PKG = "@opencode/ai/providers/openai-compatible"
 const entry = { package: PKG, baseURL: "http://127.0.0.1:9/v1" }
 

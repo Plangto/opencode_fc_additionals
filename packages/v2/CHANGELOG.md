@@ -5,6 +5,27 @@ All notable changes to `@plangto/opencode_fc_additionals_v2` are documented here
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [1.3.0] - 2026-12-20
+
+### Added
+- **Named accounts per provider:** each provider can store many accounts (name + API key) in OpenCode's credential store. `status` returns secret-free `accounts` (`id`, `label`, `method`, `active`); new RPC methods `addAccount`, `switchAccount` and `removeAccount` manage them. The Desktop GUI lists accounts on the provider detail page, adds accounts with a name and secret API key prompt, switches the active account with **Use**, and deletes accounts with **Delete** (switching to another account first when the removed one is active).
+- **Delete provider:** new RPC method `removeProvider` removes `providers.<id>` from the global OpenCode config (comment-preserving, locked, atomic) and reloads the host. The Desktop GUI has a **Delete provider** button with confirmation.
+- **Desktop GUI refresh buttons:** every provider row has a small refresh icon button that refreshes just that provider's models; **Refresh all** now reloads status as well, and the separate **Reload status** button was removed.
+- New tests for account add/list/switch/remove, secret-free status, provider deletion and `models: {}` eligibility.
+
+### Fixed
+- **Provider with `models: {}` stayed ineligible for refresh:** OpenCode could already hold models for a provider (for example from an earlier discovery), and the plugin treated them as explicit user models, so the provider showed models but `models` counted 0 and refresh failed with "not eligible for dynamic discovery". A provider whose global config has an empty `models: {}` map now remains eligible; explicitly declared config models still opt out as before. Stale injected models are cleared before an empty refresh returns.
+- Provider list cards now show the active account name.
+
+## [1.2.0] - 2026-12-20
+
+### Added
+- **OpenCode 2.6.4 Desktop GUI part (`./gui-experimental`):** the package now ships `gui/plugin.toml` and `gui/init.ts` (GUI contract 1.22) beside the server, TUI and RPC parts, so installing the package in `plugins` adds the UI to OpenCode Desktop with no separate GUI step. `Providers+` is available as a session side panel, a Settings page, a titlebar button, a command palette entry and the `/providers` slash command. The GUI lists providers and all model metadata, adds providers and model IDs, picks thinking levels, reloads models and toggles 5-hour auto refresh over the server RPC.
+- Peer/runtime range now targets `@opencode/plugin` 2.6.4 (`>=2.6.4 <3`).
+
+### Changed
+- **Global provider config:** provider entries, manual models and plugin options are now written to the global OpenCode config (`~/.config/opencode/opencode.json(c)`, or `$OPENCODE_CONFIG_DIR` / `$XDG_CONFIG_HOME/opencode`) instead of the current project's `opencode.json(c)`. Providers are shared by all projects. An empty `.jsonc` file next to a populated `.json` is skipped so it does not capture writes.
+
 ## [1.1.0] - 2026-12-19
 
 ### Added
