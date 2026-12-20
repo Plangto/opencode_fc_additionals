@@ -182,7 +182,7 @@ test("a stale legacy cache is reused immediately while models.dev is unreachable
   }
 })
 
-test("slash-containing upstream IDs are injected under host-safe keys but keep the real modelID", async () => {
+test("slash-containing upstream IDs are injected as-is with the real modelID", async () => {
   fixture.state.models = ["vendor/model-a", "vendor/model-b"]
   restore = stubModelsDev({
     wave: {
@@ -201,8 +201,8 @@ test("slash-containing upstream IDs are injected under host-safe keys but keep t
     await rpc(host).status({})
     const record = host.records().get("wave")
     assert.ok(record, "provider record exists")
-    assert.deepEqual([...record.models.keys()].sort(), ["vendor-model-a", "vendor-model-b"])
-    const injected = record.models.get("vendor-model-a")
+    assert.deepEqual([...record.models.keys()].sort(), ["vendor/model-a", "vendor/model-b"])
+    const injected = record.models.get("vendor/model-a")
     assert.equal(injected.modelID, "vendor/model-a")
     assert.equal(injected.limit.context, 100000)
     assert.equal(injected.limit.output, 10000)

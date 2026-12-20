@@ -221,9 +221,9 @@ export function applyThinkingPreference(draft: MutableModel, preference: Thinkin
 export function applyNativeModel(
   draft: MutableModel,
   model: NativeModel,
-  options: { readonly preference?: ThinkingPreference; readonly style?: ApiStyle; readonly modelID?: string } = {},
+  options: { readonly preference?: ThinkingPreference; readonly style?: ApiStyle } = {},
 ): void {
-  draft.modelID = (options.modelID ?? model.id) as Model.Info["modelID"]
+  draft.modelID = model.id as Model.Info["modelID"]
   draft.name = model.name
   // `type` exists on OpenCode 2.5.1's Model.Info schema, not on the pinned 2.0.21 types.
   ;(draft as MutableModel & { type?: string }).type = model.type
