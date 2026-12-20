@@ -204,7 +204,12 @@ const setup: Plugin.Plugin["setup"] = async (ctx) => {
 
   // RPC callers are interactive clients (the TUI wizard), not the model.
   await ctx.rpc.register(DynamicProvidersRpc, {
-    status: async (_input, context) => ({ providers: await service.settledStatus({ signal: context?.signal }) }),
+    status: async (input, context) => {
+      // `wait: false` is the fast path for first paint: report configured providers and
+      // whatever inventory is already present, without queueing behind startup discovery.
+      if (isRecord(input) && input.wait === false) return { providers: service.status() }
+      return { providers: await service.settledStatus({ signal: context?.signal }) }
+    },
     refresh: async (input, context) => {
       const providerID = isRecord(input) ? optionalString(input.providerID) : undefined
       return service.refresh({ providerID, clearCache: true }, { caller: "user", signal: context?.signal })

@@ -119,9 +119,9 @@ export default plugin.defineWindow((ctx) => {
     return body as T
   }
 
-  async function loadStatus(): Promise<void> {
+  async function loadStatus(wait = true): Promise<void> {
     try {
-      const data = await callRpc<StatusResult>("status", {})
+      const data = await callRpc<StatusResult>("status", wait ? {} : { wait: false })
       providers = Array.isArray(data?.providers) ? data.providers : []
       if (selected && !providers.some((provider) => provider.id === selected)) selectProvider(null)
       error = ""
@@ -927,7 +927,9 @@ export default plugin.defineWindow((ctx) => {
       }),
     )
 
-    return ui.col({ w: "full", gap: 10, pad: 14, fill: "bg-base", scrollY: true }, [
+    // `grow: 1` + `minH: 0` lets this column take the panel's bounded height so `scrollY`
+    // actually scrolls the provider/model list instead of expanding to content height.
+    return ui.col({ w: "full", grow: 1, minH: 0, gap: 10, pad: 14, fill: "bg-base", scrollY: true }, [
       header,
       ui.divider(),
       ...body,
@@ -997,6 +999,9 @@ export default plugin.defineWindow((ctx) => {
   }
 
   task.spawn(async () => {
-    await loadStatus()
+    // First paint uses the immediate snapshot (providers show up even while startup
+    // discovery is still fetching models); then settle to pick up the discovered models.
+    await loadStatus(false)
+    await loadStatus(true)
   })
 })

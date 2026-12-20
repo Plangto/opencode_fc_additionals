@@ -121,6 +121,41 @@ test("startup discovers eligible config providers once and produces schema-valid
   assert.equal(fixture.state.seenAuth.length, before)
 })
 
+test("status { wait: false } paints configured providers immediately while startup discovery is in flight", async () => {
+  fixture.state.hold = true
+  fixture.state.held = []
+  const host = createHost({
+    directory: await tempDir(),
+    configProviders: { proxy: { settings: { baseURL: fixture.baseURL } } },
+  })
+  host.options = {}
+  const cleanup = await plugin.setup(host)
+  try {
+    await until(() => fixture.state.held?.length === 1, 2000, "startup discovery in flight")
+    const started = Date.now()
+    const fast = await host.rpcs[0].handlers.status({ wait: false })
+    assert.ok(Date.now() - started < 500, "fast status did not wait for endpoint discovery")
+    const proxy = fast.providers.find((p) => p.id === "proxy")
+    assert.equal(proxy?.models, 0, "fast status reports the configured provider before discovery settles")
+    assert.equal(isStatusResult(fast), true)
+    assert.deepEqual(jsonSchemaErrors(DynamicProvidersRpc.methods.status.output, fast), [])
+
+    const waiting = host.rpcs[0].handlers.status({})
+    fixture.state.hold = false
+    const held = fixture.state.held
+    fixture.state.held = []
+    for (const release of held) release()
+    const settled = await waiting
+    assert.deepEqual(settled.providers.find((p) => p.id === "proxy").modelIDs.sort(), ["fixture-a", "vendor/gpt-4o"])
+  } finally {
+    fixture.state.hold = false
+    const held = fixture.state.held ?? []
+    fixture.state.held = []
+    for (const release of held) release()
+    await cleanup()
+  }
+})
+
 test("skips explicit-model, native-discovery, incompatible-package and opted-out providers", async () => {
   const { host } = await boot(
     {

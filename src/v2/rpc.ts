@@ -233,7 +233,15 @@ export const DynamicProvidersRpc = {
   id: RPC_ID,
   methods: {
     status: {
-      input: { type: "object", properties: {}, additionalProperties: false },
+      input: {
+        type: "object",
+        properties: {
+          // `wait: false` returns the current snapshot immediately without queueing behind
+          // in-flight startup discovery (used by the GUI for fast first paint).
+          wait: { type: "boolean" },
+        },
+        additionalProperties: false,
+      },
       output: statusOutput,
     },
     refresh: {
