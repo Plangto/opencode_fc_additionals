@@ -16,7 +16,7 @@ export interface ThinkingSupport {
   readonly efforts: readonly string[]
 }
 
-/** Per-provider/model thinking choice persisted in this plugin's options. */
+/** Per-provider/model default thinking choice persisted in this plugin's options. */
 export interface ThinkingPreference {
   readonly enabled: boolean
   readonly effort?: string
@@ -96,11 +96,25 @@ export function thinkingSupportOf(model: EnrichedModel): ThinkingSupport | undef
 }
 
 function variantsFor(support: ThinkingSupport, style: ApiStyle): NativeVariant[] {
+  const variants: NativeVariant[] = []
   if (support.efforts.length > 0) {
-    return support.efforts.map((effort) => ({
-      id: effort,
-      settings: style === "anthropic" ? { effort } : { reasoningEffort: effort },
-    }))
+    // A toggle plus effort levels means the model can also disable reasoning. Expose
+    // that as an explicit off variant so per-chat switching and defaultVariant cover it.
+    const hasDisableEffort = support.efforts.includes("none") || support.efforts.includes("off")
+    if (support.toggle && !hasDisableEffort) {
+      variants.push(
+        style === "anthropic"
+          ? { id: "off", settings: { thinking: { type: "disabled" } } }
+          : { id: "off", settings: { reasoningEffort: "none" } },
+      )
+    }
+    for (const effort of support.efforts) {
+      variants.push({
+        id: effort,
+        settings: style === "anthropic" ? { effort } : { reasoningEffort: effort },
+      })
+    }
+    return variants
   }
   if (support.toggle) {
     return style === "anthropic"
@@ -114,17 +128,6 @@ function variantsFor(support: ThinkingSupport, style: ApiStyle): NativeVariant[]
         ]
   }
   return []
-}
-
-function thinkingSettings(preference: ThinkingPreference, style: ApiStyle): Record<string, unknown> | undefined {
-  if (style === "anthropic") {
-    if (!preference.enabled) return { thinking: { type: "disabled" } }
-    if (preference.effort) return { effort: preference.effort }
-    return { thinking: { type: "adaptive" } }
-  }
-  if (!preference.enabled) return { reasoningEffort: "none" }
-  if (preference.effort) return { reasoningEffort: preference.effort }
-  return undefined
 }
 
 /**
@@ -205,13 +208,47 @@ export function applyLimitOverrides(draft: MutableModel, override: ModelLimitOve
   }
 }
 
-/** Applies a saved thinking choice to a model's provider settings (mutates `draft`). */
-export function applyThinkingPreference(draft: MutableModel, preference: ThinkingPreference, style: ApiStyle = "openai"): void {
-  const next = thinkingSettings(preference, style)
-  if (next === undefined) return
-  const current = draft.settings ? { ...draft.settings } : {}
-  Object.assign(current, next)
-  draft.settings = current as NonNullable<Model.Info["settings"]>
+/** Resolves a saved default thinking choice to one of the model's variant IDs. */
+export function thinkingVariant(
+  preference: ThinkingPreference,
+  variants: readonly { readonly id: unknown }[],
+): string | undefined {
+  const ids = new Set(variants.map((variant) => String(variant.id)))
+  if (!preference.enabled) {
+    if (ids.has("off")) return "off"
+    if (ids.has("none")) return "none"
+    return undefined
+  }
+  if (preference.effort !== undefined) return ids.has(preference.effort) ? preference.effort : undefined
+  return ids.has("on") ? "on" : undefined
+}
+
+type ModelWithExperimental = MutableModel & {
+  experimental?: { defaultVariant?: string } & Record<string, unknown>
+}
+
+/** Sets or clears the model's OpenCode default variant without touching provider settings. */
+function setDefaultVariant(draft: MutableModel, variant: string | undefined): void {
+  const target = draft as ModelWithExperimental
+  const current = target.experimental
+  if (variant === undefined) {
+    if (current === undefined || current.defaultVariant === undefined) return
+    const rest = { ...current }
+    delete rest.defaultVariant
+    if (Object.keys(rest).length > 0) target.experimental = rest
+    else delete target.experimental
+    return
+  }
+  target.experimental = { ...(current ?? {}), defaultVariant: variant }
+}
+
+/**
+ * Applies a saved thinking choice as the model's OpenCode `defaultVariant` (the default
+ * for new chats). Per-session thinking levels are chosen in OpenCode's model picker and
+ * saved with the session variant, so this never rewrites provider settings.
+ */
+export function applyThinkingPreference(draft: MutableModel, preference: ThinkingPreference): void {
+  setDefaultVariant(draft, thinkingVariant(preference, draft.variants))
 }
 
 /**
@@ -221,7 +258,7 @@ export function applyThinkingPreference(draft: MutableModel, preference: Thinkin
 export function applyNativeModel(
   draft: MutableModel,
   model: NativeModel,
-  options: { readonly preference?: ThinkingPreference; readonly style?: ApiStyle } = {},
+  options: { readonly preference?: ThinkingPreference } = {},
 ): void {
   draft.modelID = model.id as Model.Info["modelID"]
   draft.name = model.name
@@ -255,5 +292,5 @@ export function applyNativeModel(
     id: variant.id as Model.Info["variants"][number]["id"],
     ...(variant.settings !== undefined ? { settings: { ...variant.settings } as NonNullable<Model.Info["variants"][number]["settings"]> } : {}),
   }))
-  if (options.preference !== undefined) applyThinkingPreference(draft, options.preference, options.style ?? "openai")
+  if (options.preference !== undefined) applyThinkingPreference(draft, options.preference)
 }

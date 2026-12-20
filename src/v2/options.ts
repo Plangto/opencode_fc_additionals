@@ -3,7 +3,7 @@ import type { ModelLimitOverride, ThinkingPreference } from "./model.js"
 
 /** Per-model plugin-owned options, configured under `options.providers.<provider>.models.<modelID>`. */
 export interface ModelOptions {
-  /** Saved thinking/effort choice for this provider/model. */
+  /** Saved default thinking/effort choice for new chats with this provider/model. */
   readonly thinking?: ThinkingPreference
   /** Saved max context/input/output overrides for this provider/model. */
   readonly limit?: ModelLimitOverride
@@ -28,7 +28,7 @@ export interface ProviderOptions {
    * `options.providers.<id>.autoRefresh`.
    */
   readonly autoRefresh?: boolean
-  /** Per-model settings chosen in the opencode_fc_additionals / Providers+ TUI (thinking/effort). */
+  /** Per-model settings chosen in Providers+ (default thinking level for new chats, limits). */
   readonly models?: Readonly<Record<string, ModelOptions>>
 }
 

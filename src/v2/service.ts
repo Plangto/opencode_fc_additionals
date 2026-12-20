@@ -406,13 +406,12 @@ export function createService(host: Host, options: PluginOptions, runtime: Servi
         // picker and requests still send the real name.
         const prefix = providerOptions(options, optionOverrides, id)?.modelPrefix
         const ids = new Set<string>()
-        const style = styleOf(id, candidates.get(id)?.package, options)
         for (const model of entry.models) {
           const key = prefix ? `${prefix}-${model.id}` : model.id
           const preference = modelThinkingPreference(options, optionOverrides, id, key)
           const limit = modelLimitOverride(options, optionOverrides, id, key)
           editor.models.update(id, key, (draft) => {
-            applyNativeModel(draft, model, { preference, style })
+            applyNativeModel(draft, model, { preference })
             applyLimitOverrides(draft, limit)
           })
           ids.add(key)
@@ -602,14 +601,13 @@ export function createService(host: Host, options: PluginOptions, runtime: Servi
     for (const id of ids) {
       const prefModels = providerOptions(options, optionOverrides, id)?.models
       if (prefModels && Object.keys(prefModels).length > 0) {
-        const style = styleOf(id, facts.get(id)?.package ?? candidates.get(id)?.package, options)
         for (const model of editor.list(id)) {
           const modelID = String(model.id)
           const preference = prefModels[modelID]?.thinking
           const limit = prefModels[modelID]?.limit
           if (preference || limit) {
             editor.update(id, modelID, (draft) => {
-              if (preference) applyThinkingPreference(draft, preference, style)
+              if (preference) applyThinkingPreference(draft, preference)
               if (limit) applyLimitOverrides(draft, limit)
             })
           }
@@ -2035,7 +2033,10 @@ export function createService(host: Host, options: PluginOptions, runtime: Servi
       throw error
     }
     const lines = [
-      `Thinking ${preference.enabled ? (preference.effort ? `set to ${preference.effort}` : "enabled") : "disabled"} for '${id}/${modelID}'.`,
+      preference.enabled
+        ? `Default thinking ${preference.effort ? `set to ${preference.effort}` : "enabled"} for '${id}/${modelID}'.`
+        : `Default thinking disabled for '${id}/${modelID}'.`,
+      "New chats use this default; switch the thinking level per chat in OpenCode's model picker.",
     ]
     if (!persisted) {
       lines.push(

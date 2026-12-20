@@ -7,6 +7,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Changed
+- **V2 package 1.5.0**: thinking level is now chosen and saved per chat/session through OpenCode's native model variant picker, while `Providers+` saves the model's **default thinking** level as OpenCode's `experimental.defaultVariant` instead of rewriting provider settings; toggle+effort models expose an explicit `off` variant. See `packages/v2/CHANGELOG.md`.
+
 ## [2.3.0] - 2026-12-20
 
 ### Added

@@ -10,7 +10,9 @@ import type { ModelDetail, ProviderStatus } from "./rpc.js"
  * opencode_fc_additionals / Providers+: a clickable dialog listing the configured
  * providers with an always-present add-provider action and refresh-all, a detail view per
  * provider with every model's full ID/metadata/thinking support, per-provider actions, and
- * a thinking/effort picker that saves the choice per provider/model. Uses @opentui/solid
+ * a thinking/effort picker that saves the default thinking level per provider/model.
+ * OpenCode stores per-chat thinking choices on the session variant, so this only sets
+ * the model's default for new chats. Uses @opentui/solid
  * intrinsics only, so it runs on the host's OpenTUI runtime (no host-internal components).
  *
  * Reactivity note: the view is built with explicit `jsx()` calls whose dynamic parts are
@@ -502,11 +504,11 @@ function thinkingSummary(detail: ModelDetail): { readonly text: string; readonly
   if (detail.preference !== undefined) {
     const current = detail.preference.enabled ? (detail.preference.effort ?? "on") : "off"
     return {
-      text: `think: ${current}  [${prefix}${levels}]`,
+      text: `default think: ${current}  [${prefix}${levels}]`,
       fg: (ctx) => col(detail.preference?.enabled ? ctx.theme.text.feedback.success.base : ctx.theme.text.muted),
     }
   }
-  return { text: `think: ${prefix}${levels}`, fg: (ctx) => col(ctx.theme.text.feedback.warning.base) }
+  return { text: `default think: unset  [${prefix}${levels}]`, fg: (ctx) => col(ctx.theme.text.feedback.warning.base) }
 }
 
 export function metadataLine(detail: ModelDetail): string {
@@ -635,8 +637,18 @@ function thinkingRowView(ctx: Context, model: ProvidersModel, row: Row): RowView
       (row.id === "off"
         ? !preference.enabled || preference.effort === "none"
         : preference.enabled && row.effort === preference.effort)
-    const label = row.id === "off" ? "Thinking: off" : row.effort !== undefined ? `Thinking: ${row.effort}` : "Thinking: on"
-    const detailText = row.id === "off" ? "Disable reasoning for this model" : row.effort !== undefined ? `Reasoning effort: ${row.effort}` : "Enable model reasoning"
+    const label =
+      row.id === "off"
+        ? "Default thinking: off"
+        : row.effort !== undefined
+          ? `Default thinking: ${row.effort}`
+          : "Default thinking: on"
+    const detailText =
+      row.id === "off"
+        ? "New chats disable reasoning for this model"
+        : row.effort !== undefined
+          ? `New chats use reasoning effort ${row.effort}`
+          : "New chats enable model reasoning"
     return {
       label,
       detail: detailText,
@@ -744,14 +756,15 @@ function thinkingEl(ctx: Context, model: ProvidersModel): JSX.Element {
         if (support.toggle) headerBits.push("on/off toggle")
       }
       const children: JSX.Element[] = [
-        textEl({ fg: col(c.hue.interactive[300]), children: `Thinking · ${providerID}/${detail?.id ?? ""}` }),
+        textEl({ fg: col(c.hue.interactive[300]), children: `Default thinking · ${providerID}/${detail?.id ?? ""}` }),
         textEl({ fg: col(c.text.muted), children: headerBits.join(" · ") }),
       ]
       if (detail?.preference === undefined) {
         children.push(
           textEl({
             fg: col(c.text.feedback.warning.base),
-            children: "First time for this provider/model: choose a thinking level to save it.",
+            children:
+              "No saved default for this provider/model. Choose a default for new chats; switch levels per chat in OpenCode's model picker.",
           }),
         )
       }
@@ -776,7 +789,7 @@ function thinkingEl(ctx: Context, model: ProvidersModel): JSX.Element {
 }
 
 function footerHint(view: ProvidersView): string {
-  if (view === "thinking") return "enter save thinking · ← back · esc close"
+  if (view === "thinking") return "enter save default · ← back · esc close"
   if (view === "detail") return "enter select model · m add model IDs · t auto refresh (5h) · r reload provider · ← back · esc close"
   return "enter open · a add provider · r refresh all · esc close"
 }

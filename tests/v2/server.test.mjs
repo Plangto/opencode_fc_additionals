@@ -404,7 +404,7 @@ test("discovered models keep known endpoint types in status and native models wh
   }
 })
 
-test("setModelThinking persists per model, applies settings to the host model, and status reports details and preference", async () => {
+test("setModelThinking persists per model as the default variant, leaves settings alone, and status reports details and preference", async () => {
   const directory = await tempDir()
   const configPath = configFile(directory)
   await fs.writeFile(
@@ -437,6 +437,7 @@ test("setModelThinking persists per model, applies settings to the host model, a
     assert.equal(plain.thinking, undefined)
     assert.equal(plain.reasoning, undefined)
     assert.deepEqual(host.records().get("proxy").models.get("vendor/gpt-4o").variants, [
+      { id: "off", settings: { reasoningEffort: "none" } },
       { id: "low", settings: { reasoningEffort: "low" } },
       { id: "high", settings: { reasoningEffort: "high" } },
       { id: "max", settings: { reasoningEffort: "max" } },
@@ -454,7 +455,8 @@ test("setModelThinking persists per model, applies settings to the host model, a
     assert.deepEqual(saved.plugins[0].options.providers.proxy.models["vendor/gpt-4o"], {
       thinking: { enabled: true, effort: "high" },
     })
-    assert.equal(host.models().get("proxy/vendor/gpt-4o").settings.reasoningEffort, "high")
+    assert.equal(host.models().get("proxy/vendor/gpt-4o").experimental.defaultVariant, "high")
+    assert.equal(host.models().get("proxy/vendor/gpt-4o").settings?.reasoningEffort, undefined)
     const after = await rpc(host).status({})
     assert.deepEqual(after.providers.find((p) => p.id === "proxy").modelDetails.find((d) => d.id === "vendor/gpt-4o").preference, {
       enabled: true,
@@ -469,7 +471,8 @@ test("setModelThinking persists per model, applies settings to the host model, a
       JSON.parse(await fs.readFile(configPath, "utf8")).plugins[0].options.providers.proxy.models["vendor/gpt-4o"],
       { thinking: { enabled: false } },
     )
-    assert.equal(host.models().get("proxy/vendor/gpt-4o").settings.reasoningEffort, "none")
+    assert.equal(host.models().get("proxy/vendor/gpt-4o").experimental.defaultVariant, "off")
+    assert.equal(host.models().get("proxy/vendor/gpt-4o").settings?.reasoningEffort, undefined)
     const finalStatus = await rpc(host).status({})
     assert.deepEqual(
       finalStatus.providers.find((p) => p.id === "proxy").modelDetails.find((d) => d.id === "vendor/gpt-4o").preference,
@@ -575,7 +578,8 @@ test("setModelThinking without a plugin entry stays session-only and still appli
     assert.equal("configPath" in result, false)
     assert.match(result.message, /Session only/)
     assert.equal(await fs.readFile(configPath, "utf8"), original, "config is not touched")
-    assert.equal(host.models().get("proxy/vendor/gpt-4o").settings.reasoningEffort, "low")
+    assert.equal(host.models().get("proxy/vendor/gpt-4o").experimental.defaultVariant, "low")
+    assert.equal(host.models().get("proxy/vendor/gpt-4o").settings?.reasoningEffort, undefined)
     const status = await rpc(host).status({})
     assert.deepEqual(
       status.providers.find((p) => p.id === "proxy").modelDetails.find((d) => d.id === "vendor/gpt-4o").preference,

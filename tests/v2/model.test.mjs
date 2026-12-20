@@ -267,6 +267,7 @@ test("effort reasoning_options produce selectable variants with the right wire s
   }
   const openai = apply("reasoner", enriched)
   assert.deepEqual(openai.variants, [
+    { id: "off", settings: { reasoningEffort: "none" } },
     { id: "low", settings: { reasoningEffort: "low" } },
     { id: "high", settings: { reasoningEffort: "high" } },
     { id: "max", settings: { reasoningEffort: "max" } },
@@ -277,9 +278,19 @@ test("effort reasoning_options produce selectable variants with the right wire s
   assert.equal(anthropicNative.reasoning, true)
   assert.deepEqual(anthropicNative.thinking, { toggle: true, efforts: ["low", "high", "max"] })
   assert.deepEqual(anthropicNative.variants, [
+    { id: "off", settings: { thinking: { type: "disabled" } } },
     { id: "low", settings: { effort: "low" } },
     { id: "high", settings: { effort: "high" } },
     { id: "max", settings: { effort: "max" } },
+  ])
+
+  const effortOnly = toNativeModel(
+    "effort-only",
+    { name: "Effort only", reasoning: true, reasoning_options: [{ type: "effort", values: ["low", "high"] }] },
+  )
+  assert.deepEqual(effortOnly.variants, [
+    { id: "low", settings: { reasoningEffort: "low" } },
+    { id: "high", settings: { reasoningEffort: "high" } },
   ])
 })
 
@@ -294,32 +305,51 @@ test("toggle-only reasoning_options produce off/on variants per API style", () =
   ])
 })
 
-test("applyThinkingPreference writes provider settings per API style and keeps unrelated settings", () => {
-  for (const [style, enabled, effort, expected] of [
-    ["openai", true, "high", { reasoningEffort: "high" }],
-    ["openai", true, undefined, undefined],
-    ["openai", false, undefined, { reasoningEffort: "none" }],
-    ["anthropic", true, "max", { effort: "max" }],
-    ["anthropic", true, undefined, { thinking: { type: "adaptive" } }],
-    ["anthropic", false, undefined, { thinking: { type: "disabled" } }],
-  ]) {
-    const draft = Model.Info.default("proxy", "reasoner")
-    draft.settings = { temperature: 1 }
-    applyThinkingPreference(draft, { enabled, ...(effort ? { effort } : {}) }, style)
-    if (expected === undefined) {
-      assert.deepEqual(draft.settings, { temperature: 1 }, `${style} keeps settings unchanged`)
-      continue
-    }
-    const decoded = Schema.decodeUnknownSync(Model.Info)(draft)
-    for (const [key, value] of Object.entries(expected)) {
-      if (key === "reasoningEffort") assert.equal(decoded.settings.reasoningEffort, value, `${style} ${enabled}`)
-      else assert.deepEqual(decoded.settings[key], value, `${style} ${enabled}`)
-    }
-    assert.equal(decoded.settings.temperature, 1, `${style} preserves unrelated settings`)
-  }
+test("applyThinkingPreference sets experimental.defaultVariant and leaves provider settings alone", () => {
+  const variants = [
+    { id: "low", settings: { reasoningEffort: "low" } },
+    { id: "high", settings: { reasoningEffort: "high" } },
+  ]
+  const draft = Model.Info.default("proxy", "reasoner")
+  draft.variants = variants
+  draft.settings = { temperature: 1 }
+  draft.experimental = { defaultVariant: "low", speed: { base: "base", id: "fast", faster: true } }
+  applyThinkingPreference(draft, { enabled: true, effort: "high" })
+  assert.equal(draft.experimental.defaultVariant, "high")
+  assert.deepEqual(draft.experimental.speed, { base: "base", id: "fast", faster: true })
+  assert.deepEqual(draft.settings, { temperature: 1 })
+
+  // A preference that does not name an existing variant clears only defaultVariant.
+  applyThinkingPreference(draft, { enabled: true, effort: "extreme" })
+  assert.equal("defaultVariant" in draft.experimental, false)
+  assert.deepEqual(draft.experimental.speed, { base: "base", id: "fast", faster: true })
+  assert.deepEqual(draft.settings, { temperature: 1 })
+  applyThinkingPreference(draft, { enabled: false })
+  assert.deepEqual(draft.experimental, { speed: { base: "base", id: "fast", faster: true } })
+  assert.deepEqual(draft.settings, { temperature: 1 })
+
+  const toggleDraft = Model.Info.default("proxy", "toggle")
+  toggleDraft.variants = [{ id: "off", settings: { reasoningEffort: "none" } }, { id: "on" }]
+  applyThinkingPreference(toggleDraft, { enabled: false })
+  assert.equal(toggleDraft.experimental.defaultVariant, "off")
+  assert.equal(toggleDraft.settings, undefined)
+  applyThinkingPreference(toggleDraft, { enabled: true })
+  assert.equal(toggleDraft.experimental.defaultVariant, "on")
+
+  const noneDraft = Model.Info.default("proxy", "none")
+  noneDraft.variants = [
+    { id: "none", settings: { reasoningEffort: "none" } },
+    { id: "low", settings: { reasoningEffort: "low" } },
+  ]
+  applyThinkingPreference(noneDraft, { enabled: false })
+  assert.equal(noneDraft.experimental.defaultVariant, "none")
+  applyThinkingPreference(noneDraft, { enabled: true, effort: "low" })
+  assert.equal(noneDraft.experimental.defaultVariant, "low")
+  applyThinkingPreference(noneDraft, { enabled: true, effort: "extreme" })
+  assert.equal(noneDraft.experimental, undefined)
 })
 
-test("applyNativeModel applies a saved thinking preference while converting discovered fields", () => {
+test("applyNativeModel applies a saved default thinking variant while converting discovered fields", () => {
   const enriched = {
     name: "Reasoner",
     reasoning: true,
@@ -328,21 +358,24 @@ test("applyNativeModel applies a saved thinking preference while converting disc
     limit: { context: 64000, output: 8000 },
   }
   const draft = Model.Info.default("proxy", "reasoner")
-  applyNativeModel(draft, toNativeModel("reasoner", enriched), { preference: { enabled: true, effort: "high" }, style: "openai" })
+  draft.settings = { baseURL: "https://example.test/v1" }
+  applyNativeModel(draft, toNativeModel("reasoner", enriched), { preference: { enabled: true, effort: "high" } })
   const decoded = Schema.decodeUnknownSync(Model.Info)(draft)
   assert.equal(decoded.capabilities.tools, true)
   assert.equal(decoded.limit.context, 64000)
-  assert.equal(decoded.variants.length, 2)
-  assert.equal(decoded.settings.reasoningEffort, "high")
+  assert.equal(decoded.variants.length, 3)
+  assert.equal(draft.experimental.defaultVariant, "high")
+  assert.deepEqual(draft.settings, { baseURL: "https://example.test/v1" })
 
   const anthropicDraft = Model.Info.default("proxy", "reasoner")
   applyNativeModel(anthropicDraft, toNativeModel("reasoner", enriched, "anthropic"), {
     preference: { enabled: true, effort: "low" },
-    style: "anthropic",
   })
   const decodedAnthropic = Schema.decodeUnknownSync(Model.Info)(anthropicDraft)
-  assert.equal(decodedAnthropic.settings.effort, "low")
+  assert.equal(anthropicDraft.experimental.defaultVariant, "low")
+  assert.equal(anthropicDraft.settings, undefined)
   assert.deepEqual(decodedAnthropic.variants, [
+    { id: "off", settings: { thinking: { type: "disabled" } } },
     { id: "low", settings: { effort: "low" } },
     { id: "high", settings: { effort: "high" } },
   ])

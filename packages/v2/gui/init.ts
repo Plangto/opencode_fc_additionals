@@ -319,7 +319,7 @@ export default plugin.defineWindow((ctx) => {
 
   function thinkingText(model: ModelDetail): string {
     const preference = model.preference
-    if (!preference) return "default"
+    if (!preference) return "unset"
     if (!preference.enabled) return "off"
     return preference.effort ?? "on"
   }
@@ -328,34 +328,39 @@ export default plugin.defineWindow((ctx) => {
     if (busy) return
     const support = model.thinking
     if (!support) {
-      Toast.Info("Think", `Model '${model.id}' has no thinking levels.`)
+      Toast.Info("Default thinking", `Model '${model.id}' has no thinking levels.`)
       return
     }
     task.spawn(async () => {
       let label = `thinking:${provider.id}:${model.id}`
       try {
         const options: DialogSelectOption[] = []
-        const efforts = support.efforts ?? []
+        const allEfforts = support.efforts ?? []
+        const efforts = allEfforts.filter((effort) => effort !== "none")
         for (const effort of efforts) {
           options.push({
             value: `on:${effort}`,
-            label: `Think: ${effort}`,
-            description: `Use thinking level ${effort}`,
+            label: `Default think: ${effort}`,
+            description: `New chats use reasoning effort ${effort}`,
           })
         }
-        if (efforts.length === 0 && support.toggle) options.push({ value: "on", label: "Think: on", description: "Turn thinking on" })
-        if (support.toggle || efforts.includes("none")) options.push({ value: "off", label: "Think: off", description: "Turn thinking off" })
+        if (efforts.length === 0 && support.toggle) {
+          options.push({ value: "on", label: "Default think: on", description: "New chats turn thinking on" })
+        }
+        if (support.toggle || allEfforts.includes("none")) {
+          options.push({ value: "off", label: "Default think: off", description: "New chats turn thinking off" })
+        }
         if (options.length === 0) return
 
         let current: string | undefined
         if (model.preference) {
-          if (!model.preference.enabled) current = "off"
+          if (!model.preference.enabled || model.preference.effort === "none") current = "off"
           else if (model.preference.effort) current = `on:${model.preference.effort}`
           else current = "on"
         }
         const pick = await Dialog.SelectAsync({
-          title: `Think — ${provider.id}/${model.id}`,
-          body: "Choose a thinking level.",
+          title: `Default thinking - ${provider.id}/${model.id}`,
+          body: "Choose the default thinking level for new chats. You can still switch levels per chat in OpenCode's model picker.",
           options,
           ...(current && options.some((option) => option.value === current) ? { value: current } : {}),
         })
@@ -367,13 +372,13 @@ export default plugin.defineWindow((ctx) => {
         touch()
         const res = await callRpc<ActionResult>("setModelThinking", input)
         if (res?.ok) {
-          Toast.Success("Think saved", res.message ?? "")
+          Toast.Success("Default thinking saved", res.message ?? "")
           await loadStatus()
         } else {
-          Toast.Error("Think not saved", res?.message ?? "Request failed.")
+          Toast.Error("Default thinking not saved", res?.message ?? "Request failed.")
         }
       } catch (cause) {
-        Toast.Error("Think not saved", errorText(cause))
+        Toast.Error("Default thinking not saved", errorText(cause))
       } finally {
         if (busy === label) {
           busy = ""
@@ -429,8 +434,8 @@ export default plugin.defineWindow((ctx) => {
         const options: DialogSelectOption[] = [
           {
             value: "thinking",
-            label: `Think: ${thinkingText(model)}`,
-            description: model.thinking ? "Change thinking level" : "This model has no thinking levels",
+            label: `Default think: ${thinkingText(model)}`,
+            description: model.thinking ? "Default thinking level for new chats" : "This model has no thinking levels",
           },
           {
             value: "context",
@@ -719,7 +724,7 @@ export default plugin.defineWindow((ctx) => {
     const badges: UiNode[] = []
     if (type !== "chat") badges.push(ui.badge({ text: type, variant: "neutral" }))
     if (model.thinking) {
-      badges.push(ui.badge({ text: `think: ${thinkingText(model)}`, variant: "accent" }))
+      badges.push(ui.badge({ text: `default think: ${thinkingText(model)}`, variant: "accent" }))
     }
     return ui.frame(
       {
@@ -958,7 +963,7 @@ export default plugin.defineWindow((ctx) => {
   ctx.AddSettingsPage({
     id: "providers",
     title: "Providers+",
-    description: "opencode_fc_additionals: dynamic providers, models, thinking levels and refreshes",
+    description: "opencode_fc_additionals: dynamic providers, models, default thinking levels and refreshes",
     icon: "providers",
     render: (view) => render(view),
   })
@@ -967,7 +972,7 @@ export default plugin.defineWindow((ctx) => {
     id: "open",
     title: "Providers+: providers & models",
     description:
-      "opencode_fc_additionals: manage providers and models, add model IDs, pick thinking level, refresh",
+      "opencode_fc_additionals: manage providers and models, add model IDs, pick default thinking level, refresh",
     keywords: "opencode_fc_additionals providers models thinking refresh",
     group: "opencode_fc_additionals",
     slash: { name: "providers" },

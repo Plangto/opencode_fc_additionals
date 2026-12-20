@@ -96,7 +96,7 @@ absent from OpenCode's model lists.
         "deepseek": {                          // usually written by Providers+ model Settings
           "models": {
             "deepseek-v4.1-flash": {
-              "thinking": { "enabled": true, "effort": "high" },
+              "thinking": { "enabled": true, "effort": "high" }, // default variant for new chats (per-chat choice lives on the session)
               "limit": { "context": 128000, "input": 64000, "output": 8192 }
             }
           }
@@ -134,26 +134,30 @@ it in the Providers+ dialog (select a provider → "Auto refresh (5h)") or over 
 object entry, the toggle applies to the current session only and says so — the plugin never
 invents a second registration of itself.
 
-### Model metadata and thinking level / effort
+### Model metadata and default thinking level / effort
 
 Selected models show their full `provider/model` ID and metadata from models.dev: context and
 output limits, input modalities, tool calling, and reasoning support. When models.dev advertises
 `reasoning_options`, the plugin parses them into selectable efforts (e.g. `low`, `high`, `max`)
 and/or an on/off toggle and generates OpenCode model `variants` for them (`reasoningEffort` for
-OpenAI-compatible providers; `effort`/`thinking` for Anthropic-style providers).
+OpenAI-compatible providers; `effort`/`thinking` for Anthropic-style providers). A toggle combined
+with effort levels also gets an explicit `off` variant so reasoning can be disabled per chat.
 
 When you choose a model with configurable thinking in `Providers+`, a picker asks for its
-thinking level/effort **the first time** for that provider/model; subsequent uses preselect the
-saved choice so you can change it later. The choice is saved under
+**default** thinking level/effort **the first time** for that provider/model; subsequent uses
+preselect the saved choice so you can change it later. The choice is saved under
 `options.providers.<provider>.models.<modelID>.thinking` as `{ "enabled": true, "effort": "high" }`
 (or `{ "enabled": false }`), where `<modelID>` is the effective model ID (including `modelPrefix`),
-and is applied to the model's settings on the host. It can also be set over RPC with
+and is applied as the model's OpenCode `experimental.defaultVariant` (the default variant for new
+chats) without rewriting provider settings. Per-chat thinking levels are selected in OpenCode's
+model picker using those variants and saved with the session, so changing the level in a chat does
+not overwrite this global default. It can also be set over RPC with
 `setModelThinking({ providerID, modelID, enabled, effort? })`. The global config is preferred when
 it declares this plugin (otherwise the project config is used if it declares it). If neither
 declares this plugin as an object entry, the choice applies to the current session only and the
 result says so. Models without configurable thinking options show an info message instead.
 
-In the Desktop GUI, each model row has a **Settings** button for the thinking level and the
+In the Desktop GUI, each model row has a **Settings** button for the default thinking level and the
 max context, max input and max output. Enter `0` (or leave the prompt empty) to restore the
 model default for that field. Limit overrides are saved under
 `options.providers.<provider>.models.<modelID>.limit` and can also be set over RPC with
@@ -221,7 +225,7 @@ auto-refresh badges). Each row has a small refresh icon to refresh that provider
 all** refreshes every provider and reloads the status (there is no separate reload-status button).
 Opening a provider shows every model with metadata, named accounts (**Add account** with a name and
 API key, **Use** to switch, **Delete** to remove), **Add model IDs** with a type, **Settings**
-on every model row (thinking level, max context, max input, max output), **Refresh models**,
+on every model row (default thinking level for new chats, max context, max input, max output), **Refresh models**,
 the 5-hour auto refresh toggle, and **Delete provider**. The opened provider stays open after
 a setting changes.
 Provider and model changes are saved to the global config. Deleting an active account first
@@ -236,11 +240,11 @@ and removed keys remain in OpenCode's `/connect` credential store until removed 
 
 | Surface | Name | What it does |
 |---|---|---|
-| TUI | `/providers` (`Providers+`, palette: "Providers+ - providers & models", grouped under `opencode_fc_additionals`) + the clickable `Providers+` status-bar entry | Opens the `Providers+` dialog under the top `opencode_fc_additionals` header (the umbrella where future tools can be added). List view: always offers "Add provider" and "Refresh all providers", then every configured provider (base URL, model count, error/pending/auto badges). Provider detail view: "Add model IDs", "Auto refresh (5h)" toggle, "Reload models", Back, and **every** model row (no truncation) with its full `provider/model` ID, metadata (including model `type`) and thinking badge; non-chat types get a type badge. Selecting a model with thinking options opens the thinking/effort picker (current choice preselected; saved per provider/model and persisted under the plugin options); models without options show an info message. The add-model wizard asks for the model type (`chat` default; `decision`, `image`, `video`, `realtime`, `embedding`, `transcription`). Keyboard: `enter` open/select, `a` add provider, `m` add model IDs, `t` auto refresh, `r` refresh all / reload provider, `←` back, `esc` close. The old separate `/add-provider`, `/add-model`/`/add-models` and `/reload-models`/`/refresh-models` TUI slash commands were removed; everything is in `Providers+`. |
+| TUI | `/providers` (`Providers+`, palette: "Providers+ - providers & models", grouped under `opencode_fc_additionals`) + the clickable `Providers+` status-bar entry | Opens the `Providers+` dialog under the top `opencode_fc_additionals` header (the umbrella where future tools can be added). List view: always offers "Add provider" and "Refresh all providers", then every configured provider (base URL, model count, error/pending/auto badges). Provider detail view: "Add model IDs", "Auto refresh (5h)" toggle, "Reload models", Back, and **every** model row (no truncation) with its full `provider/model` ID, metadata (including model `type`) and default thinking badge; non-chat types get a type badge. Selecting a model with thinking options opens the default thinking/effort picker (current choice preselected; saved per provider/model as the model's `defaultVariant` for new chats, while per-chat levels use OpenCode's native model picker); models without options show an info message. The add-model wizard asks for the model type (`chat` default; `decision`, `image`, `video`, `realtime`, `embedding`, `transcription`). Keyboard: `enter` open/select, `a` add provider, `m` add model IDs, `t` auto refresh, `r` refresh all / reload provider, `←` back, `esc` close. The old separate `/add-provider`, `/add-model`/`/add-models` and `/reload-models`/`/refresh-models` TUI slash commands were removed; everything is in `Providers+`. |
 | Agent tool | `refresh-models` | Re-discovers every dynamic provider; optional `providerID`. |
 | Agent tool | `add-provider` | Restricted add on already approved origins (see Security model): new-provider adds are credential-free; updates of an existing provider on its same approved origin use its active credential. Accepts `apiStyle` (`"openai"`/`"anthropic"`). Anything else returns `approval_required` without contacting the endpoint. |
-| GUI (OpenCode 2.6.4 Desktop) | `Providers+` panel, Settings page, titlebar button, command `/providers` | Same provider/model/thinking/refresh UI as the TUI, built on the server RPC, plus a **Settings** button for each model (thinking level, max context, max input, max output), named accounts (add, switch, delete), delete provider, and a per-provider refresh icon button. Changing a setting keeps the provider open. |
-| RPC | `@plangto/opencode_fc_additionals_v2` → `status`, `refresh`, `addProvider`, `addModel`, `setAutoRefresh`, `setModelThinking`, `setModelLimit`, `addAccount`, `switchAccount`, `removeAccount`, `removeProvider` | Shared server contract used by the TUI and Desktop GUI (exported from `@plangto/opencode_fc_additionals_v2/rpc`). `status` providers include `modelDetails` (name, `type`, effective limits including `inputLimit`, modalities, tools, reasoning, thinking support and saved preference), `autoRefresh: true` when opted in, and secret-free `accounts` (`id`, `label`, `method`, `active`). `addModel({ providerID, modelIDs, type? })` accepts the known model types (`chat` default). `addAccount({ providerID, label, apiKey })` stores and selects an account; `switchAccount({ providerID, accountID })` activates one; `removeAccount({ providerID, accountID })` switches away if needed and removes it from Providers+; `removeProvider({ providerID })` deletes `providers.<id>` from the global config. `setModelLimit({ providerID, modelID, context?, input?, output? })` saves limit overrides; 0 restores the default. `setAutoRefresh`, `setModelThinking` and `setModelLimit` report `persisted: false` when the config does not declare the plugin (session-only). |
+| GUI (OpenCode 2.6.4 Desktop) | `Providers+` panel, Settings page, titlebar button, command `/providers` | Same provider/model/default-thinking/refresh UI as the TUI, built on the server RPC, plus a **Settings** button for each model (default thinking level for new chats, max context, max input, max output), named accounts (add, switch, delete), delete provider, and a per-provider refresh icon button. Changing a setting keeps the provider open. |
+| RPC | `@plangto/opencode_fc_additionals_v2` → `status`, `refresh`, `addProvider`, `addModel`, `setAutoRefresh`, `setModelThinking`, `setModelLimit`, `addAccount`, `switchAccount`, `removeAccount`, `removeProvider` | Shared server contract used by the TUI and Desktop GUI (exported from `@plangto/opencode_fc_additionals_v2/rpc`). `status` providers include `modelDetails` (name, `type`, effective limits including `inputLimit`, modalities, tools, reasoning, thinking support and saved preference), `autoRefresh: true` when opted in, and secret-free `accounts` (`id`, `label`, `method`, `active`). `addModel({ providerID, modelIDs, type? })` accepts the known model types (`chat` default). `addAccount({ providerID, label, apiKey })` stores and selects an account; `switchAccount({ providerID, accountID })` activates one; `removeAccount({ providerID, accountID })` switches away if needed and removes it from Providers+; `removeProvider({ providerID })` deletes `providers.<id>` from the global config. `setModelLimit({ providerID, modelID, context?, input?, output? })` saves limit overrides; 0 restores the default. `setModelThinking({ providerID, modelID, enabled, effort? })` saves the default thinking choice as the model's `experimental.defaultVariant`; per-chat choices stay on the session variant. `setAutoRefresh`, `setModelThinking` and `setModelLimit` report `persisted: false` when the config does not declare the plugin (session-only). |
 
 In OpenCode 2.x agent tools from plugins are exposed through Code Mode
 (`tools["refresh-models"]({})` inside `execute`), not as top-level function tools.

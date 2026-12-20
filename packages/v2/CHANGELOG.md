@@ -5,6 +5,13 @@ All notable changes to `@plangto/opencode_fc_additionals_v2` are documented here
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [1.5.0] - 2026-12-20
+
+### Changed
+- **Thinking level is now a per-chat/session choice with a saved model default:** the Providers+ thinking picker and `setModelThinking` RPC now set the model's OpenCode `experimental.defaultVariant` (the default variant for new chats) instead of rewriting provider `settings.reasoningEffort`, `effort` or `thinking`. Each chat keeps its own selected variant in OpenCode's native model picker and session state. UI labels, toasts and docs call this the **default thinking** level.
+- `applyThinkingPreference` now only sets or clears `experimental.defaultVariant` and never touches provider settings; saved values that do not name an existing variant leave no stale default behind.
+- Models whose models.dev `reasoning_options` combine a toggle with effort levels now expose an explicit `off` variant (`reasoningEffort: "none"` for OpenAI-compatible, `thinking: { type: "disabled" }` for Anthropic-style) so both the default and per-chat pickers can disable reasoning. Effort-only models keep their effort variants.
+
 ## [1.4.1] - 2026-12-20
 
 ### Fixed
