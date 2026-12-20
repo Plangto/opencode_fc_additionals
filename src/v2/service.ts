@@ -2,10 +2,11 @@ import type { Plugin } from "@opencode/plugin"
 import type { ProviderEditor, ProviderRecord } from "@opencode/plugin/promise/provider"
 import type { IntegrationEditor } from "@opencode/plugin/promise/integration"
 import type { ModelEditor } from "@opencode/plugin/promise/model"
-import { clearModelsDevCache, discoverAndEnrich, enrichManualModel, type ApiStyle, type DisplayStyle, type EnrichedModel } from "./discover.js"
+import { discoverAndEnrich, enrichManualModel, refreshModelsDevCatalog, warmModelsDevCatalog, type ApiStyle, type DisplayStyle, type EnrichedModel } from "./discover.js"
 import { applyLimitOverrides, applyNativeModel, applyThinkingPreference, toNativeModel, toNativeModels, type ModelLimitOverride, type NativeModel, type ThinkingPreference } from "./model.js"
 import type { PluginOptions, ModelOptions, ProviderOptions } from "./options.js"
 import { ConfigError, persistAutoRefresh, persistManualModels, persistModelLimit, persistModelThinking, persistProvider, readConfiguredModelsSync, readProviders, removeProvider as removeProviderFromConfig, resolveGlobalConfigDir, type PersistedModel } from "./persist.js"
+import { readCachedInventories, removeCachedInventory, writeCachedInventory, type CachedInventory } from "./inventory-cache.js"
 import { MODEL_TYPES, isModelType, type AddAccountInput, type AddModelResult, type AddProviderResult, type ManageResult, type ModelDetail, type ModelType, type ProviderAccount, type ProviderStatus, type RefreshResult, type RemoveAccountInput, type RemoveProviderInput, type SetAutoRefreshResult, type SetModelLimitInput, type SetModelLimitResult, type SetModelThinkingInput, type SetModelThinkingResult, type SwitchAccountInput } from "./rpc.js"
 import { CancelledError, SafeError, checkBaseURL, displayURL, fingerprint, isHttpUrl, safeMessage, urlSecrets } from "./secure.js"
 
@@ -135,6 +136,7 @@ interface Pending {
 
 interface Reconcile {
   reload: boolean
+  integrations: boolean
   discover: boolean
   verify: boolean
   pending: boolean
@@ -218,6 +220,14 @@ function checkpoint(signal: AbortSignal) {
   if (signal.aborted) throw new CancelledError()
 }
 
+/** Order-independent structural equality of two discovered model lists. */
+function sameNativeModels(a: readonly NativeModel[], b: readonly NativeModel[]): boolean {
+  if (a.length !== b.length) return false
+  const left = [...a].sort((x, y) => x.id.localeCompare(y.id))
+  const right = [...b].sort((x, y) => x.id.localeCompare(y.id))
+  return JSON.stringify(left) === JSON.stringify(right)
+}
+
 /**
  * Owns one plugin generation's discovery state. Transforms only replay the last
  * successful inventory for the exact provider source that produced it; network
@@ -227,6 +237,8 @@ function checkpoint(signal: AbortSignal) {
 export function createService(host: Host, options: PluginOptions, runtime: ServiceRuntime = {}) {
   const autoRefreshMs = runtime.autoRefreshMs ?? AUTO_REFRESH_INTERVAL_MS
   const inventory = new Map<string, Inventory>()
+  // Last fetched models from a previous run, keyed by provider ID (reused when source matches).
+  const cachedInventories = readCachedInventories()
   const lastErrors = new Map<string, string>()
   // Per-provider option overrides this plugin wrote during the session (e.g. `discover: true`
   // added alongside manual models); the parsed startup options only update on plugin reload.
@@ -261,7 +273,7 @@ export function createService(host: Host, options: PluginOptions, runtime: Servi
   const lifetime = new AbortController()
   let queue: Promise<unknown> = Promise.resolve()
   const background = new Set<Promise<unknown>>()
-  let flags: Reconcile = { reload: false, discover: false, verify: false, pending: false, ownership: false }
+  let flags: Reconcile = { reload: false, integrations: false, discover: false, verify: false, pending: false, ownership: false }
   let timer: ReturnType<typeof setTimeout> | undefined
   let followUp: ReturnType<typeof setTimeout> | undefined
   // Secret-free account metadata cached for synchronous status(); refreshed during reconcile/RPC.
@@ -360,10 +372,25 @@ export function createService(host: Host, options: PluginOptions, runtime: Servi
     return { next, known }
   }
 
+  /** Remembers a provider's discovered models on disk so they survive restarts and outages. */
+  function remember(id: string, entry: Inventory) {
+    const cached: CachedInventory = {
+      source: entry.source,
+      credential: entry.credential,
+      baseURL: entry.baseURL,
+      models: [...entry.models],
+      refreshedAt: entry.refreshedAt,
+    }
+    cachedInventories.set(id, cached)
+    writeCachedInventory(id, cached)
+  }
+
   /** Forgets everything derived from a provider's previous source or connection. */
   function drop(id: string) {
     inventory.delete(id)
     lastErrors.delete(id)
+    cachedInventories.delete(id)
+    removeCachedInventory(id)
     for (const key of [...attempted]) if (key.startsWith(`${id}\n`)) attempted.delete(key)
   }
 
@@ -652,15 +679,31 @@ export function createService(host: Host, options: PluginOptions, runtime: Servi
         if (prepared.get(id)?.source !== now?.source) prepared.delete(id)
         patch.reload = true
       }
-      // New candidates need a reload so their connection methods (legacy env) are registered
-      // before discovery resolves the connection execution will use.
-      for (const id of next.keys()) if (!previous.has(id)) patch.reload = true
+      // New candidates only need their integration methods (legacy env / key) registered
+      // before discovery resolves the connection execution will use; the provider/model
+      // folds happen once, after discovery, unless cached models are ready to inject.
       for (const [id, entry] of [...prepared]) {
         const candidate = next.get(id)
         if (candidate?.source !== entry.source || inventory.has(id)) continue
         prepared.delete(id)
         inventory.set(id, entry)
+        remember(id, entry)
         attempted.add(attemptKey(candidate))
+        patch.reload = true
+      }
+      // Replay the last fetched models for matching providers right away, so new chats and
+      // outages still show them; startup discovery then refreshes or keeps them on failure.
+      for (const candidate of next.values()) {
+        if (inventory.has(candidate.id) || pending.has(candidate.id)) continue
+        const saved = cachedInventories.get(candidate.id)
+        if (saved === undefined || saved.source !== candidate.source) continue
+        inventory.set(candidate.id, {
+          source: saved.source,
+          credential: saved.credential,
+          baseURL: saved.baseURL,
+          models: saved.models,
+          refreshedAt: saved.refreshedAt,
+        })
         patch.reload = true
       }
       for (const [id, added] of pending) {
@@ -670,12 +713,14 @@ export function createService(host: Host, options: PluginOptions, runtime: Servi
           patch.reload = true
         }
       }
+      for (const id of next.keys()) if (!previous.has(id)) patch.integrations = true
       for (const candidate of next.values()) if (!attempted.has(attemptKey(candidate))) patch.discover = true
       if (external && inventory.size > 0) patch.verify = true
       if (external && pending.size > 0) patch.pending = true
       // Config may now define models with the same IDs this plugin injects; only a fold without
-      // the injections can tell (ID subtraction cannot).
-      if (external && needsOwnershipProbe()) {
+      // the injections can tell (ID subtraction cannot). A first fold that injected nothing
+      // needs no probe: candidate selection already saw the config's real models.
+      if (external && injected.size > 0 && needsOwnershipProbe()) {
         ownershipStale = true
         patch.ownership = true
       }
@@ -711,6 +756,7 @@ export function createService(host: Host, options: PluginOptions, runtime: Servi
     if (lifetime.signal.aborted) return
     flags = {
       reload: flags.reload || patch.reload === true,
+      integrations: flags.integrations || patch.integrations === true,
       discover: flags.discover || patch.discover === true,
       verify: flags.verify || patch.verify === true,
       pending: flags.pending || patch.pending === true,
@@ -720,7 +766,7 @@ export function createService(host: Host, options: PluginOptions, runtime: Servi
     timer = setTimeout(() => {
       timer = undefined
       const run = flags
-      flags = { reload: false, discover: false, verify: false, pending: false, ownership: false }
+      flags = { reload: false, integrations: false, discover: false, verify: false, pending: false, ownership: false }
       void track(serialize(lifetime.signal, () => reconcile(run), () => undefined)).catch(() => undefined)
     }, 0)
   }
@@ -731,6 +777,7 @@ export function createService(host: Host, options: PluginOptions, runtime: Servi
     if (run.pending && pending.size > 0) reload = (await checkPendingConfig(signal)) || reload
     if (run.verify) reload = (await verifyConnections(signal)) || reload
     if (reload) await reloadHost(signal)
+    else if (run.integrations) await reloadIntegrations(signal)
     await ensureOwnership(signal)
     await refreshLocked({ unattempted: true }, signal)
   }
@@ -750,6 +797,27 @@ export function createService(host: Host, options: PluginOptions, runtime: Servi
     await withSelfReload(async () => {
       await host.integration.reload()
       checkpoint(signal)
+      await host.provider.reload()
+      checkpoint(signal)
+      await host.model.reload()
+      checkpoint(signal)
+    })
+  }
+
+  /** Cheap integration-only reload: registers connection methods for new providers. */
+  async function reloadIntegrations(signal: AbortSignal) {
+    checkpoint(signal)
+    await withSelfReload(async () => {
+      await host.integration.reload()
+      checkpoint(signal)
+    })
+  }
+
+  /** Model-only reload: refreshes provider/model records without re-folding integrations. */
+  async function reloadModels(signal: AbortSignal) {
+    checkpoint(signal)
+    hostFoldStale = false
+    await withSelfReload(async () => {
       await host.provider.reload()
       checkpoint(signal)
       await host.model.reload()
@@ -1046,7 +1114,7 @@ export function createService(host: Host, options: PluginOptions, runtime: Servi
     }
     if (selected.length === 0) return emptyRefresh()
     for (const candidate of selected) attempted.add(attemptKey(candidate))
-    if (input.clearCache) clearModelsDevCache()
+    if (input.clearCache) refreshModelsDevCatalog()
 
     const outcomes = await Promise.all(selected.map((candidate) => discoverCandidate(candidate, signal)))
     checkpoint(signal)
@@ -1087,19 +1155,23 @@ export function createService(host: Host, options: PluginOptions, runtime: Servi
         continue
       }
       lastErrors.delete(id)
-      inventory.set(id, {
+      const nextEntry: Inventory = {
         source,
         credential: outcome.identity,
         baseURL: outcome.candidate.baseURL,
         models: outcome.models,
         refreshedAt: Date.now(),
-      })
+      }
+      // Same models as before: update the timestamp without another host reload.
+      const unchanged = previous !== undefined && sameNativeModels(previous.models, outcome.models)
+      inventory.set(id, nextEntry)
+      remember(id, nextEntry)
       updated.push(id)
       totalModels += outcome.models.length
-      changed = true
+      if (!unchanged) changed = true
     }
 
-    if (changed) await reloadHost(signal)
+    if (changed) await reloadModels(signal)
     await refreshAccountCache()
     return { providerCount: selected.length, totalModels, failures, updatedProviderIds: updated, warnings, errors, providers: status() }
   }
@@ -1400,6 +1472,7 @@ export function createService(host: Host, options: PluginOptions, runtime: Servi
       pending.set(id, { baseURL, source })
       attempted.add(`${id}\n${source}`)
       inventory.set(id, entry)
+      remember(id, entry)
       try {
         await reloadHost(signal)
       } catch (error) {
@@ -2224,6 +2297,7 @@ export function createService(host: Host, options: PluginOptions, runtime: Servi
     start() {
       watchConnections()
       syncAutoRefresh()
+      warmModelsDevCatalog()
       scheduleReconcile({ discover: true })
     },
     /** Status after any in-flight or queued work settles. */

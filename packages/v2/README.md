@@ -297,7 +297,7 @@ credential-bearing setting.
 - Failed or empty refreshes keep the last good inventory **only for the same source and
   connection**, and report a warning/error. Inventory from an old URL, package or account is
   dropped instead, and `status` stops listing providers that left the config.
-- Discovered inventory is runtime-only and is not persisted; it is rebuilt at startup.
+- The last successful discovery per provider is cached under `$XDG_CACHE_HOME` (default `~/.cache`) in `opencode-fc-additionals-v2/inventory.json` (model metadata only; no secrets). On startup it is replayed immediately, so new chats keep their models, and a failed or offline refresh keeps the cached models for the same source and connection.
 - Cancelling an RPC call or tool call, or unloading the plugin, aborts in-flight discovery; queued
   calls settle as `cancelled`; no further write, key storage or host reload/list is started
   afterwards. OpenCode's host calls (`provider.reload`, `model.reload`, …) take no abort signal, so a

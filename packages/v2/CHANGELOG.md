@@ -5,6 +5,15 @@ All notable changes to `@plangto/opencode_fc_additionals_v2` are documented here
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [1.5.1] - 2026-12-20
+
+### Added
+- **Offline/last-fetched model cache:** the last successful model inventory per provider is saved to `$XDG_CACHE_HOME/opencode-fc-additionals-v2/inventory.json` (model metadata only, no secrets) and replayed at startup. New chats and offline starts keep the previously fetched providers/models; a failed refresh keeps them for the same source and connection.
+
+### Changed
+- **Faster plugin startup and refresh:** startup now does one host provider/model reload instead of two, skips the ownership probe on the first fold when nothing was injected, and only reloads integrations before discovery for new providers. A refresh whose model list did not change updates timestamps without reloading the host.
+- models.dev catalog loading starts early at plugin start and runs in parallel with the endpoint request; explicit/auto refresh keeps the disk catalog as an immediate fallback and downloads updates in the background. Catalog writes are asynchronous and atomic so the ~7 MB file never blocks startup.
+
 ## [1.5.0] - 2026-12-20
 
 ### Changed
