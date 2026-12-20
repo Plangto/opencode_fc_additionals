@@ -1498,8 +1498,8 @@ export default plugin.defineWindow((ctx) => {
   function settingsPlusPage(view: View): UiNode {
     const header = ui.col({ w: "full", gap: 4 }, [
       ui.text("opencode_fc_additionals", { size: 11, color: "text-weak" }),
-      ui.text("opencode_fc_additionals settings", { size: 20, weight: "semibold", color: "text-strong" }),
-      ui.text("Settings shared by every project for OpenCode FC Additionals features.", {
+      ui.text("Settings+", { size: 20, weight: "semibold", color: "text-strong" }),
+      ui.text("opencode_fc_additionals settings", {
         size: 12,
         color: "text-weak",
         wrap: true,
@@ -1659,8 +1659,8 @@ export default plugin.defineWindow((ctx) => {
 
   ctx.AddSettingsPage({
     id: "settings-plus",
-    title: "opencode_fc_additionals settings",
-    description: "opencode_fc_additionals: shared settings for Providers+ and future features",
+    title: "Settings+",
+    description: "opencode_fc_additionals settings",
     entries: [
       { id: "request-timeout", title: "Provider request timeout", description: "Whole-request timeout for managed providers", keywords: "timeout request provider" },
     ],
@@ -1716,7 +1716,7 @@ export default plugin.defineWindow((ctx) => {
 
   ctx.AddCommand({
     id: "open-settings",
-    title: "opencode_fc_additionals settings",
+    title: "Settings+ - opencode_fc_additionals settings",
     description: "opencode_fc_additionals: provider request timeout and shared settings",
     keywords: "opencode_fc_additionals settings timeout",
     group: "opencode_fc_additionals",

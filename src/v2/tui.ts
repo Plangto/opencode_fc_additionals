@@ -23,7 +23,7 @@ function commands(ctx: ContextAlias) {
     },
     {
       id: "dynamic-providers.settings-plus",
-      title: "opencode_fc_additionals settings",
+      title: "Settings+ - opencode_fc_additionals settings",
       description: "opencode_fc_additionals: shared plugin settings such as the provider request timeout",
       group: "opencode_fc_additionals",
       palette: true as const,

@@ -8,6 +8,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ## [Unreleased]
 
 ### Fixed
+- **V2 package 1.7.2**: restored the shared settings page/command title to **Settings+** with description **opencode_fc_additionals settings**.
 - **V2 package 1.7.1**: fixed empty Providers+ / settings pages in the Desktop GUI (unsupported slash aliases caused the window plugin setup to be rejected), renamed the shared settings page/command to **opencode_fc_additionals settings**, and moved session context limit + auto-compact controls into OpenCode Desktop's own **Context** panel (`session.panel.end`) instead of a composer pill above the chat; removed the TUI composer-top button. See `packages/v2/CHANGELOG.md`.
 
 ### Added

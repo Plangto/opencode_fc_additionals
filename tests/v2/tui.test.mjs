@@ -128,7 +128,7 @@ test("default export registers /providers, /settings-plus and /session-context i
   assert.match(commands[0].title, /Providers\+/)
   assert.match(commands[0].description, /^opencode_fc_additionals:/)
   assert.equal(commands[0].group, "opencode_fc_additionals", "the umbrella group is opencode_fc_additionals for future additions")
-  assert.equal(commands[1].title, "opencode_fc_additionals settings")
+  assert.equal(commands[1].title, "Settings+ - opencode_fc_additionals settings")
   assert.deepEqual(commands[1].slash?.aliases, ["fc-settings"])
   assert.equal(commands[1].group, "opencode_fc_additionals")
   // Legacy TUI slash commands are gone: everything lives inside /providers (opencode_fc_additionals).
