@@ -43,7 +43,7 @@ Open `/providers` (palette: "Providers+ - providers & models", grouped under `op
 - Keyboard: `enter` open/select, `a` add provider, `m` add model IDs, `t` auto refresh, `r` refresh all / reload provider, `←` back, `esc` close
 
 #### 5b. `Providers+` Desktop GUI (V2, OpenCode 2.6.4)
-The V2 package also ships an OpenCode Desktop GUI part (`./gui-experimental`, contract `1.22`). It loads from the same `plugins` entry as the server and TUI — no extra install step. `Providers+` appears as a session side panel, a Settings page, a titlebar button, a command palette entry and the `/providers` slash command. It offers the provider list with a per-provider refresh icon, model metadata, add-provider/add-model flows, named accounts (add, switch, delete), delete provider, thinking level picker, refresh and 5-hour auto refresh over the server RPC. **Refresh all** also reloads status.
+The V2 package also ships an OpenCode Desktop GUI part (`./gui-experimental`, contract `1.22`). It loads from the same `plugins` entry as the server and TUI — no extra install step. `Providers+` appears as a session side panel, a Settings page, a titlebar button, a command palette entry and the `/providers` slash command. It offers the provider list with a per-provider refresh icon, model metadata, add-provider/add-model flows, named accounts (add, switch, delete), delete provider, a **Settings** button on every model row (change thinking level, max context, max input and max output), refresh and 5-hour auto refresh over the server RPC. **Refresh all** also reloads status. Changing a model setting keeps the provider open.
 
 ### 6. `/add-model` Slash Command (V1 TUI) - Manual Model IDs
 Add model IDs **per provider** by hand, for endpoints that do not list every model they serve:

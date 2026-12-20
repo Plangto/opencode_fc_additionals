@@ -5,6 +5,15 @@ All notable changes to `@plangto/opencode_fc_additionals_v2` are documented here
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [1.4.0] - 2026-12-20
+
+### Added
+- **Per-model settings in Providers+:** every model row now has a **Settings** button. It opens a menu to change the thinking level (`Think: off`, `Think: low`, `Think: high`, ...), max context, max input and max output. Limit overrides are saved under `options.providers.<provider>.models.<modelID>.limit` and can be reset to the model default by entering 0 / leaving the prompt empty. New RPC method `setModelLimit({ providerID, modelID, context?, input?, output? })`; `status` `modelDetails` gains `inputLimit` for the effective max input.
+- Thinking badges now show the concise form `think: <level>` (or `think: off` / `think: default`).
+
+### Fixed
+- Changing a model setting no longer closes the opened provider: the selected provider is kept across the config reload / GUI hot reload.
+
 ## [1.3.1] - 2026-12-20
 
 Republished as 1.3.1 because 1.3.0 was previously staged on npm and could not be published over.

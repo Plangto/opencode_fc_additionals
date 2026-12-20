@@ -502,11 +502,11 @@ function thinkingSummary(detail: ModelDetail): { readonly text: string; readonly
   if (detail.preference !== undefined) {
     const current = detail.preference.enabled ? (detail.preference.effort ?? "on") : "off"
     return {
-      text: `thinking ${current}  [${prefix}${levels}]`,
+      text: `think: ${current}  [${prefix}${levels}]`,
       fg: (ctx) => col(detail.preference?.enabled ? ctx.theme.text.feedback.success.base : ctx.theme.text.muted),
     }
   }
-  return { text: `thinking ${prefix}${levels}`, fg: (ctx) => col(ctx.theme.text.feedback.warning.base) }
+  return { text: `think: ${prefix}${levels}`, fg: (ctx) => col(ctx.theme.text.feedback.warning.base) }
 }
 
 export function metadataLine(detail: ModelDetail): string {
@@ -514,6 +514,7 @@ export function metadataLine(detail: ModelDetail): string {
   if (detail.type !== undefined && detail.type.length > 0) bits.push(detail.type)
   if (detail.name.length > 0 && detail.name !== detail.id) bits.push(detail.name)
   if (detail.context !== undefined) bits.push(`${formatTokens(detail.context)} ctx`)
+  if (detail.inputLimit !== undefined) bits.push(`${formatTokens(detail.inputLimit)} in`)
   if (detail.output !== undefined) bits.push(`${formatTokens(detail.output)} out`)
   if (detail.input !== undefined && detail.input.length > 0) bits.push(detail.input.join("+"))
   if (detail.tools === true) bits.push("tools")

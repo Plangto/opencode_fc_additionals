@@ -9,6 +9,7 @@ interface ModelDetail {
   readonly name: string
   readonly type?: string
   readonly context?: number
+  readonly inputLimit?: number
   readonly output?: number
   readonly input?: readonly string[]
   readonly tools?: boolean
@@ -69,9 +70,11 @@ export default plugin.defineWindow((ctx) => {
   const Dialog = ctx.GetService("Dialog")
   const Toast = ctx.GetService("Toast")
   const App = ctx.GetService("App")
+  const Store = ctx.GetService("Store")
 
   let providers: ProviderStatus[] = []
-  let selected: string | null = null
+  const selectedMemory = Store.Memory<string>("providers.selected", "")
+  let selected: string | null = selectedMemory.Get() || null
   let loading = true
   let error = ""
   let busy = ""
@@ -79,6 +82,12 @@ export default plugin.defineWindow((ctx) => {
 
   function touch(): void {
     changed.Fire()
+  }
+
+  function selectProvider(providerID: string | null): void {
+    selected = providerID
+    const saved = providerID ?? ""
+    if (selectedMemory.Get() !== saved) selectedMemory.Set(saved)
   }
 
   async function callRpc<T>(method: string, input: unknown = {}): Promise<T> {
@@ -114,7 +123,7 @@ export default plugin.defineWindow((ctx) => {
     try {
       const data = await callRpc<StatusResult>("status", {})
       providers = Array.isArray(data?.providers) ? data.providers : []
-      if (selected && !providers.some((provider) => provider.id === selected)) selected = null
+      if (selected && !providers.some((provider) => provider.id === selected)) selectProvider(null)
       error = ""
     } catch (cause) {
       error = errorText(cause)
@@ -218,7 +227,7 @@ export default plugin.defineWindow((ctx) => {
         const res = await callRpc<ActionResult>("addProvider", input)
         if (res?.ok) {
           Toast.Success("Provider added", res.message ?? `Provider '${providerID}' added.`)
-          selected = providerID
+          selectProvider(providerID)
           await loadStatus()
         } else {
           Toast.Error("Provider not added", res?.message ?? "Request failed.")
@@ -308,11 +317,18 @@ export default plugin.defineWindow((ctx) => {
     })
   }
 
+  function thinkingText(model: ModelDetail): string {
+    const preference = model.preference
+    if (!preference) return "default"
+    if (!preference.enabled) return "off"
+    return preference.effort ?? "on"
+  }
+
   function pickThinking(provider: ProviderStatus, model: ModelDetail): void {
     if (busy) return
     const support = model.thinking
     if (!support) {
-      Toast.Info("Thinking", `Model '${model.id}' has no configurable thinking options.`)
+      Toast.Info("Think", `Model '${model.id}' has no thinking levels.`)
       return
     }
     task.spawn(async () => {
@@ -323,12 +339,12 @@ export default plugin.defineWindow((ctx) => {
         for (const effort of efforts) {
           options.push({
             value: `on:${effort}`,
-            label: `Thinking: ${effort}`,
-            description: `Enable thinking with effort ${effort}`,
+            label: `Think: ${effort}`,
+            description: `Use thinking level ${effort}`,
           })
         }
-        if (efforts.length === 0 && support.toggle) options.push({ value: "on", label: "Thinking: on" })
-        if (support.toggle || efforts.includes("none")) options.push({ value: "off", label: "Thinking: off" })
+        if (efforts.length === 0 && support.toggle) options.push({ value: "on", label: "Think: on", description: "Turn thinking on" })
+        if (support.toggle || efforts.includes("none")) options.push({ value: "off", label: "Think: off", description: "Turn thinking off" })
         if (options.length === 0) return
 
         let current: string | undefined
@@ -338,8 +354,8 @@ export default plugin.defineWindow((ctx) => {
           else current = "on"
         }
         const pick = await Dialog.SelectAsync({
-          title: `Thinking — ${provider.id}/${model.id}`,
-          body: "Choose the thinking level or turn thinking off.",
+          title: `Think — ${provider.id}/${model.id}`,
+          body: "Choose a thinking level.",
           options,
           ...(current && options.some((option) => option.value === current) ? { value: current } : {}),
         })
@@ -351,18 +367,102 @@ export default plugin.defineWindow((ctx) => {
         touch()
         const res = await callRpc<ActionResult>("setModelThinking", input)
         if (res?.ok) {
-          Toast.Success("Thinking saved", res.message ?? "")
+          Toast.Success("Think saved", res.message ?? "")
           await loadStatus()
         } else {
-          Toast.Error("Thinking not saved", res?.message ?? "Request failed.")
+          Toast.Error("Think not saved", res?.message ?? "Request failed.")
         }
       } catch (cause) {
-        Toast.Error("Thinking not saved", errorText(cause))
+        Toast.Error("Think not saved", errorText(cause))
       } finally {
         if (busy === label) {
           busy = ""
           touch()
         }
+      }
+    })
+  }
+
+  async function editLimitField(provider: ProviderStatus, model: ModelDetail, field: "context" | "input" | "output"): Promise<void> {
+    const current = field === "context" ? model.context : field === "input" ? model.inputLimit : model.output
+    const label = field === "context" ? "Max context" : field === "input" ? "Max input" : "Max output"
+    const raw = await Dialog.PromptAsync({
+      title: `${label} — ${provider.id}/${model.id}`,
+      body: "Enter a token limit. Enter 0 for the default.",
+      ...(current !== undefined ? { initial: String(current) } : {}),
+      placeholder: "default",
+      confirmLabel: "Save",
+    })
+    if (raw === null) return
+    const trimmed = raw.trim()
+    const value = trimmed === "" ? 0 : Number(trimmed)
+    if (!Number.isInteger(value) || value < 0) {
+      Toast.Error("Setting not saved", "Enter a whole number (0 for default).")
+      return
+    }
+    const busyLabel = `limit:${provider.id}:${model.id}`
+    busy = busyLabel
+    touch()
+    try {
+      const res = await callRpc<ActionResult>("setModelLimit", {
+        providerID: provider.id,
+        modelID: model.id,
+        [field]: value,
+      })
+      if (res?.ok) Toast.Success("Model settings saved", res.message ?? "")
+      else Toast.Error("Setting not saved", res?.message ?? "Request failed.")
+      await loadStatus()
+    } catch (cause) {
+      Toast.Error("Setting not saved", errorText(cause))
+    } finally {
+      if (busy === busyLabel) {
+        busy = ""
+        touch()
+      }
+    }
+  }
+
+  function openModelSettings(provider: ProviderStatus, model: ModelDetail): void {
+    if (busy) return
+    task.spawn(async () => {
+      try {
+        const options: DialogSelectOption[] = [
+          {
+            value: "thinking",
+            label: `Think: ${thinkingText(model)}`,
+            description: model.thinking ? "Change thinking level" : "This model has no thinking levels",
+          },
+          {
+            value: "context",
+            label: `Max context: ${model.context ?? "default"}`,
+            description: "Change context window",
+          },
+          {
+            value: "input",
+            label: `Max input: ${model.inputLimit ?? "default"}`,
+            description: "Change max input tokens",
+          },
+          {
+            value: "output",
+            label: `Max output: ${model.output ?? "default"}`,
+            description: "Change max output tokens",
+          },
+        ]
+        const field = await Dialog.SelectAsync({
+          title: `Model settings — ${provider.id}/${model.id}`,
+          body: "Choose a setting to change.",
+          options,
+        })
+        if (!field) return
+        if (field === "thinking") {
+          pickThinking(provider, model)
+          return
+        }
+        if (field === "context" || field === "input" || field === "output") {
+          await editLimitField(provider, model, field)
+        }
+      } catch (cause) {
+        Toast.Error("Setting not saved", errorText(cause))
       }
     })
   }
@@ -478,7 +578,7 @@ export default plugin.defineWindow((ctx) => {
         const res = await callRpc<ActionResult>("removeProvider", { providerID: provider.id })
         if (res?.ok) {
           Toast.Success("Provider deleted", res.message ?? `Provider '${provider.id}' deleted.`)
-          selected = null
+          selectProvider(null)
         } else {
           Toast.Error("Provider not deleted", res?.message ?? "Request failed.")
         }
@@ -552,7 +652,7 @@ export default plugin.defineWindow((ctx) => {
   function providerList(view: View): UiNode[] {
     return providers.map((provider) => {
       const open = view.Handler(() => {
-        selected = provider.id
+        selectProvider(provider.id)
         touch()
       })
       const badges: UiNode[] = []
@@ -609,24 +709,17 @@ export default plugin.defineWindow((ctx) => {
 
   function modelRow(view: View, provider: ProviderStatus, model: ModelDetail): UiNode {
     const meta: string[] = []
-    if (model.context !== undefined) meta.push(`context ${model.context}`)
-    if (model.output !== undefined) meta.push(`output ${model.output}`)
-    if (model.input && model.input.length > 0) meta.push(`input ${model.input.join(", ")}`)
+    if (model.context !== undefined) meta.push(`max context ${model.context}`)
+    if (model.inputLimit !== undefined) meta.push(`max input ${model.inputLimit}`)
+    if (model.output !== undefined) meta.push(`max output ${model.output}`)
+    if (model.input && model.input.length > 0) meta.push(`modalities ${model.input.join(", ")}`)
     meta.push(model.tools ? "tools" : "no tools")
     if (model.reasoning) meta.push("reasoning")
     const type = model.type ?? "chat"
-    const preference = model.preference
-    const preferenceText = preference
-      ? preference.enabled
-        ? preference.effort
-          ? `on (${preference.effort})`
-          : "on"
-        : "off"
-      : undefined
     const badges: UiNode[] = []
     if (type !== "chat") badges.push(ui.badge({ text: type, variant: "neutral" }))
     if (model.thinking) {
-      badges.push(ui.badge({ text: `thinking${preferenceText ? `: ${preferenceText}` : ""}`, variant: "accent" }))
+      badges.push(ui.badge({ text: `think: ${thinkingText(model)}`, variant: "accent" }))
     }
     return ui.frame(
       {
@@ -653,24 +746,20 @@ export default plugin.defineWindow((ctx) => {
             : []),
           ui.text(meta.join(" · "), { size: 11, color: "text-weak", wrap: true }),
         ]),
-        ...(model.thinking
-          ? [
-              ui.button({
-                text: "Thinking...",
-                size: "small",
-                variant: "outline",
-                disabled: busy !== "",
-                onPress: view.Handler(() => pickThinking(provider, model)),
-              }),
-            ]
-          : []),
+        ui.button({
+          text: "Settings",
+          size: "small",
+          variant: "outline",
+          disabled: busy !== "",
+          onPress: view.Handler(() => openModelSettings(provider, model)),
+        }),
       ],
     )
   }
 
   function detailView(view: View, provider: ProviderStatus): UiNode {
     const back = view.Handler(() => {
-      selected = null
+      selectProvider(null)
       touch()
     })
     const models = Array.isArray(provider.modelDetails) ? provider.modelDetails : []

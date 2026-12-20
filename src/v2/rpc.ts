@@ -45,6 +45,7 @@ const modelDetailSchema = {
     name: { type: "string" },
     type: modelType,
     context: { type: "integer", minimum: 0 },
+    inputLimit: { type: "integer", minimum: 0 },
     output: { type: "integer", minimum: 0 },
     input: strings,
     tools: { type: "boolean" },
@@ -151,6 +152,7 @@ const statusOutput = {
 
 export const AUTO_REFRESH_ERROR_CODES = ["invalid", "config_error", "cancelled"] as const
 export const MODEL_THINKING_ERROR_CODES = ["invalid", "config_error", "cancelled"] as const
+export const MODEL_LIMIT_ERROR_CODES = ["invalid", "config_error", "cancelled"] as const
 export const MANAGE_ERROR_CODES = ["invalid", "credential_error", "config_error", "conflict", "cancelled"] as const
 
 const manageOutput = {
@@ -192,6 +194,33 @@ const setModelThinkingOutput = {
     modelID: { type: "string" },
     enabled: { type: "boolean" },
     effort: { type: "string" },
+    /** False when the project config does not declare this plugin: the choice applies to the session only. */
+    persisted: { type: "boolean" },
+    configPath: { type: "string" },
+  },
+  required: ["ok", "message"],
+  additionalProperties: false,
+} as const
+
+const modelLimitValues = {
+  type: "object",
+  properties: {
+    context: { type: "integer", minimum: 1, maximum: 100000000 },
+    input: { type: "integer", minimum: 1, maximum: 100000000 },
+    output: { type: "integer", minimum: 1, maximum: 100000000 },
+  },
+  additionalProperties: false,
+} as const
+
+const setModelLimitOutput = {
+  type: "object",
+  properties: {
+    ok: { type: "boolean" },
+    code: { type: "string", enum: MODEL_LIMIT_ERROR_CODES },
+    message: { type: "string" },
+    providerID: { type: "string" },
+    modelID: { type: "string" },
+    limit: modelLimitValues,
     /** False when the project config does not declare this plugin: the choice applies to the session only. */
     persisted: { type: "boolean" },
     configPath: { type: "string" },
@@ -270,6 +299,21 @@ export const DynamicProvidersRpc = {
       },
       output: setModelThinkingOutput,
     },
+    setModelLimit: {
+      input: {
+        type: "object",
+        properties: {
+          providerID,
+          modelID: { type: "string", minLength: 1, maxLength: 1024 },
+          context: { type: "integer", minimum: 0, maximum: 100000000 },
+          input: { type: "integer", minimum: 0, maximum: 100000000 },
+          output: { type: "integer", minimum: 0, maximum: 100000000 },
+        },
+        required: ["providerID", "modelID"],
+        additionalProperties: false,
+      },
+      output: setModelLimitOutput,
+    },
     addAccount: {
       input: {
         type: "object",
@@ -338,6 +382,8 @@ export interface ModelDetail {
   readonly name: string
   readonly type?: ModelType
   readonly context?: number
+  /** Effective max input tokens (discovery/config limit or plugin override). */
+  readonly inputLimit?: number
   readonly output?: number
   readonly input?: readonly string[]
   readonly tools?: boolean
@@ -504,6 +550,38 @@ export type SetModelThinkingResult =
       readonly message: string
     }
 
+export type ModelLimitErrorCode = (typeof MODEL_LIMIT_ERROR_CODES)[number]
+export type ModelLimits = {
+  readonly context?: number
+  readonly input?: number
+  readonly output?: number
+}
+
+export type SetModelLimitInput = {
+  readonly providerID: string
+  readonly modelID: string
+  /** Omit to keep the current override; 0 restores the default. */
+  readonly context?: number
+  readonly input?: number
+  readonly output?: number
+}
+
+export type SetModelLimitResult =
+  | {
+      readonly ok: true
+      readonly message: string
+      readonly providerID: string
+      readonly modelID: string
+      readonly limit?: ModelLimits
+      readonly persisted: boolean
+      readonly configPath?: string
+    }
+  | {
+      readonly ok: false
+      readonly code: ModelLimitErrorCode
+      readonly message: string
+    }
+
 function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === "object" && value !== null && !Array.isArray(value)
 }
@@ -567,6 +645,7 @@ export function isModelDetail(value: unknown): value is ModelDetail {
     typeof value.name === "string" &&
     optional(value.type, isModelType) &&
     optional(value.context, (v) => isCount(v)) &&
+    optional(value.inputLimit, (v) => isCount(v)) &&
     optional(value.output, (v) => isCount(v)) &&
     optional(value.input, isStrings) &&
     optional(value.tools, (v) => typeof v === "boolean") &&
@@ -647,4 +726,27 @@ export function isSetModelThinkingResult(value: unknown): value is SetModelThink
     )
   }
   return value.ok === false && typeof value.code === "string" && (MODEL_THINKING_ERROR_CODES as readonly string[]).includes(value.code)
+}
+
+function isModelLimits(value: unknown): value is ModelLimits {
+  return (
+    isRecord(value) &&
+    optional(value.context, (v) => typeof v === "number" && Number.isInteger(v) && v >= 1) &&
+    optional(value.input, (v) => typeof v === "number" && Number.isInteger(v) && v >= 1) &&
+    optional(value.output, (v) => typeof v === "number" && Number.isInteger(v) && v >= 1)
+  )
+}
+
+export function isSetModelLimitResult(value: unknown): value is SetModelLimitResult {
+  if (!isRecord(value) || typeof value.message !== "string") return false
+  if (value.ok === true) {
+    return (
+      typeof value.providerID === "string" &&
+      typeof value.modelID === "string" &&
+      optional(value.limit, isModelLimits) &&
+      typeof value.persisted === "boolean" &&
+      optional(value.configPath, (v) => typeof v === "string")
+    )
+  }
+  return value.ok === false && typeof value.code === "string" && (MODEL_LIMIT_ERROR_CODES as readonly string[]).includes(value.code)
 }

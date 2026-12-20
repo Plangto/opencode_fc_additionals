@@ -27,6 +27,13 @@ export interface NativeVariant {
   readonly settings?: Readonly<Record<string, unknown>>
 }
 
+/** Per-model limit overrides persisted under plugin options. */
+export interface ModelLimitOverride {
+  readonly context?: number
+  readonly input?: number
+  readonly output?: number
+}
+
 /** Plain, secret-free model definition derived from a successful discovery. */
 export interface NativeModel {
   readonly id: string
@@ -185,6 +192,17 @@ export function toNativeModels(models: Record<string, EnrichedModel>, style: Api
     if (native) result.push(native)
   }
   return result
+}
+
+/** Applies saved context/output limit overrides to a model draft (mutates `draft`). */
+export function applyLimitOverrides(draft: MutableModel, override: ModelLimitOverride | undefined): void {
+  if (!override) return
+  draft.limit = {
+    ...draft.limit,
+    ...(override.context !== undefined ? { context: override.context as typeof draft.limit.context } : {}),
+    ...(override.input !== undefined ? { input: override.input as NonNullable<typeof draft.limit.input> } : {}),
+    ...(override.output !== undefined ? { output: override.output as typeof draft.limit.output } : {}),
+  }
 }
 
 /** Applies a saved thinking choice to a model's provider settings (mutates `draft`). */

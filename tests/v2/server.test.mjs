@@ -3,7 +3,7 @@ import assert from "node:assert/strict"
 import fs from "node:fs/promises"
 import path from "node:path"
 import plugin, { id as pluginID, parseAddModelInput } from "../../packages/v2/dist/v2/server.js"
-import { DynamicProvidersRpc, MODEL_TYPES, RPC_ID, isAddModelResult, isAddProviderResult, isModelDetail, isRefreshResult, isSetAutoRefreshResult, isSetModelThinkingResult, isStatusResult } from "../../packages/v2/dist/v2/rpc.js"
+import { DynamicProvidersRpc, MODEL_TYPES, RPC_ID, isAddModelResult, isAddProviderResult, isModelDetail, isRefreshResult, isSetAutoRefreshResult, isSetModelLimitResult, isSetModelThinkingResult, isStatusResult } from "../../packages/v2/dist/v2/rpc.js"
 import { clearModelsDevCache } from "../../packages/v2/dist/v2/discover.js"
 import { createService } from "../../packages/v2/dist/v2/service.js"
 import { parseOptions } from "../../packages/v2/dist/v2/options.js"
@@ -84,6 +84,7 @@ test("default export matches the V2 loader contract { id, setup } and is not a V
     "removeAccount",
     "removeProvider",
     "setAutoRefresh",
+    "setModelLimit",
     "setModelThinking",
     "status",
     "switchAccount",
@@ -439,6 +440,85 @@ test("setModelThinking persists per model, applies settings to the host model, a
       finalStatus.providers.find((p) => p.id === "proxy").modelDetails.find((d) => d.id === "vendor/gpt-4o").preference,
       { enabled: false },
     )
+  } finally {
+    await cleanup()
+  }
+})
+
+test("setModelLimit persists per model, applies limits to the host model, reports effective limits and resets to defaults", async () => {
+  const directory = await tempDir()
+  const configPath = configFile(directory)
+  await fs.writeFile(
+    configPath,
+    JSON.stringify(
+      { plugins: [{ package: "@plangto/opencode_fc_additionals_v2" }], providers: { proxy: { settings: { baseURL: fixture.baseURL } } } },
+      null,
+      2,
+    ),
+  )
+  const host = createHost({ directory, configFromFile: true })
+  host.options = {}
+  const cleanup = await plugin.setup(host)
+  await settle()
+  try {
+    const methods = DynamicProvidersRpc.methods
+    const saved = await rpc(host).setModelLimit({ providerID: "proxy", modelID: "vendor/gpt-4o", context: 64000, input: 32000, output: 8192 })
+    assert.equal(saved.ok, true, JSON.stringify(saved))
+    assert.equal(saved.persisted, true)
+    assert.deepEqual(saved.limit, { context: 64000, input: 32000, output: 8192 })
+    assert.equal(saved.configPath, configPath)
+    assert.deepEqual(jsonSchemaErrors(methods.setModelLimit.output, saved), [])
+    assert.equal(isSetModelLimitResult(saved), true)
+    const config = JSON.parse(await fs.readFile(configPath, "utf8"))
+    assert.deepEqual(config.plugins[0].options.providers.proxy.models["vendor/gpt-4o"].limit, {
+      context: 64000,
+      input: 32000,
+      output: 8192,
+    })
+    const live = host.models().get("proxy/vendor/gpt-4o")
+    assert.equal(live.limit.context, 64000)
+    assert.equal(live.limit.input, 32000)
+    assert.equal(live.limit.output, 8192)
+    let detail = (await rpc(host).status({})).providers.find((p) => p.id === "proxy").modelDetails.find((d) => d.id === "vendor/gpt-4o")
+    assert.equal(detail.context, 64000)
+    assert.equal(detail.inputLimit, 32000)
+    assert.equal(detail.output, 8192)
+    assert.equal(isModelDetail(detail), true)
+
+    // Changing one field keeps the other overrides.
+    const outputOnly = await rpc(host).setModelLimit({ providerID: "proxy", modelID: "vendor/gpt-4o", output: 4096 })
+    assert.equal(outputOnly.ok, true, JSON.stringify(outputOnly))
+    assert.deepEqual(outputOnly.limit, { context: 64000, input: 32000, output: 4096 })
+    assert.equal(host.models().get("proxy/vendor/gpt-4o").limit.context, 64000)
+    assert.equal(host.models().get("proxy/vendor/gpt-4o").limit.output, 4096)
+
+    // 0 restores the default for that field; all zeros remove the override.
+    const reset = await rpc(host).setModelLimit({ providerID: "proxy", modelID: "vendor/gpt-4o", context: 0, input: 0, output: 0 })
+    assert.equal(reset.ok, true, JSON.stringify(reset))
+    assert.equal("limit" in reset, false)
+    assert.deepEqual(jsonSchemaErrors(methods.setModelLimit.output, reset), [])
+    assert.equal(isSetModelLimitResult(reset), true)
+    const after = JSON.parse(await fs.readFile(configPath, "utf8"))
+    assert.equal("limit" in after.plugins[0].options.providers.proxy.models["vendor/gpt-4o"], false)
+    const restored = host.models().get("proxy/vendor/gpt-4o")
+    assert.equal(restored.limit.context, 128000)
+    assert.equal(restored.limit.output, 16384)
+    detail = (await rpc(host).status({})).providers.find((p) => p.id === "proxy").modelDetails.find((d) => d.id === "vendor/gpt-4o")
+    assert.equal(detail.context, 128000)
+    assert.equal(detail.inputLimit, undefined)
+    assert.equal(detail.output, 16384)
+
+    const invalid = await rpc(host).setModelLimit({ providerID: "proxy", modelID: "vendor/gpt-4o", context: -1 })
+    assert.equal(invalid.ok, false)
+    assert.equal(invalid.code, "invalid")
+    assert.deepEqual(jsonSchemaErrors(methods.setModelLimit.output, invalid), [])
+    assert.equal(isSetModelLimitResult(invalid), true)
+    const missing = await rpc(host).setModelLimit({ providerID: "proxy", modelID: "missing", context: 100 })
+    assert.equal(missing.ok, false)
+    assert.equal(missing.code, "invalid")
+    const empty = await rpc(host).setModelLimit({ providerID: "proxy", modelID: "vendor/gpt-4o" })
+    assert.equal(empty.ok, false)
+    assert.equal(empty.code, "invalid")
   } finally {
     await cleanup()
   }

@@ -739,6 +739,7 @@ export interface PluginOptionPersistResult {
 
 export type AutoRefreshPersistResult = PluginOptionPersistResult
 export type ModelThinkingPersistResult = PluginOptionPersistResult
+export type ModelLimitPersistResult = PluginOptionPersistResult
 
 function nestedValue(keys: readonly string[], value: unknown): unknown {
   let result = value
@@ -857,6 +858,33 @@ export async function persistModelThinking(
 ): Promise<ModelThinkingPersistResult> {
   const value = { enabled: thinking.enabled, ...(thinking.effort ? { effort: thinking.effort } : {}) }
   return persistPluginOption(directory, providerID, ["models", modelID, "thinking"], value, options)
+}
+
+/**
+ * Writes `plugins[<entry>].options.providers.<id>.models.<modelID>.limit` into the global
+ * config (or the project config when only it declares the plugin), so a model's max
+ * context/input/output overrides survive restarts. `undefined` removes the override.
+ */
+export async function persistModelLimit(
+  directory: string,
+  providerID: string,
+  modelID: string,
+  limit: { readonly context?: number; readonly input?: number; readonly output?: number } | undefined,
+  options: {
+    readonly signal?: AbortSignal
+    /** Test seam: how long to wait for a live lock owner (default 10 s). */
+    readonly lockTimeout?: number
+  } = {},
+): Promise<ModelLimitPersistResult> {
+  const value = limit
+    ? {
+        ...(limit.context !== undefined ? { context: limit.context } : {}),
+        ...(limit.input !== undefined ? { input: limit.input } : {}),
+        ...(limit.output !== undefined ? { output: limit.output } : {}),
+      }
+    : undefined
+  const writes = value && Object.keys(value).length > 0 ? value : undefined
+  return persistPluginOption(directory, providerID, ["models", modelID, "limit"], writes, options)
 }
 
 function editPluginOption(

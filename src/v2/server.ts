@@ -1,12 +1,12 @@
 ﻿import type { Plugin } from "@opencode/plugin"
 import { parseOptions } from "./options.js"
 import { DynamicProvidersRpc, MODEL_TYPES, isModelType } from "./rpc.js"
-import { createService, legacyEnvName, type AddAccountInput, type AddModelInput, type AddProviderInput, type RefreshResult, type RemoveAccountInput, type RemoveProviderInput, type SetAutoRefreshInput, type SetAutoRefreshResult, type SetModelThinkingInput, type SetModelThinkingResult, type SwitchAccountInput } from "./service.js"
+import { createService, legacyEnvName, type AddAccountInput, type AddModelInput, type AddProviderInput, type RefreshResult, type RemoveAccountInput, type RemoveProviderInput, type SetAutoRefreshInput, type SetAutoRefreshResult, type SetModelLimitInput, type SetModelLimitResult, type SetModelThinkingInput, type SetModelThinkingResult, type SwitchAccountInput } from "./service.js"
 
 export const id = "opencode-fc-additionals-v2"
 
 export { DynamicProvidersRpc, RPC_ID } from "./rpc.js"
-export type { AddAccountInput, AddModelResult, AddProviderResult, ManageResult, ProviderAccount, ProviderStatus, RefreshResult, RemoveAccountInput, RemoveProviderInput, SetAutoRefreshResult, SetModelThinkingResult, SwitchAccountInput } from "./rpc.js"
+export type { AddAccountInput, AddModelResult, AddProviderResult, ManageResult, ProviderAccount, ProviderStatus, RefreshResult, RemoveAccountInput, RemoveProviderInput, SetAutoRefreshResult, SetModelLimitResult, SetModelThinkingResult, SwitchAccountInput } from "./rpc.js"
 
 function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === "object" && value !== null && !Array.isArray(value)
@@ -102,6 +102,25 @@ export function parseSetModelThinkingInput(raw: unknown): SetModelThinkingInput 
   const effort = optionalString(raw.effort)?.trim()
   if (raw.effort !== undefined && (!effort || effort.length > 64)) return "Invalid input: effort must be a non-empty string (max 64 characters)."
   return { providerID, modelID, enabled: raw.enabled, ...(effort ? { effort } : {}) }
+}
+
+export function parseSetModelLimitInput(raw: unknown): SetModelLimitInput | string {
+  if (!isRecord(raw)) return "Invalid input: expected an object."
+  const providerID = optionalString(raw.providerID)?.trim()
+  const modelID = optionalString(raw.modelID)?.trim()
+  if (!providerID) return "Invalid input: providerID is required."
+  if (!modelID) return "Invalid input: modelID is required."
+  const values: Record<string, number> = {}
+  for (const key of ["context", "input", "output"] as const) {
+    const value = raw[key]
+    if (value === undefined) continue
+    if (typeof value !== "number" || !Number.isInteger(value) || value < 0 || value > 100_000_000) {
+      return `Invalid input: ${key} must be an integer between 0 and 100000000.`
+    }
+    values[key] = value
+  }
+  if (Object.keys(values).length === 0) return "Invalid input: at least one of context, input or output is required."
+  return { providerID, modelID, ...values }
 }
 
 export function formatRefresh(result: RefreshResult): string {
@@ -209,6 +228,11 @@ const setup: Plugin.Plugin["setup"] = async (ctx) => {
       const parsed = parseSetModelThinkingInput(input)
       if (typeof parsed === "string") return { ok: false, code: "invalid", message: parsed }
       return service.setModelThinking(parsed, { signal: context?.signal })
+    },
+    setModelLimit: async (input, context) => {
+      const parsed = parseSetModelLimitInput(input)
+      if (typeof parsed === "string") return { ok: false, code: "invalid", message: parsed }
+      return service.setModelLimit(parsed, { signal: context?.signal })
     },
     addAccount: async (input, context) => {
       const parsed = parseAddAccountInput(input)

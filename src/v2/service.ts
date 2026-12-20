@@ -3,13 +3,13 @@ import type { ProviderEditor, ProviderRecord } from "@opencode/plugin/promise/pr
 import type { IntegrationEditor } from "@opencode/plugin/promise/integration"
 import type { ModelEditor } from "@opencode/plugin/promise/model"
 import { clearModelsDevCache, discoverAndEnrich, enrichManualModel, type ApiStyle, type DisplayStyle, type EnrichedModel } from "./discover.js"
-import { applyNativeModel, applyThinkingPreference, toNativeModel, toNativeModels, type NativeModel, type ThinkingPreference } from "./model.js"
+import { applyLimitOverrides, applyNativeModel, applyThinkingPreference, toNativeModel, toNativeModels, type ModelLimitOverride, type NativeModel, type ThinkingPreference } from "./model.js"
 import type { PluginOptions, ModelOptions, ProviderOptions } from "./options.js"
-import { ConfigError, persistAutoRefresh, persistManualModels, persistModelThinking, persistProvider, readConfiguredModelsSync, readProviders, removeProvider as removeProviderFromConfig, resolveGlobalConfigDir, type PersistedModel } from "./persist.js"
-import { MODEL_TYPES, isModelType, type AddAccountInput, type AddModelResult, type AddProviderResult, type ManageResult, type ModelDetail, type ModelType, type ProviderAccount, type ProviderStatus, type RefreshResult, type RemoveAccountInput, type RemoveProviderInput, type SetAutoRefreshResult, type SetModelThinkingInput, type SetModelThinkingResult, type SwitchAccountInput } from "./rpc.js"
+import { ConfigError, persistAutoRefresh, persistManualModels, persistModelLimit, persistModelThinking, persistProvider, readConfiguredModelsSync, readProviders, removeProvider as removeProviderFromConfig, resolveGlobalConfigDir, type PersistedModel } from "./persist.js"
+import { MODEL_TYPES, isModelType, type AddAccountInput, type AddModelResult, type AddProviderResult, type ManageResult, type ModelDetail, type ModelType, type ProviderAccount, type ProviderStatus, type RefreshResult, type RemoveAccountInput, type RemoveProviderInput, type SetAutoRefreshResult, type SetModelLimitInput, type SetModelLimitResult, type SetModelThinkingInput, type SetModelThinkingResult, type SwitchAccountInput } from "./rpc.js"
 import { CancelledError, SafeError, checkBaseURL, displayURL, fingerprint, isHttpUrl, safeMessage, urlSecrets } from "./secure.js"
 
-export type { AddAccountInput, AddModelResult, AddProviderResult, ManageResult, ProviderAccount, ProviderStatus, RefreshResult, RemoveAccountInput, RemoveProviderInput, SetAutoRefreshInput, SetAutoRefreshResult, SetModelThinkingInput, SetModelThinkingResult, SwitchAccountInput } from "./rpc.js"
+export type { AddAccountInput, AddModelResult, AddProviderResult, ManageResult, ProviderAccount, ProviderStatus, RefreshResult, RemoveAccountInput, RemoveProviderInput, SetAutoRefreshInput, SetAutoRefreshResult, SetModelLimitInput, SetModelLimitResult, SetModelThinkingInput, SetModelThinkingResult, SwitchAccountInput } from "./rpc.js"
 
 export const NATIVE_PACKAGE = "@opencode/ai/providers/openai-compatible"
 /** Native Anthropic Messages-style package: same discovery, different wire protocol. */
@@ -187,6 +187,15 @@ function modelThinkingPreference(
   modelID: string,
 ): ThinkingPreference | undefined {
   return providerOptions(options, overrides, id)?.models?.[modelID]?.thinking
+}
+
+function modelLimitOverride(
+  options: PluginOptions,
+  overrides: ReadonlyMap<string, ProviderOptions>,
+  id: string,
+  modelID: string,
+): ModelLimitOverride | undefined {
+  return providerOptions(options, overrides, id)?.models?.[modelID]?.limit
 }
 
 function sourceOf(baseURL: string, pkg: string | undefined, integrationID: string): string {
@@ -399,7 +408,11 @@ export function createService(host: Host, options: PluginOptions, runtime: Servi
         for (const model of entry.models) {
           const key = prefix ? `${prefix}-${model.id}` : model.id
           const preference = modelThinkingPreference(options, optionOverrides, id, key)
-          editor.models.update(id, key, (draft) => applyNativeModel(draft, model, { preference, style }))
+          const limit = modelLimitOverride(options, optionOverrides, id, key)
+          editor.models.update(id, key, (draft) => {
+            applyNativeModel(draft, model, { preference, style })
+            applyLimitOverrides(draft, limit)
+          })
           ids.add(key)
         }
         next.set(id, ids)
@@ -512,7 +525,7 @@ export function createService(host: Host, options: PluginOptions, runtime: Servi
     readonly name: unknown
     readonly type?: unknown
     readonly variants?: readonly { readonly id: unknown; readonly settings?: unknown }[]
-    readonly limit?: { readonly context?: unknown; readonly output?: unknown }
+    readonly limit?: { readonly context?: unknown; readonly input?: unknown; readonly output?: unknown }
     readonly capabilities?: { readonly input?: readonly unknown[]; readonly tools?: unknown }
   }): ModelDetail {
     // OpenCode's runtime defaults a missing type to chat; unknown custom types stay omitted
@@ -540,6 +553,7 @@ export function createService(host: Host, options: PluginOptions, runtime: Servi
         ? { toggle: toggle || uniqueEfforts.length > 0, efforts: uniqueEfforts }
         : undefined
     const context = typeof model.limit?.context === "number" ? model.limit.context : undefined
+    const inputLimit = typeof model.limit?.input === "number" ? model.limit.input : undefined
     const output = typeof model.limit?.output === "number" ? model.limit.output : undefined
     const input = Array.isArray(model.capabilities?.input) ? model.capabilities.input.map((value) => String(value)) : []
     return {
@@ -547,6 +561,7 @@ export function createService(host: Host, options: PluginOptions, runtime: Servi
       name: String(model.name),
       ...(type !== undefined ? { type } : {}),
       ...(context !== undefined && Number.isFinite(context) && context >= 0 ? { context } : {}),
+      ...(inputLimit !== undefined && Number.isFinite(inputLimit) && inputLimit >= 0 ? { inputLimit } : {}),
       ...(output !== undefined && Number.isFinite(output) && output >= 0 ? { output } : {}),
       input,
       tools: model.capabilities?.tools === true,
@@ -554,13 +569,22 @@ export function createService(host: Host, options: PluginOptions, runtime: Servi
     }
   }
 
-  function detailFromNative(id: string, model: NativeModel, preference: ThinkingPreference | undefined): ModelDetail {
+  function detailFromNative(
+    id: string,
+    model: NativeModel,
+    preference: ThinkingPreference | undefined,
+    limit: ModelLimitOverride | undefined,
+  ): ModelDetail {
+    const context = limit?.context ?? model.limit.context
+    const inputLimit = limit?.input ?? model.limit.input
+    const output = limit?.output ?? model.limit.output
     return {
       id,
       name: model.name,
       type: model.type,
-      context: model.limit.context,
-      output: model.limit.output,
+      context,
+      ...(inputLimit !== undefined ? { inputLimit } : {}),
+      output,
       input: [...model.capabilities.input],
       tools: model.capabilities.tools,
       ...(model.reasoning === true ? { reasoning: true } : {}),
@@ -580,7 +604,13 @@ export function createService(host: Host, options: PluginOptions, runtime: Servi
         for (const model of editor.list(id)) {
           const modelID = String(model.id)
           const preference = prefModels[modelID]?.thinking
-          if (preference) editor.update(id, modelID, (draft) => applyThinkingPreference(draft, preference, style))
+          const limit = prefModels[modelID]?.limit
+          if (preference || limit) {
+            editor.update(id, modelID, (draft) => {
+              if (preference) applyThinkingPreference(draft, preference, style)
+              if (limit) applyLimitOverrides(draft, limit)
+            })
+          }
         }
       }
       const entry = inventory.get(id)
@@ -915,13 +945,26 @@ export function createService(host: Host, options: PluginOptions, runtime: Servi
       const effectiveID = prefix ? `${prefix}-${model.id}` : model.id
       if (seen.has(effectiveID)) continue
       seen.add(effectiveID)
-      details.push(detailFromNative(effectiveID, model, modelThinkingPreference(options, optionOverrides, id, effectiveID)))
+      details.push(
+        detailFromNative(
+          effectiveID,
+          model,
+          modelThinkingPreference(options, optionOverrides, id, effectiveID),
+          modelLimitOverride(options, optionOverrides, id, effectiveID),
+        ),
+      )
     }
     for (const custom of customModels.get(id) ?? []) {
       if (seen.has(custom.id)) continue
       seen.add(custom.id)
       const preference = modelThinkingPreference(options, optionOverrides, id, custom.id)
-      details.push(preference ? { ...custom, preference: { ...preference } } : custom)
+      const limit = modelLimitOverride(options, optionOverrides, id, custom.id)
+      const next: ModelDetail = {
+        ...custom,
+        ...(preference ? { preference: { ...preference } } : {}),
+        ...(limit ? { ...(limit.context !== undefined ? { context: limit.context } : {}), ...(limit.input !== undefined ? { inputLimit: limit.input } : {}), ...(limit.output !== undefined ? { output: limit.output } : {}) } : {}),
+      }
+      details.push(next)
     }
     return details.length > 0 ? details : undefined
   }
@@ -2018,6 +2061,107 @@ export function createService(host: Host, options: PluginOptions, runtime: Servi
   }
 
   /**
+   * Saves per-provider/model max context, input and output overrides. 0 restores the default
+   * for that field, omitted fields keep their current override. Persisted under
+   * `options.providers.<provider>.models.<model>.limit` when the config declares this plugin.
+   */
+  async function setModelLimitLocked(input: SetModelLimitInput, signal: AbortSignal): Promise<SetModelLimitResult> {
+    const idError = validateProviderId(input.providerID)
+    if (idError) return { ok: false, code: "invalid", message: idError }
+    const id = input.providerID
+    const modelID = typeof input.modelID === "string" ? input.modelID.trim() : ""
+    if (!modelID || modelID.includes("#") || modelID.length > 1024) {
+      return { ok: false, code: "invalid", message: "Invalid model ID." }
+    }
+    const fields = (["context", "input", "output"] as const).filter((key) => input[key] !== undefined)
+    if (fields.length === 0) {
+      return { ok: false, code: "invalid", message: "Set at least one of context, input or output." }
+    }
+    for (const key of fields) {
+      const value = input[key]
+      if (typeof value !== "number" || !Number.isInteger(value) || value < 0 || value > 100_000_000) {
+        return { ok: false, code: "invalid", message: `${key} must be an integer between 0 and 100000000.` }
+      }
+    }
+    await ensureObserved(signal)
+    await ensureOwnership(signal)
+    checkpoint(signal)
+    const detail = statusModelDetails(id)?.find((entry) => entry.id === modelID)
+    if (!detail) {
+      return { ok: false, code: "invalid", message: `Model '${modelID}' was not found on provider '${id}'.` }
+    }
+    const existing = modelLimitOverride(options, optionOverrides, id, modelID)
+    const next: { context?: number; input?: number; output?: number } = { ...(existing ?? {}) }
+    for (const key of fields) {
+      const value = input[key] as number
+      if (value === 0) delete next[key]
+      else next[key] = value
+    }
+    const hasNext = Object.keys(next).length > 0
+    // Session override first: the choice works even when persistence is unavailable.
+    const session = optionOverrides.get(id) ?? {}
+    const models: Record<string, ModelOptions> = { ...(session.models ?? {}) }
+    const current: Record<string, unknown> = { ...(models[modelID] ?? {}) }
+    if (hasNext) current.limit = { ...next }
+    else if (existing !== undefined) current.limit = undefined
+    else delete current.limit
+    if (Object.keys(current).length === 0) delete models[modelID]
+    else models[modelID] = current as ModelOptions
+    optionOverrides.set(id, { ...session, models })
+    let persisted = false
+    let configPath: string | undefined
+    try {
+      const result = await persistModelLimit(host.location.directory, id, modelID, hasNext ? next : undefined, { signal })
+      persisted = result.persisted
+      configPath = result.path
+    } catch (error) {
+      if (signal.aborted || error instanceof CancelledError) throw new CancelledError()
+      return {
+        ok: false,
+        code: "config_error",
+        message: `Limits for '${id}/${modelID}' apply to this session, but saving the setting failed: ${safeMessage(error)}`,
+      }
+    }
+    checkpoint(signal)
+    try {
+      await reloadHost(signal)
+    } catch (error) {
+      if (error instanceof CancelledError) {
+        return {
+          ok: false,
+          code: "cancelled",
+          message: `Cancelled after the limits for '${id}/${modelID}' were set; they apply on the next config reload.`,
+        }
+      }
+      throw error
+    }
+    const summary = (["context", "input", "output"] as const)
+      .filter((key) => next[key] !== undefined)
+      .map((key) => `${key} ${next[key]}`)
+      .join(", ")
+    let message = hasNext ? `Limits for '${id}/${modelID}' saved: ${summary}.` : `Default limits restored for '${id}/${modelID}'.`
+    if (!persisted) message += " Session only: config does not declare this plugin."
+    return {
+      ok: true,
+      message,
+      providerID: id,
+      modelID,
+      ...(hasNext ? { limit: { ...next } } : {}),
+      persisted,
+      ...(persisted ? { configPath } : {}),
+    }
+  }
+
+  function setModelLimit(input: SetModelLimitInput, call: CallOptions = {}): Promise<SetModelLimitResult> {
+    const signal = link(call.signal)
+    return serialize(
+      signal,
+      () => setModelLimitLocked(input, signal),
+      () => ({ ok: false, code: "cancelled", message: "Cancelled: the request was aborted or the plugin was unloaded. Nothing was changed." }),
+    )
+  }
+
+  /**
    * OpenCode's config changed (any layer). Its own config plugin reloads in response, and that
    * fold may interleave with one of this plugin's reloads (where it would count as self), so
    * ownership is re-checked now and once more shortly after, independent of fold timing.
@@ -2067,6 +2211,7 @@ export function createService(host: Host, options: PluginOptions, runtime: Servi
     removeProvider,
     setAutoRefresh,
     setModelThinking,
+    setModelLimit,
     status,
     /** Providers that currently have an auto refresh timer armed (inspection seam). */
     scheduledAutoRefresh: (): readonly string[] => [...autoTimers.keys()].sort(),

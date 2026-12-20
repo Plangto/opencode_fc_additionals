@@ -1,10 +1,12 @@
 import type { ApiStyle, DisplayStyle } from "./discover.js"
-import type { ThinkingPreference } from "./model.js"
+import type { ModelLimitOverride, ThinkingPreference } from "./model.js"
 
 /** Per-model plugin-owned options, configured under `options.providers.<provider>.models.<modelID>`. */
 export interface ModelOptions {
   /** Saved thinking/effort choice for this provider/model. */
   readonly thinking?: ThinkingPreference
+  /** Saved max context/input/output overrides for this provider/model. */
+  readonly limit?: ModelLimitOverride
 }
 
 /** Per-provider plugin-owned options, configured under the plugin entry's `options.providers`. */
@@ -62,13 +64,28 @@ function thinkingPreference(value: unknown): ThinkingPreference | undefined {
   return { enabled: value.enabled, ...(effort ? { effort } : {}) }
 }
 
+function limitOverride(value: unknown): ModelLimitOverride | undefined {
+  if (!isRecord(value)) return undefined
+  const valid = (item: unknown): item is number => typeof item === "number" && Number.isInteger(item) && item >= 1 && item <= 100_000_000
+  const context = valid(value.context) ? value.context : undefined
+  const input = valid(value.input) ? value.input : undefined
+  const output = valid(value.output) ? value.output : undefined
+  if (context === undefined && input === undefined && output === undefined) return undefined
+  return {
+    ...(context !== undefined ? { context } : {}),
+    ...(input !== undefined ? { input } : {}),
+    ...(output !== undefined ? { output } : {}),
+  }
+}
+
 function modelOptions(value: unknown): Record<string, ModelOptions> {
   const result: Record<string, ModelOptions> = {}
   if (!isRecord(value)) return result
   for (const [modelID, raw] of Object.entries(value)) {
     if (modelID.length === 0 || !isRecord(raw)) continue
     const thinking = thinkingPreference(raw.thinking)
-    if (thinking) result[modelID] = { thinking }
+    const limit = limitOverride(raw.limit)
+    if (thinking || limit) result[modelID] = { ...(thinking ? { thinking } : {}), ...(limit ? { limit } : {}) }
   }
   return result
 }
