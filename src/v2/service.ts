@@ -521,8 +521,18 @@ export function createService(host: Host, options: PluginOptions, runtime: Servi
               applyProviderTimeout(provider as { settings?: Record<string, unknown> })
             })
           } else {
-            // Inventory is only ever replayed into the exact source that produced it.
-            if (candidates.get(id)?.source !== entry.source) continue
+            // Inventory is only ever replayed into the exact source that produced it. Derive
+            // the source from the live host record when `candidates` is one fold behind.
+            const known = candidates.get(id)
+            if (known?.source !== entry.source) {
+              const record = editor.get(id)
+              const liveBase = stringSetting(record?.provider.settings, "baseURL")
+              const liveIntegration = (record?.provider.integrationID as string | undefined) ?? id
+              const liveSource = liveBase
+                ? sourceOf(liveBase, record?.provider.package, liveIntegration)
+                : undefined
+              if (liveSource !== entry.source) continue
+            }
             editor.update(id, (provider) => {
               if (!provider.package) provider.package = NATIVE_PACKAGE
               applyProviderTimeout(provider as { settings?: Record<string, unknown> })
@@ -1392,10 +1402,8 @@ export function createService(host: Host, options: PluginOptions, runtime: Servi
       return emptyRefresh({ failures: 1, errors: [`Provider '${input.providerID}' is not eligible for dynamic discovery.`] })
     }
     if (selected.length === 0) {
-      if (reusedCache) {
-        if (!injectionsComplete()) await reloadModels(signal)
-        await refreshAccountCache()
-      }
+      if (!injectionsComplete()) await reloadModels(signal)
+      if (reusedCache) await refreshAccountCache()
       return emptyRefresh()
     }
     for (const candidate of selected) attempted.add(attemptKey(candidate))
@@ -1459,7 +1467,12 @@ export function createService(host: Host, options: PluginOptions, runtime: Servi
       if (!unchanged) changed = true
     }
 
-    if (changed || !injectionsComplete()) await reloadModels(signal)
+    if (changed || !injectionsComplete()) {
+      await reloadModels(signal)
+      // A source change or a config-save generation swap can leave `candidates` one fold
+      // behind; one bounded retry makes sure the new model IDs land in the host picker.
+      if (!injectionsComplete()) await reloadModels(signal)
+    }
     await refreshAccountCache()
     return { providerCount: selected.length, totalModels, failures, updatedProviderIds: updated, warnings, errors, providers: status() }
   }
@@ -1468,7 +1481,9 @@ export function createService(host: Host, options: PluginOptions, runtime: Servi
   function injectionsComplete(): boolean {
     for (const [id, entry] of inventory) {
       const candidate = candidates.get(id)
-      if (!pending.has(id) && candidate?.source !== entry.source) continue
+      // A missing/stale candidate means the host fold has not caught up yet; treat it as
+      // incomplete so the caller reloads instead of silently skipping injection.
+      if (!pending.has(id) && candidate?.source !== entry.source) return false
       const prefix = providerOptions(options, optionOverrides, id)?.modelPrefix
       const expected = new Set(entry.models.map((model) => (prefix ? `${prefix}-${model.id}` : model.id)))
       const got = injected.get(id)

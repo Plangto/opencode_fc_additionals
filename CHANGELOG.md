@@ -8,6 +8,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ## [Unreleased]
 
 ### Fixed
+- **V2 package 1.7.7**: fixed refreshed models being skipped in the OpenCode model picker (stale candidate/source check and post-refresh reload retry).
 - **V2 package 1.7.6**: simplified thinking badge, removed the `session.panel.end` slot (it belongs to the side-panel tab strip and disturbed the Context panel), and moved per-chat Auto-compact into Settings+ → This chat.
 - **V2 package 1.7.5**: removed duplicate Providers+ headings/group title in GUI, and applied the configured provider request timeout to plugin endpoint discovery requests too.
 - **V2 package 1.7.4**: slim Auto-compact-only Context panel row (`Off` / `On · x tokens`) with no extra notes/card, and auto-compact only queues OpenCode's native `session.compact` when available (never forces a fallback).
