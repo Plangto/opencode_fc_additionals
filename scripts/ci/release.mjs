@@ -52,6 +52,9 @@ export const TRACKS = Object.freeze({
     ],
     required: ["package.json", "README.md", "LICENSE", "CHANGELOG.md"],
     prodClosure: ["jsonc-parser"],
+    // Runtime modules provided by the OpenCode host (declared as optional peers). The consumer
+    // check installs these beside the tarball so the TUI entry can be imported in isolation.
+    hostPeers: ["@opentui/solid", "solid-js"],
   }),
 })
 
@@ -335,6 +338,20 @@ export function verifyConsumer(track, tarball, { manifest = readManifest(track),
     if (t.prodClosure) {
       const extra = [...names].filter((n) => !t.prodClosure.includes(n))
       if (extra.length) throw new Error(`unexpected production dependencies: ${extra.join(", ")}`)
+    }
+    if (t.hostPeers?.length) {
+      const dev = manifest.devDependencies ?? {}
+      const specs = t.hostPeers.map((name) => {
+        if (!dev[name]) throw new Error(`host peer ${name} has no pinned devDependency version to test with`)
+        if (manifest.peerDependencies?.[name] === undefined || manifest.peerDependenciesMeta?.[name]?.optional !== true) {
+          throw new Error(`host peer ${name} must be declared as an optional peerDependency`)
+        }
+        return `${name}@${dev[name]}`
+      })
+      execFileSync("npm", ["install", "--no-save", "--ignore-scripts", "--no-audit", "--no-fund", "--package-lock=false", ...specs], {
+        cwd: dir,
+        stdio: ["ignore", "inherit", "inherit"],
+      })
     }
     const specs = Object.keys(installed.exports ?? { ".": installed.main })
       .filter((k) => k !== "./package.json")

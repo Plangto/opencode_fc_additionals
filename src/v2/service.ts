@@ -15,6 +15,22 @@ export const NATIVE_PACKAGE = "@opencode/ai/providers/openai-compatible"
 /** Native Anthropic Messages-style package: same discovery, different wire protocol. */
 export const ANTHROPIC_PACKAGE = "@opencode/ai/providers/anthropic"
 
+/**
+ * Host model ID for a discovered model. `/` separates the provider in model
+ * references (`provider/model`), and upstream IDs such as `deepseek/deepseek-v4.1-...`
+ * break selection in parts of the host UI, so they are injected dash-separated while
+ * `modelID` keeps the real upstream name sent to the provider.
+ */
+export function hostModelKey(modelID: string): string {
+  return modelID.replaceAll("/", "-")
+}
+
+/** Injected model key: the host-safe ID, optionally namespaced by `modelPrefix`. */
+export function injectionKey(modelID: string, prefix?: string): string {
+  const base = hostModelKey(modelID)
+  return prefix ? `${prefix}-${base}` : base
+}
+
 /** Runtime packages this plugin knows how to discover for (core rewrites the AI SDK names to native). */
 const COMPATIBLE_PACKAGES = new Set([
   "",
@@ -406,11 +422,13 @@ export function createService(host: Host, options: PluginOptions, runtime: Servi
         const ids = new Set<string>()
         const style = styleOf(id, candidates.get(id)?.package, options)
         for (const model of entry.models) {
-          const key = prefix ? `${prefix}-${model.id}` : model.id
+          const key = injectionKey(model.id, prefix)
           const preference = modelThinkingPreference(options, optionOverrides, id, key)
           const limit = modelLimitOverride(options, optionOverrides, id, key)
           editor.models.update(id, key, (draft) => {
-            applyNativeModel(draft, model, { preference, style })
+            // `modelID` keeps the real upstream ID even when the injected key differs
+            // (modelPrefix or a slash-containing upstream ID).
+            applyNativeModel(draft, model, { preference, style, modelID: model.id })
             applyLimitOverrides(draft, limit)
           })
           ids.add(key)
@@ -615,7 +633,7 @@ export function createService(host: Host, options: PluginOptions, runtime: Servi
       }
       const entry = inventory.get(id)
       const prefix = providerOptions(options, optionOverrides, id)?.modelPrefix
-      const injectedKeys = new Set((entry?.models ?? []).map((model) => (prefix ? `${prefix}-${model.id}` : model.id)))
+      const injectedKeys = new Set((entry?.models ?? []).map((model) => injectionKey(model.id, prefix)))
       const own = editor
         .list(id)
         .filter((model) => !injectedKeys.has(String(model.id)))
@@ -942,7 +960,7 @@ export function createService(host: Host, options: PluginOptions, runtime: Servi
     const details: ModelDetail[] = []
     const seen = new Set<string>()
     for (const model of entry?.models ?? []) {
-      const effectiveID = prefix ? `${prefix}-${model.id}` : model.id
+      const effectiveID = injectionKey(model.id, prefix)
       if (seen.has(effectiveID)) continue
       seen.add(effectiveID)
       details.push(
@@ -1006,6 +1024,7 @@ export function createService(host: Host, options: PluginOptions, runtime: Servi
           signal,
           displayStyle: candidate.displayStyle,
           style: candidate.style,
+          providerID: candidate.id,
           secrets: secrets.filter((value): value is string => !!value),
         }),
         candidate.style,
@@ -1303,6 +1322,7 @@ export function createService(host: Host, options: PluginOptions, runtime: Servi
           signal,
           displayStyle: opt?.displayStyle ?? options.displayStyle,
           style,
+          providerID: id,
           secrets: secrets.filter((value): value is string => !!value),
         }),
         style,
@@ -1823,7 +1843,7 @@ export function createService(host: Host, options: PluginOptions, runtime: Servi
     let lookupError: string | undefined
     for (const raw of rawIDs) {
       checkpoint(signal)
-      const result = await enrichManualModel(raw, { signal })
+      const result = await enrichManualModel(raw, { signal, providerID: id })
       if ("error" in result) {
         skipped.push(`${result.id} (${result.error})`)
         lookupError = result.error

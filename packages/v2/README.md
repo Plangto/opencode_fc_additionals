@@ -38,7 +38,9 @@ Desktop GUI parts):
 
 Project configs still work, but providers and plugin options are written to the global config so
 all projects share them. OpenCode installs the package itself (production dependencies only,
-install scripts disabled). The only runtime dependency is `jsonc-parser`.
+install scripts disabled). The only runtime dependency is `jsonc-parser`; the TUI's OpenTUI/Solid
+modules (`@opentui/solid`, `solid-js`, `@opentui/core`) are provided by OpenCode and declared as
+optional peer dependencies.
 
 ## Configure a provider
 

@@ -10,6 +10,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### Fixed
 - **Desktop GUI Providers+ list now scrolls:** the panel's root column takes the panel's bounded height (`grow: 1`, `minH: 0`) alongside `scrollY`, so long provider and model lists scroll inside the panel instead of overflowing and being clipped.
 - **Faster Desktop GUI startup:** `status` RPC accepts `{ wait: false }` to return the current snapshot immediately without queueing behind in-flight startup discovery. The GUI paints configured providers right away, then settles once discovery finishes to fill in discovered models and accounts.
+- **Real model limits and thinking levels:** models.dev metadata is now matched per provider (by provider ID or API host) instead of taking the first catalog hit for an ID. When the provider is custom, limits and thinking efforts come from the catalog consensus; endpoints that report context/output limits, pricing or reasoning parameters are honored too. This gives models such as `deepseek-v4.1-flash-1214` their real context/output limits and selectable thinking levels in OpenCode's own model picker, not only inside Providers+.
+- **models.dev catalog loading no longer times out into defaults:** discovery reuses an existing cache file (including the older `opencode-dynamic-providers-v2` cache), serves stale cache immediately while refreshing in the background, allows up to 60s for the ~7 MB download, and backs off for 5 minutes after a failed fetch instead of retrying on every discovery.
+- **Models with `/` in their upstream IDs (for example `Wave_AI`'s `deepseek/deepseek-v4.1-flash-1214`) are selectable in OpenCode:** they are injected under a host-safe key (`deepseek-deepseek-v4.1-flash-1214`) while `modelID` keeps the real upstream ID sent to the provider.
+- **Isolated consumer installs:** `@opentui/core`, `@opentui/solid` and `solid-js` are declared as optional peer dependencies (provided by the OpenCode host), and the release consumer check validates and installs the pinned host modules before importing every export.
 
 ## [1.4.0] - 2026-12-20
 

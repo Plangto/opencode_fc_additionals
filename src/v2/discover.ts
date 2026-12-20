@@ -57,6 +57,24 @@ interface ModelsDevModel {
   status?: string
 }
 
+interface ModelsDevProvider {
+  id?: string
+  api?: string
+  name?: string
+  models?: Record<string, ModelsDevModel>
+}
+
+type ModelsDevCatalog = Record<string, ModelsDevProvider>
+
+interface CatalogLookup {
+  /** Provider key (normalized) -> normalized model id -> metadata. */
+  readonly providers: Map<string, Map<string, ModelsDevModel>>
+  /** Normalized model id -> every provider entry that defines it. */
+  readonly byModel: Map<string, Array<{ readonly provider: string; readonly model: ModelsDevModel }>>
+  /** Provider key -> hostname of its models.dev API base URL. */
+  readonly apis: Map<string, string>
+}
+
 interface EndpointModel {
   id: string
   name?: string
@@ -69,8 +87,16 @@ interface EndpointModel {
   max_output_tokens?: number
   max_model_len?: number
   context_window?: number
+  max_context_length?: number
+  context_size?: number
+  max_input_tokens?: number
+  input_token_limit?: number
+  max_output_length?: number
+  max_tokens?: number
+  top_provider?: { context_length?: number; max_completion_tokens?: number; max_output_tokens?: number }
   input_cost?: number
   output_cost?: number
+  pricing?: { prompt?: number; completion?: number; input?: number; output?: number }
   capabilities?: { tool_choice?: boolean; function_calling?: boolean; reasoning?: boolean; temperature?: boolean }
   supported_parameters?: string[]
 }
@@ -83,17 +109,28 @@ export interface DiscoverOptions {
   readonly style?: ApiStyle
   /** Secrets that must never appear in returned model IDs/names (e.g. the key, URL query values). */
   readonly secrets?: readonly string[]
+  /** Provider ID, used to pick that provider's entry from models.dev when present. */
+  readonly providerID?: string
 }
 
 const MODELS_DEV_URL = "https://models.dev/api.json"
+const LEGACY_CACHE_DIR = "opencode-dynamic-providers-v2"
 /** models.dev cache under `$XDG_CACHE_HOME` (default `~/.cache`), resolved per use. */
-function cacheFile(): string {
+function cacheFiles(): string[] {
   const root = process.env.XDG_CACHE_HOME || path.join(os.homedir() || os.tmpdir(), ".cache")
-  return path.join(root, "opencode-fc-additionals-v2", "models-dev.json")
+  return [
+    path.join(root, "opencode-fc-additionals-v2", "models-dev.json"),
+    path.join(root, LEGACY_CACHE_DIR, "models-dev.json"),
+  ]
 }
 const CACHE_TTL = 6 * 60 * 60 * 1000
 const ENDPOINT_TIMEOUT = 15_000
-const CATALOG_TIMEOUT = 10_000
+/** The catalog is large (~7 MB uncompressed); allow a slow connection to finish in the background. */
+const CATALOG_TIMEOUT = 60_000
+/** How long discovery waits for an uncached catalog before using defaults and refreshing in the background. */
+const CATALOG_WAIT = 8_000
+/** Backoff after a failed catalog fetch, so discoveries do not each pay the network timeout. */
+const CATALOG_RETRY = 5 * 60 * 1000
 const MAX_REDIRECTS = 3
 const MAX_BODY = 8 * 1024 * 1024
 
@@ -113,14 +150,22 @@ const STATUS_TEXT: Record<number, string> = {
 
 // ── models.dev catalog ──
 
-let lookup: Promise<Map<string, ModelsDevModel>> | null = null
+let lookup: Promise<CatalogLookup> | null = null
+let catalogFetch: Promise<ModelsDevCatalog | null> | null = null
+let catalogFetchToken: object | undefined
+let catalogFailedAt = 0
 
 export function clearModelsDevCache(): void {
   lookup = null
-  try {
-    fs.rmSync(cacheFile(), { force: true })
-  } catch {
-    // ignore
+  catalogFetch = null
+  catalogFetchToken = undefined
+  catalogFailedAt = 0
+  for (const file of cacheFiles()) {
+    try {
+      fs.rmSync(file, { force: true })
+    } catch {
+      // ignore
+    }
   }
 }
 
@@ -136,17 +181,25 @@ export function sanitizeModelId(id: string): string {
   return id.trim().replaceAll(/[^a-zA-Z0-9/_\-:.]/g, "_")
 }
 
-function readCache(): { timestamp: number; data: Record<string, { models?: Record<string, ModelsDevModel> }> } | null {
-  try {
-    return JSON.parse(fs.readFileSync(cacheFile(), "utf8"))
-  } catch {
-    return null
+function readCache(): { timestamp: number; data: ModelsDevCatalog } | null {
+  let best: { timestamp: number; data: ModelsDevCatalog } | null = null
+  for (const file of cacheFiles()) {
+    try {
+      const parsed = JSON.parse(fs.readFileSync(file, "utf8")) as { timestamp?: unknown; data?: unknown }
+      if (!parsed || typeof parsed !== "object" || !parsed.data || typeof parsed.data !== "object" || Array.isArray(parsed.data)) continue
+      const timestamp = typeof parsed.timestamp === "number" ? parsed.timestamp : 0
+      // Prefer the newest usable catalog; the legacy cache is only a fallback.
+      if (!best || timestamp > best.timestamp) best = { timestamp, data: parsed.data as ModelsDevCatalog }
+    } catch {
+      // missing or corrupt cache
+    }
   }
+  return best
 }
 
-function writeCache(data: unknown): void {
+function writeCache(data: ModelsDevCatalog): void {
   try {
-    const file = cacheFile()
+    const file = cacheFiles()[0]
     fs.mkdirSync(path.dirname(file), { recursive: true, mode: 0o700 })
     fs.writeFileSync(file, JSON.stringify({ timestamp: Date.now(), data }), { mode: 0o600 })
   } catch {
@@ -154,51 +207,274 @@ function writeCache(data: unknown): void {
   }
 }
 
-async function loadCatalog(signal?: AbortSignal): Promise<Record<string, { models?: Record<string, ModelsDevModel> }>> {
-  const entry = readCache()
-  if (entry && Date.now() - entry.timestamp <= CACHE_TTL) return entry.data
-  try {
-    const timeout = AbortSignal.timeout(CATALOG_TIMEOUT)
-    const res = await fetch(MODELS_DEV_URL, {
-      headers: { "User-Agent": "opencode-fc-additionals-v2" },
-      signal: signal ? AbortSignal.any([signal, timeout]) : timeout,
-    })
-    if (res.ok) {
-      const data = (await res.json()) as Record<string, { models?: Record<string, ModelsDevModel> }>
-      writeCache(data)
-      return data
+/** Fetches models.dev once; concurrent callers share the same request. */
+function fetchCatalog(): Promise<ModelsDevCatalog | null> {
+  if (catalogFetch) return catalogFetch
+  const token = {}
+  const run = (async () => {
+    try {
+      const res = await fetch(MODELS_DEV_URL, {
+        headers: { "User-Agent": "opencode-fc-additionals-v2" },
+        signal: AbortSignal.timeout(CATALOG_TIMEOUT),
+      })
+      if (!res.ok) {
+        await res.body?.cancel().catch(() => undefined)
+        catalogFailedAt = Date.now()
+        return null
+      }
+      const data = (await res.json()) as unknown
+      if (!data || typeof data !== "object" || Array.isArray(data)) {
+        catalogFailedAt = Date.now()
+        return null
+      }
+      writeCache(data as ModelsDevCatalog)
+      catalogFailedAt = 0
+      return data as ModelsDevCatalog
+    } catch {
+      catalogFailedAt = Date.now()
+      return null
+    } finally {
+      if (catalogFetchToken === token) {
+        catalogFetch = null
+        catalogFetchToken = undefined
+      }
     }
-  } catch {
-    // fall back to stale cache
-  }
-  return entry?.data ?? {}
+  })()
+  catalogFetch = run
+  catalogFetchToken = token
+  return run
 }
 
-function getLookup(signal?: AbortSignal): Promise<Map<string, ModelsDevModel>> {
+/**
+ * Loads the models.dev catalog. A fresh cache is used directly. A stale cache is
+ * used immediately while a refresh runs in the background, so enrichment never
+ * blocks on the (large, sometimes slow) catalog download. Only the first run,
+ * with no cache at all, waits briefly before falling back to defaults.
+ */
+async function loadCatalog(signal?: AbortSignal): Promise<ModelsDevCatalog> {
+  const cached = readCache()
+  if (cached && Date.now() - cached.timestamp <= CACHE_TTL) return cached.data
+  if (cached) {
+    if (Date.now() - catalogFailedAt >= CATALOG_RETRY) void fetchCatalog()
+    return cached.data
+  }
+  if (Date.now() - catalogFailedAt < CATALOG_RETRY) return {}
+  const pending = fetchCatalog()
+  return new Promise<ModelsDevCatalog>((resolve, reject) => {
+    let settled = false
+    const finish = (value: ModelsDevCatalog | null) => {
+      if (settled) return
+      settled = true
+      clearTimeout(timer)
+      signal?.removeEventListener("abort", onAbort)
+      resolve(value ?? {})
+    }
+    const onAbort = () => {
+      if (settled) return
+      settled = true
+      clearTimeout(timer)
+      signal?.removeEventListener("abort", onAbort)
+      reject(new CancelledError())
+    }
+    const timer = setTimeout(() => finish(null), CATALOG_WAIT)
+    timer.unref?.()
+    if (signal?.aborted) {
+      onAbort()
+      return
+    }
+    signal?.addEventListener("abort", onAbort, { once: true })
+    pending.then(finish, () => finish(null))
+  })
+}
+
+/** Lower-cases a host and drops `www.`, so api.example.com matches www.api.example.com. */
+function hostOf(url: string): string | undefined {
+  try {
+    return new URL(url).hostname.toLowerCase().replace(/^www\./, "")
+  } catch {
+    return undefined
+  }
+}
+
+function buildLookup(catalog: ModelsDevCatalog): CatalogLookup {
+  const providers = new Map<string, Map<string, ModelsDevModel>>()
+  const byModel = new Map<string, Array<{ provider: string; model: ModelsDevModel }>>()
+  const apis = new Map<string, string>()
+  for (const [rawProviderKey, provider] of Object.entries(catalog)) {
+    if (!provider || typeof provider !== "object") continue
+    const providerKey = normalizeModelId(typeof provider.id === "string" && provider.id.length > 0 ? provider.id : rawProviderKey)
+    if (!providerKey) continue
+    const models = new Map<string, ModelsDevModel>()
+    for (const [rawModelKey, value] of Object.entries(provider.models ?? {})) {
+      if (!value || typeof value !== "object") continue
+      const id = typeof value.id === "string" && value.id.length > 0 ? value.id : rawModelKey
+      const key = normalizeModelId(id)
+      if (!key || models.has(key)) continue
+      models.set(key, { ...value, id })
+    }
+    providers.set(providerKey, models)
+    for (const [key, model] of models) {
+      const entry = { provider: providerKey, model }
+      const list = byModel.get(key)
+      if (list) list.push(entry)
+      else byModel.set(key, [entry])
+    }
+    const apiHost = typeof provider.api === "string" ? hostOf(provider.api) : undefined
+    if (apiHost && !apis.has(providerKey)) apis.set(providerKey, apiHost)
+  }
+  return { providers, byModel, apis }
+}
+
+function getLookup(signal?: AbortSignal): Promise<CatalogLookup> {
   if (!lookup) {
-    const pending = loadCatalog(signal).then((catalog) => {
-      const map = new Map<string, ModelsDevModel>()
-      for (const provider of Object.values(catalog)) {
-        for (const model of Object.values(provider?.models ?? {})) {
-          if (typeof model?.id !== "string") continue
-          const key = normalizeModelId(model.id)
-          if (!map.has(key)) map.set(key, model)
-        }
-      }
-      return map
-    })
+    const pending = loadCatalog(signal).then(buildLookup)
     lookup = pending
     // A cancelled load must not poison later callers.
-    pending.then(
-      (map) => {
-        if (map.size === 0 && signal?.aborted && lookup === pending) lookup = null
-      },
-      () => {
-        if (lookup === pending) lookup = null
-      },
-    )
+    pending.catch(() => {
+      if (lookup === pending) lookup = null
+    })
   }
   return lookup
+}
+
+/** Vendor prefix of a model ID, mapped onto the models.dev provider that publishes it. */
+const FIRST_PARTY: Record<string, string> = {
+  claude: "anthropic",
+  gpt: "openai",
+  chatgpt: "openai",
+  o1: "openai",
+  o3: "openai",
+  o4: "openai",
+  gemini: "google",
+  gemma: "google",
+  deepseek: "deepseek",
+  grok: "xai",
+  kimi: "moonshotai",
+  moonshot: "moonshotai",
+  glm: "zhipuai",
+  zhipu: "zhipuai",
+  qwen: "alibaba",
+  minimax: "minimax",
+  mistral: "mistral",
+  codestral: "mistral",
+  devstral: "mistral",
+  llama: "meta",
+}
+
+function firstPartyOf(rawID: string, normalized: string): string | undefined {
+  const vendor = rawID.includes("/") ? normalizeModelId(rawID.slice(0, rawID.lastIndexOf("/"))) : normalized.split("-")[0]
+  return vendor ? FIRST_PARTY[vendor] : undefined
+}
+
+function positiveNumber(value: unknown): number | undefined {
+  return typeof value === "number" && Number.isFinite(value) && value >= 1 ? Math.floor(value) : undefined
+}
+
+/** Most frequent value, with ties broken toward the larger number. */
+function consensusNumber(values: readonly unknown[]): number | undefined {
+  const counts = new Map<number, number>()
+  for (const value of values) {
+    const number = positiveNumber(value)
+    if (number !== undefined) counts.set(number, (counts.get(number) ?? 0) + 1)
+  }
+  let best: number | undefined
+  let bestCount = 0
+  for (const [value, count] of counts) {
+    if (count > bestCount || (count === bestCount && (best === undefined || value > best))) {
+      best = value
+      bestCount = count
+    }
+  }
+  return best
+}
+
+/** Most common cleaned reasoning option set, preferring richer sets on ties. */
+function consensusOptions(values: readonly unknown[]): ReasoningOption[] | undefined {
+  const counts = new Map<string, { options: ReasoningOption[]; count: number; efforts: number }>()
+  for (const value of values) {
+    const options = reasoningOptions(value)
+    if (!options) continue
+    const key = JSON.stringify(options)
+    const efforts = options.reduce((total, option) => total + (option.type === "effort" ? option.values?.length ?? 0 : 0), 0)
+    const existing = counts.get(key)
+    if (existing) existing.count++
+    else counts.set(key, { options, count: 1, efforts })
+  }
+  let best: { options: ReasoningOption[]; count: number; efforts: number } | undefined
+  for (const entry of counts.values()) {
+    if (!best || entry.count > best.count || (entry.count === best.count && entry.efforts > best.efforts)) best = entry
+  }
+  return best?.options
+}
+
+interface ResolvedModel extends ModelsDevModel {
+  readonly limit: { context: number; input?: number; output: number }
+}
+
+/**
+ * Picks models.dev metadata for a model ID with provider awareness. A provider-specific
+ * entry (same provider ID or same API host) always wins. Otherwise the entry is chosen
+ * by vendor hint and agreement with the catalog consensus, and missing limits/thinking
+ * options are filled from that consensus instead of an arbitrary first match.
+ */
+function resolveModelMetadata(
+  table: CatalogLookup,
+  rawID: string,
+  context: { readonly providerID?: string; readonly baseURL?: string } = {},
+): ResolvedModel | undefined {
+  const key = normalizeModelId(rawID)
+  const candidates = table.byModel.get(key)
+  if (!candidates || candidates.length === 0) return undefined
+
+  const host = context.baseURL ? hostOf(context.baseURL) : undefined
+  const preferred = new Set<string>()
+  const providerKey = context.providerID ? normalizeModelId(context.providerID) : ""
+  if (providerKey) preferred.add(providerKey)
+  if (host) for (const [provider, apiHost] of table.apis) if (apiHost === host) preferred.add(provider)
+  const vendor = firstPartyOf(rawID, key)
+
+  const scored = candidates.map((candidate) => {
+    let score = 0
+    if (preferred.has(candidate.provider)) score += 1000
+    if (vendor !== undefined && candidate.provider === vendor) score += 100
+    if (candidate.model.id.toLowerCase() === rawID.trim().toLowerCase()) score += 10
+    return { ...candidate, score }
+  })
+  const specific = scored.some((candidate) => preferred.has(candidate.provider))
+
+  const limits = {
+    context: consensusNumber(candidates.map((candidate) => candidate.model.limit?.context)),
+    input: consensusNumber(candidates.map((candidate) => candidate.model.limit?.input)),
+    output: consensusNumber(candidates.map((candidate) => candidate.model.limit?.output)),
+  }
+  const options = consensusOptions(candidates.map((candidate) => candidate.model.reasoning_options))
+
+  const best = [...scored].sort((a, b) => {
+    if (b.score !== a.score) return b.score - a.score
+    const aMatches = (positiveNumber(a.model.limit?.context) === limits.context ? 1 : 0) + (JSON.stringify(reasoningOptions(a.model.reasoning_options)) === JSON.stringify(options) ? 1 : 0)
+    const bMatches = (positiveNumber(b.model.limit?.context) === limits.context ? 1 : 0) + (JSON.stringify(reasoningOptions(b.model.reasoning_options)) === JSON.stringify(options) ? 1 : 0)
+    if (bMatches !== aMatches) return bMatches - aMatches
+    return a.provider.localeCompare(b.provider)
+  })[0]
+  if (!best) return undefined
+
+  // A provider-specific entry is authoritative; only its missing fields fall back to consensus.
+  const contextLimit = positiveNumber(best.model.limit?.context) ?? (specific ? limits.context : undefined)
+  const outputLimit = positiveNumber(best.model.limit?.output) ?? (specific ? limits.output : undefined)
+  const inputLimit = positiveNumber(best.model.limit?.input) ?? (specific ? limits.input : undefined)
+  const modelOptions = reasoningOptions(best.model.reasoning_options) ?? options
+  const reasoning = best.model.reasoning === true || modelOptions !== undefined
+
+  return {
+    ...best.model,
+    reasoning,
+    ...(modelOptions ? { reasoning_options: modelOptions } : {}),
+    limit: {
+      context: contextLimit ?? 128_000,
+      ...(inputLimit !== undefined ? { input: inputLimit } : {}),
+      output: outputLimit ?? 4096,
+    },
+  }
 }
 
 // ── endpoint ──
@@ -311,13 +587,45 @@ function capabilities(item: EndpointModel) {
   }
   if (Array.isArray(item.supported_parameters)) {
     if (item.supported_parameters.includes("tools") || item.supported_parameters.includes("tool_choice")) toolCall = true
+    if (item.supported_parameters.includes("reasoning") || item.supported_parameters.includes("include_reasoning")) reasoning = true
     if (item.supported_parameters.includes("temperature")) temperature = true
   }
   return { toolCall, reasoning, temperature }
 }
 
 function num(value: unknown): number | undefined {
-  return typeof value === "number" ? value : undefined
+  return typeof value === "number" && Number.isFinite(value) ? value : undefined
+}
+
+function endpointContext(item: EndpointModel): number | undefined {
+  return positiveNumber(
+    item.context_window ??
+      item.max_model_len ??
+      item.context_length ??
+      item.context_size ??
+      item.max_context_length ??
+      item.max_input_tokens ??
+      item.input_token_limit ??
+      item.top_provider?.context_length,
+  )
+}
+
+function endpointOutput(item: EndpointModel): number | undefined {
+  return positiveNumber(
+    item.max_completion_tokens ??
+      item.max_output_tokens ??
+      item.max_output_length ??
+      item.max_tokens ??
+      item.top_provider?.max_completion_tokens ??
+      item.top_provider?.max_output_tokens,
+  )
+}
+
+function endpointCost(item: EndpointModel): { input: number; output: number } | undefined {
+  const input = num(item.pricing?.prompt) ?? num(item.pricing?.input) ?? num(item.input_cost)
+  const output = num(item.pricing?.completion) ?? num(item.pricing?.output) ?? num(item.output_cost)
+  if (input === undefined && output === undefined) return undefined
+  return { input: input ?? 0, output: output ?? 0 }
 }
 
 function reasoningOptions(value: unknown): ReasoningOption[] | undefined {
@@ -359,17 +667,21 @@ export async function discoverAndEnrich(baseURL: string, options: DiscoverOption
   for (const item of items) {
     const id = sanitizeModelId(item.id)
     if (secrets.length > 0 && (containsSecret(item.id, secrets) || containsSecret(id, secrets))) continue
-    const meta = table.get(normalizeModelId(id))
+    const meta = resolveModelMetadata(table, id, {
+      ...(options.providerID ? { providerID: options.providerID } : {}),
+      baseURL,
+    })
     const caps = capabilities(item)
     const remoteName = typeof item.name === "string" && item.name !== item.id && !containsSecret(item.name, secrets) ? item.name
       : typeof item.display_name === "string" && item.display_name !== item.id && !containsSecret(item.display_name, secrets) ? item.display_name
       : undefined
+    const endpointLimit = endpointCost(item)
     const model: EnrichedModel = {
       name: options.displayStyle === "name" ? remoteName ?? meta?.name ?? id : id,
       limit: {
-        context: num(item.context_window ?? item.max_model_len ?? item.context_length) ?? meta?.limit?.context ?? 128_000,
+        context: endpointContext(item) ?? meta?.limit?.context ?? 128_000,
         input: meta?.limit?.input,
-        output: num(item.max_completion_tokens ?? item.max_output_tokens) ?? meta?.limit?.output ?? 4096,
+        output: endpointOutput(item) ?? meta?.limit?.output ?? 4096,
       },
       modalities: meta?.modalities ?? { input: ["text"], output: ["text"] },
     }
@@ -399,9 +711,7 @@ export async function discoverAndEnrich(baseURL: string, options: DiscoverOption
       if (caps.reasoning) model.reasoning = true
       if (caps.temperature) model.temperature = true
       if (caps.toolCall) model.tool_call = true
-      if (typeof item.input_cost === "number" || typeof item.output_cost === "number") {
-        model.cost = { input: num(item.input_cost) ?? 0, output: num(item.output_cost) ?? 0 }
-      }
+      if (endpointLimit) model.cost = endpointLimit
     }
     if (!model.reasoning) delete model.reasoning
     if (model.reasoning_options === undefined) delete model.reasoning_options
@@ -436,7 +746,9 @@ export async function enrichManualModel(
     return { id, error: "Model ID looks like a credential; it was rejected." }
   }
   const table = await getLookup(options.signal)
-  const meta = table.get(normalizeModelId(id))
+  const meta = resolveModelMetadata(table, id, {
+    ...(options.providerID ? { providerID: options.providerID } : {}),
+  })
   const model: EnrichedModel = {
     name: meta?.name ?? id,
     limit: {

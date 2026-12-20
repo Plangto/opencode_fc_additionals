@@ -278,6 +278,17 @@ test("verifyTarball: identity, exports and entry-type checks", () => {
   assert.throws(() => verifyTarball("v1", tgz(v1Files().filter(([p]) => p !== "package/LICENSE")), m1), /LICENSE: missing/)
 })
 
+test("V2 host peers are declared as optional peers with pinned dev versions", () => {
+  const m = readManifest("v2")
+  const peers = TRACKS.v2.hostPeers
+  assert.deepEqual([...peers].sort(), ["@opentui/solid", "solid-js"])
+  for (const name of peers) {
+    assert.ok(m.peerDependencies?.[name], `${name} must be a peerDependency`)
+    assert.equal(m.peerDependenciesMeta?.[name]?.optional, true, `${name} must be optional`)
+    assert.ok(m.devDependencies?.[name], `${name} must pin a devDependency version for the consumer check`)
+  }
+})
+
 test("CLI select writes GITHUB_OUTPUT and fails closed with an annotation", () => {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), "release-cli-"))
   try {
