@@ -1407,10 +1407,34 @@ export default plugin.defineWindow((ctx) => {
   function currentSessionId(): string | undefined {
     try {
       const route = App.Route()
-      return route && typeof route.sessionId === "string" && route.sessionId.length > 0 ? route.sessionId : undefined
+      if (route && typeof route.sessionId === "string" && route.sessionId.length > 0) {
+        activeSessionId = route.sessionId
+        return route.sessionId
+      }
     } catch {
-      return undefined
+      // Fall through to the last remembered session.
     }
+    return activeSessionId
+  }
+
+  // Settings pages are not session routes, but the host keeps the previous sessionId out of
+  // RouteInfo there; remember the last active chat so Settings+ can still control its auto-compact.
+  try {
+    const initialRoute = App.Route()
+    if (initialRoute && typeof initialRoute.sessionId === "string" && initialRoute.sessionId.length > 0) {
+      activeSessionId = initialRoute.sessionId
+    }
+  } catch {
+    // Route is optional on older hosts.
+  }
+  try {
+    if (App.RouteChanged && typeof App.RouteChanged.Connect === "function") {
+      App.RouteChanged.Connect((route: { readonly sessionId?: string } | undefined) => {
+        if (route && typeof route.sessionId === "string" && route.sessionId.length > 0) activeSessionId = route.sessionId
+      })
+    }
+  } catch {
+    // RouteChanged is optional on older hosts.
   }
 
   function sessionAutoCompactControl(view: View, sessionId: string): UiNode {
