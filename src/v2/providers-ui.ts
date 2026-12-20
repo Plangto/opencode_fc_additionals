@@ -3,7 +3,7 @@ import type { JSX } from "@opentui/solid"
 import { jsx } from "@opentui/solid/jsx-runtime"
 import { createSignal } from "solid-js"
 import { errorMessage, rpcApi, type Context, type ProvidersApi } from "./client.js"
-import { runAddModel, runAddProvider, runSessionContext } from "./flows.js"
+import { runAddModel, runAddProvider } from "./flows.js"
 import type { ModelDetail, ProviderStatus } from "./rpc.js"
 
 /**
@@ -936,17 +936,6 @@ export function openProviders(ctx: Context, options: { select?: string } = {}): 
   } catch (error) {
     ctx.ui.toast.show({ title: "Providers+", message: errorMessage(error), variant: "error" })
   }
-}
-
-/** Clickable session context entry rendered in the host's composer-top slot. */
-export function renderSessionContextButton(ctx: Context, sessionID?: string): JSX.Element {
-  return jsx("box", {
-    flexShrink: 0,
-    onMouseUp: () => {
-      void runSessionContext(ctx, sessionID)
-    },
-    children: textEl({ fg: col(ctx.theme.hue.interactive[200]), children: "Context & auto-compact" }),
-  })
 }
 
 /** Small clickable status-bar entry that opens Providers+ (appended to host status slots). */

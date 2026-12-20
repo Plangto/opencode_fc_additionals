@@ -109,13 +109,13 @@ function command(layers, slash) {
   return found
 }
 
-test("default export registers /providers, /settings-plus and /session-context in one keymap layer plus status and composer entries", async () => {
+test("default export registers /providers, /settings-plus and /session-context in one keymap layer plus Providers+ status entries", async () => {
   assert.equal(tui.id, tuiID)
   assert.equal(typeof tui.setup, "function")
   const { ctx, layers, claims, released } = createContext()
   const cleanup = await tui.setup(ctx)
-  assert.equal(claims.length, 4)
-  assert.deepEqual(claims.map((c) => c.append), ["app", "prompt.footer.status", "home.footer.status", "session.composer.top"])
+  assert.equal(claims.length, 3)
+  assert.deepEqual(claims.map((c) => c.append), ["app", "prompt.footer.status", "home.footer.status"])
   assert.equal(typeof claims[0].render, "function")
   for (const claim of claims.slice(1)) assert.equal(typeof claim.render, "function")
   assert.equal(layers.length, 1)
@@ -128,7 +128,7 @@ test("default export registers /providers, /settings-plus and /session-context i
   assert.match(commands[0].title, /Providers\+/)
   assert.match(commands[0].description, /^opencode_fc_additionals:/)
   assert.equal(commands[0].group, "opencode_fc_additionals", "the umbrella group is opencode_fc_additionals for future additions")
-  assert.match(commands[1].title, /Settings\+/)
+  assert.equal(commands[1].title, "opencode_fc_additionals settings")
   assert.deepEqual(commands[1].slash?.aliases, ["fc-settings"])
   assert.equal(commands[1].group, "opencode_fc_additionals")
   // Legacy TUI slash commands are gone: everything lives inside /providers (opencode_fc_additionals).
@@ -137,7 +137,7 @@ test("default export registers /providers, /settings-plus and /session-context i
     assert.equal(slashNames.includes(removed), false, `legacy /${removed} must not be registered`)
   }
   await cleanup()
-  assert.equal(released.length, 4, "all slot claims released on cleanup")
+  assert.equal(released.length, 3, "all slot claims released on cleanup")
 })
 
 test("/providers opens the Providers+ dialog under the opencode_fc_additionals header", async () => {

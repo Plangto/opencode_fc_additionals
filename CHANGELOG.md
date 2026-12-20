@@ -7,6 +7,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Fixed
+- **V2 package 1.7.1**: fixed empty Providers+ / settings pages in the Desktop GUI (unsupported slash aliases caused the window plugin setup to be rejected), renamed the shared settings page/command to **opencode_fc_additionals settings**, and moved session context limit + auto-compact controls into OpenCode Desktop's own **Context** panel (`session.panel.end`) instead of a composer pill above the chat; removed the TUI composer-top button. See `packages/v2/CHANGELOG.md`.
+
 ### Added
 - **V2 package 1.7.0**: per-session thinking level/effort via `setSessionThinking` (stored under `sessionThinking/<sessionID>` and applied as the session's native variant, never a global default), a shared **Settings+** surface (`/settings-plus`; GUI settings page + TUI flow) holding the provider request timeout, and session context/auto-compact moved into OpenCode's own composer UI (Desktop composer pill and TUI `session.composer.top` button) instead of Providers+. Also fixes immediate provider deletion in the GUI, queues rapid auto refresh toggles with optimistic state and genuine-failure-only rollback, avoids rewriting unchanged config on idempotent saves, and updates the README Freebuff wording. See `packages/v2/CHANGELOG.md`.
 

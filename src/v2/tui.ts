@@ -1,6 +1,6 @@
 ﻿import type { Plugin } from "@opencode/plugin/tui"
 import { errorMessage, type Context } from "./client.js"
-import { openProviders, renderProvidersButton, renderSessionContextButton } from "./providers-ui.js"
+import { openProviders, renderProvidersButton } from "./providers-ui.js"
 import { runSessionContext, runSettingsPlus } from "./flows.js"
 
 export const id = "opencode-fc-additionals-v2"
@@ -23,7 +23,7 @@ function commands(ctx: ContextAlias) {
     },
     {
       id: "dynamic-providers.settings-plus",
-      title: "Settings+ - opencode_fc_additionals settings",
+      title: "opencode_fc_additionals settings",
       description: "opencode_fc_additionals: shared plugin settings such as the provider request timeout",
       group: "opencode_fc_additionals",
       palette: true as const,
@@ -72,17 +72,6 @@ const setup: Plugin.Definition["setup"] = (ctx) => {
     } catch (error) {
       ctx.ui.toast.show({ title: "Providers+ button unavailable", message: errorMessage(error), variant: "warning" })
     }
-  }
-  // Session context limit & auto-compact live in OpenCode's own composer UI, not Providers+.
-  try {
-    buttons.push(
-      ctx.ui.slot({
-        append: "session.composer.top",
-        render: (input) => renderSessionContextButton(ctx, input?.sessionID),
-      }),
-    )
-  } catch (error) {
-    ctx.ui.toast.show({ title: "Session context button unavailable", message: errorMessage(error), variant: "warning" })
   }
   return () => {
     releaseApp()

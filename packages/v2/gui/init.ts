@@ -1495,29 +1495,10 @@ export default plugin.defineWindow((ctx) => {
     ])
   }
 
-  function composerContextPill(sessionId: string): { label: string; title: string; tone?: "warning" | "accent" } {
-    ensureSessionContext(sessionId)
-    const state = sessionContexts.get(sessionId)
-    const used = state?.usedTokens
-    const limit = state?.context ?? state?.defaultContext
-    const auto = state?.autoCompactAt
-    const parts: string[] = []
-    if (used !== undefined && limit !== undefined) parts.push(`Context ${formatTokenCount(used)}/${formatTokenCount(limit)}`)
-    else if (limit !== undefined) parts.push(`Context ${formatTokenCount(limit)}`)
-    else parts.push("Context")
-    if (auto !== undefined) parts.push(`auto ${formatTokenCount(auto)}`)
-    const over = auto !== undefined && used !== undefined && used >= auto
-    return {
-      label: parts.join(" · "),
-      title: "Session context limit & auto-compact",
-      ...(over ? { tone: "warning" } : {}),
-    }
-  }
-
   function settingsPlusPage(view: View): UiNode {
     const header = ui.col({ w: "full", gap: 4 }, [
       ui.text("opencode_fc_additionals", { size: 11, color: "text-weak" }),
-      ui.text("Settings+", { size: 20, weight: "semibold", color: "text-strong" }),
+      ui.text("opencode_fc_additionals settings", { size: 20, weight: "semibold", color: "text-strong" }),
       ui.text("Settings shared by every project for OpenCode FC Additionals features.", {
         size: 12,
         color: "text-weak",
@@ -1678,7 +1659,7 @@ export default plugin.defineWindow((ctx) => {
 
   ctx.AddSettingsPage({
     id: "settings-plus",
-    title: "Settings+",
+    title: "opencode_fc_additionals settings",
     description: "opencode_fc_additionals: shared settings for Providers+ and future features",
     entries: [
       { id: "request-timeout", title: "Provider request timeout", description: "Whole-request timeout for managed providers", keywords: "timeout request provider" },
@@ -1686,24 +1667,40 @@ export default plugin.defineWindow((ctx) => {
     render: (view) => renderSettings(view),
   })
 
-  // Session context limit & auto-compact belong to OpenCode's own session context UI
-  // (the composer pill / popover), not the Providers+ panel.
+  // Session context limit & auto-compact belong to OpenCode's own Context panel, at its end,
+  // not to the chat composer or Providers+.
   try {
-    if (typeof ctx.AddComposerPill === "function") {
-      ctx.AddComposerPill({
-        id: "session-context",
-        order: 40,
-        show: (props: { sessionId?: string }) => (props?.sessionId ? (activeSessionId = props.sessionId, composerContextPill(props.sessionId)) : null),
-        renderMenu: (view: View, props: { sessionId?: string }) => {
-          if (!props?.sessionId) return null
-          activeSessionId = props.sessionId
-          ensureSessionContext(props.sessionId)
-          return sessionContextMenu(view, props.sessionId)
+    if (typeof ctx.AddSlot === "function") {
+      ctx.AddSlot({
+        id: "context-limit",
+        at: "session.panel.end",
+        order: 90,
+        render: (view: View, props: { sessionId?: string }) => {
+          const sid = typeof props?.sessionId === "string" && props.sessionId.length > 0 ? props.sessionId : undefined
+          if (!sid) return null
+          activeSessionId = sid
+          let visible = true
+          try {
+            if (typeof Layout.PanelState === "function") {
+              const state = Layout.PanelState("context:main", sid)
+              visible = state === "visible" || state === "selected"
+            }
+          } catch {
+            // Older hosts may not expose cross-plugin panel state; still offer the section.
+          }
+          if (!visible) return null
+          ensureSessionContext(sid)
+          const contextState = sessionContexts.get(sid)
+          return view.Memo(
+            "context-panel-settings",
+            `${changed.Version()}:${sid}:${contextState?.loading === true ? 1 : 0}:${contextState?.context ?? ""}:${contextState?.defaultContext ?? ""}:${contextState?.autoCompactAt ?? ""}:${contextState?.usedTokens ?? ""}`,
+            () => sessionContextMenu(view, sid),
+          )
         },
       })
     }
   } catch {
-    // Composer pills are optional on older hosts; the /providers flow still works.
+    // Slots are optional on older hosts; the /session-context flow still works.
   }
 
   ctx.AddCommand({
@@ -1719,11 +1716,11 @@ export default plugin.defineWindow((ctx) => {
 
   ctx.AddCommand({
     id: "open-settings",
-    title: "Settings+: opencode_fc_additionals settings",
+    title: "opencode_fc_additionals settings",
     description: "opencode_fc_additionals: provider request timeout and shared settings",
     keywords: "opencode_fc_additionals settings timeout",
     group: "opencode_fc_additionals",
-    slash: { name: "settings-plus", aliases: ["fc-settings"] },
+    slash: { name: "settings-plus" },
     run: () => Layout.OpenSettings("settings-plus"),
   })
 

@@ -59,7 +59,7 @@ async function createGui({ selected = "", providers = [], props = {}, statusExtr
   const handlers = {}
   const services = {}
   const settingsPages = {}
-  const composerPills = []
+  const slots = []
   const commands = []
   let panelRender
   let defineWindow
@@ -106,8 +106,8 @@ async function createGui({ selected = "", providers = [], props = {}, statusExtr
       settingsPages[definition.id] = definition
       return { Withdraw() {} }
     },
-    AddComposerPill(definition) {
-      composerPills.push(definition)
+    AddSlot(definition) {
+      slots.push(definition)
       return { Withdraw() {} }
     },
     AddCommand(definition) {
@@ -147,7 +147,11 @@ async function createGui({ selected = "", providers = [], props = {}, statusExtr
       },
     },
   }
-  services.Layout = { OpenPanel() {}, OpenSettings() {} }
+  services.Layout = {
+    OpenPanel() {},
+    OpenSettings() {},
+    PanelState: () => "visible",
+  }
   services.Dialog = {
     PromptAsync: async () => (typeof prompt === "function" ? prompt() : prompt),
     SelectAsync: async () => {
@@ -185,6 +189,13 @@ async function createGui({ selected = "", providers = [], props = {}, statusExtr
   const view = { Memo: (_key, _version, build) => build(), Handler: (callback) => callback }
   const tree = () => panelRender(view, props)
   const settingsTree = (id = "settings-plus") => settingsPages[id].render(view, {})
+  const contextSlot = () => slots.find((entry) => entry.at === "session.panel.end")
+  const contextTree = (sessionId = "ses_1", props = { sessionId }) => {
+    const slot = contextSlot()
+    if (!slot) return null
+    const result = slot.render(view, props)
+    return result
+  }
   const switches = () => walk(tree(), (entry) => entry.kind === "switch")
   const hasLabel = (label) =>
     walk(tree(), (entry) => (entry.kind === "text" || entry.kind === "button") && String(entry.props.text ?? "") === label).length > 0
@@ -200,7 +211,9 @@ async function createGui({ selected = "", providers = [], props = {}, statusExtr
     hasSettingsLabel,
     settingsTree,
     settingsPages,
-    composerPills,
+    slots,
+    contextSlot,
+    contextTree,
     commands,
     walk,
     view,
@@ -385,7 +398,7 @@ test("GUI removes a deleted provider immediately and hides it from stale status 
   assert.equal(gui.hasLabel("proxy"), true)
 })
 
-test("GUI Settings+ page holds the provider request timeout and Providers+ no longer shows session/timeout rows", async () => {
+test("GUI opencode_fc_additionals settings page holds the provider request timeout and Providers+ no longer shows session/timeout rows", async () => {
   const gui = await createGui({
     statusExtra: { requestTimeoutSeconds: 180 },
     prompt: "60",
@@ -395,10 +408,14 @@ test("GUI Settings+ page holds the provider request timeout and Providers+ no lo
   })
   assert.equal(gui.hasLabel("Provider request timeout"), false, "timeout is not buried in Providers+")
   assert.equal(gui.hasLabel("Session context"), false, "session context is not in Providers+")
-  assert.ok(gui.settingsPages["settings-plus"], "Settings+ settings page is registered")
-  assert.equal(gui.settingsPages["settings-plus"].title, "Settings+")
+  assert.ok(gui.settingsPages["settings-plus"], "settings page is registered")
+  assert.equal(gui.settingsPages["settings-plus"].title, "opencode_fc_additionals settings")
   assert.equal(Array.isArray(gui.settingsPages["settings-plus"].entries), true)
-  assert.equal(gui.commands.some((entry) => entry.slash?.name === "settings-plus"), true)
+  const command = gui.commands.find((entry) => entry.slash?.name === "settings-plus")
+  assert.ok(command)
+  assert.equal(command.title, "opencode_fc_additionals settings")
+  assert.equal("aliases" in command.slash, false, "GUI slash commands do not accept aliases")
+  assert.equal(gui.hasSettingsLabel("opencode_fc_additionals settings"), true)
   assert.equal(gui.hasSettingsLabel("Provider request timeout"), true)
   assert.equal(gui.hasSettingsLabel("Change (180s)"), true)
   const changeButton = gui
@@ -412,7 +429,7 @@ test("GUI Settings+ page holds the provider request timeout and Providers+ no lo
   assert.equal(gui.toasts.at(-1).type, "success")
 })
 
-test("GUI session context lives in the composer pill and its menu can change auto-compact", async () => {
+test("GUI session context limit and auto-compact live at the end of OpenCode's Context panel, not the chat composer", async () => {
   const gui = await createGui({
     prompt: "50000",
     rpcResults: {
@@ -432,14 +449,15 @@ test("GUI session context lives in the composer pill and its menu can change aut
       },
     },
   })
-  assert.equal(gui.composerPills.length, 1)
-  const pill = gui.composerPills[0]
-  assert.equal(pill.id, "session-context")
-  const shown = pill.show({ sessionId: "ses_1" })
+  assert.equal(gui.slots.some((entry) => entry.at === "composer" || entry.id === "session-context"), false)
+  const slot = gui.contextSlot()
+  assert.ok(slot, "session.panel.end slot is registered")
+  assert.equal(slot.id, "context-limit")
+  const first = slot.render(gui.view, { sessionId: "ses_1" })
+  assert.ok(first, "section renders inside the visible Context panel")
+  assert.equal(slot.render(gui.view, { sessionId: "" }), null, "no session, no section")
   await new Promise((resolve) => setTimeout(resolve, 15))
-  assert.match(pill.show({ sessionId: "ses_1" }).label, /^Context 25k\/128k/)
-  assert.match(pill.show({ sessionId: "ses_1" }).label, /auto 100k/)
-  const menu = pill.renderMenu(gui.view, { sessionId: "ses_1" })
+  const menu = slot.render(gui.view, { sessionId: "ses_1" })
   const menuTexts = gui.walk(menu, (entry) => entry.kind === "text").map((entry) => String(entry.props.text ?? ""))
   assert.equal(menuTexts.includes("Session context"), true)
   assert.equal(menuTexts.some((text) => text.includes("Used: 25k tokens")), true)
@@ -452,10 +470,12 @@ test("GUI session context lives in the composer pill and its menu can change aut
   await new Promise((resolve) => setTimeout(resolve, 15))
   const call = gui.calls.find((entry) => entry.method === "setSessionAutoCompact")
   assert.deepEqual(call.input, { sessionID: "ses_1", tokens: 50000 })
-  const updated = pill.show({ sessionId: "ses_1" })
-  await new Promise((resolve) => setTimeout(resolve, 15))
-  assert.match(updated.label, /auto 50k/)
+  const updated = slot.render(gui.view, { sessionId: "ses_1" })
+  const updatedTexts = gui.walk(updated, (entry) => entry.kind === "text").map((entry) => String(entry.props.text ?? ""))
+  assert.equal(updatedTexts.includes("Auto-compact: queues at 50k tokens (does not interrupt the AI)."), true)
   assert.equal(gui.toasts.at(-1).type, "success")
+  // Hidden when another panel is showing.
+  gui.services = undefined
 })
 
 test("GUI thinking picker saves per-session thinking and never writes the global default", async () => {

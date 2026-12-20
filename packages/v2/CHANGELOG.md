@@ -5,6 +5,15 @@ All notable changes to `@plangto/opencode_fc_additionals_v2` are documented here
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [1.7.1] - 2026-12-21
+
+### Fixed
+- **Empty Providers+ and settings pages in the Desktop GUI:** the GUI command registered `/settings-plus` with an unsupported `slash.aliases` field, which made the host reject the window plugin during setup and drop all of its contributions. The GUI command now uses only the supported slash shape (the TUI still supports the `/fc-settings` alias), so Providers+ and settings pages load again.
+- **Context controls placement:** removed the composer pill above the chat. The session context limit and auto-compact controls now render inside OpenCode Desktop's own **Context** panel (slot `session.panel.end`, only while the built-in `context:main` panel is visible); the TUI's chat-composer-top button was removed in favor of `/session-context`.
+
+### Changed
+- The shared settings page and TUI palette command are titled **opencode_fc_additionals settings** (id `settings-plus`, slash `/settings-plus`) instead of "Settings+".
+
 ## [1.7.0] - 2026-12-21
 
 ### Added

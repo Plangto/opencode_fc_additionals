@@ -29,9 +29,9 @@ Desktop GUI parts):
 ```jsonc
 {
   "plugins": [
-    "@plangto/opencode_fc_additionals_v2@1.7.0"
+    "@plangto/opencode_fc_additionals_v2@1.7.1"
     // or with options:
-    // { "package": "@plangto/opencode_fc_additionals_v2@1.7.0", "options": { "displayStyle": "name" } }
+    // { "package": "@plangto/opencode_fc_additionals_v2@1.7.1", "options": { "displayStyle": "name" } }
   ]
 }
 ```
@@ -83,7 +83,7 @@ absent from OpenCode's model lists.
 ```jsonc
 {
   "plugins": [{
-    "package": "@plangto/opencode_fc_additionals_v2@1.7.0",
+    "package": "@plangto/opencode_fc_additionals_v2@1.7.1",
     "options": {
       "displayStyle": "slug",                 // "slug" (model ID, default) or "name" (friendly name)
       "requestTimeoutSeconds": 180,           // whole-request timeout for managed providers (default 180; 5-86400)
@@ -139,17 +139,18 @@ invents a second registration of itself.
 timeout applied at provider fold as OpenCode's `settings.timeout` (`seconds * 1000`) to every
 managed provider whose config does not already set `settings.timeout`. Providers with an explicit
 timeout keep their own value, and unmanaged/config-owned providers are left untouched. Change it
-in **Settings+** (`/settings-plus` or `/fc-settings` in the TUI; the **Settings+** settings page
-or `/settings-plus` in the Desktop GUI) or over RPC (`getSettings` / `setRequestTimeout({ seconds })`);
+in **opencode_fc_additionals settings** (`/settings-plus` in the TUI, alias `/fc-settings`; the
+**opencode_fc_additionals settings** page or `/settings-plus` in the Desktop GUI) or over RPC
+(`getSettings` / `setRequestTimeout({ seconds })`);
 `status` also reports `requestTimeoutSeconds`. It is saved under the plugin's global
 `options.requestTimeoutSeconds` and takes effect immediately (session-only when no object plugin
 entry exists).
 
 ### Session context and auto-compact
 
-`/session-context` (TUI) and the **Context** composer pill in OpenCode's own Desktop composer
-(context UI, above the input) set two per-session values; both are also reachable from the TUI
-`session.composer.top` button. They are not shown as rows in Providers+:
+`/session-context` (TUI) and the section at the end of OpenCode Desktop's own **Context** panel
+(the context window view, slot `session.panel.end` while `context:main` is visible) set two
+per-session values; they are not in Providers+ and not above the chat composer:
 
 - **Context limit:** switches the session to a derived catalog model with the chosen
   `limit.context` so OpenCode's built-in auto-compaction starts near that limit; `0`/empty resets
@@ -160,8 +161,8 @@ entry exists).
   Usage is tracked from session step/compaction events, the optional experimental step/idle hooks,
   and a session transcript fallback. The threshold is stored under `sessionAutoCompact/` and
   managed by `setSessionAutoCompact({ sessionID, tokens })`; `getSessionContext` also returns
-  `autoCompactAt` and `usedTokens`. The GUI pill menu shows used/current/auto-compact tokens with
-  Set/Change/Off buttons.
+  `autoCompactAt` and `usedTokens`. The Context panel section shows used/current/auto-compact
+  tokens with Set/Change/Off buttons.
 
 ### Model metadata and per-session thinking level / effort
 
@@ -254,11 +255,11 @@ requests only the `server-rpc` capability.
 
 - a **session side panel** (`Providers+`, also offered in a narrow window's tabs),
 - a **Settings page** (`Providers+`),
-- a separate **Settings page** (`Settings+`, id `settings-plus`) for shared plugin settings such as the provider request timeout,
+- a separate **Settings page** (`opencode_fc_additionals settings`, id `settings-plus`) for shared plugin settings such as the provider request timeout,
 - a **titlebar button** (`Providers+`),
-- a **Context** composer pill in OpenCode's own composer (used/current/auto-compact session context),
-- **command palette entries** (`Providers+: providers & models` and `Settings+: opencode_fc_additionals settings`, group `opencode_fc_additionals`) and
-  the `/providers` and `/settings-plus` (alias `/fc-settings`) slash commands.
+- a section at the end of OpenCode's own **Context** panel (used/current/auto-compact session context),
+- **command palette entries** (`Providers+: providers & models` and `opencode_fc_additionals settings`, group `opencode_fc_additionals`) and
+  the `/providers` and `/settings-plus` slash commands in the Desktop GUI (`/fc-settings` is also a TUI alias).
 
 It lists all configured dynamic providers (base URL, model count, active account, pending/error/
 auto-refresh badges). Each row has a small refresh icon to refresh that provider's models; **Refresh
@@ -274,9 +275,9 @@ instead of returning to the provider list. Setting saves also run independently 
 discovery or status waits, retry across the plugin hot reload, and the reloaded plugin reuses
 the cached model inventory instead of re-fetching every provider endpoint immediately.
 Provider and model changes are saved to the global config. Session context limit and auto-compact
-live in OpenCode's own composer UI as a **Context** pill; its menu shows the used/current/
+live inside OpenCode's own **Context** panel at its end; the section shows the used/current/
 auto-compact token counts and lets you set or change the context limit and the non-interrupting
-auto-compact threshold (or turn it off). The separate **Settings+** settings page holds the
+auto-compact threshold (or turn it off). The separate **opencode_fc_additionals settings** page holds the
 **Provider request timeout** card (default 180s). Thinking choices are saved per chat via
 `setSessionThinking` and applied as the session's native variant (never a global write). Custom
 models are badged in model rows. Add-model asks for required max input/output tokens (default
@@ -294,11 +295,11 @@ and removed keys remain in OpenCode's `/connect` credential store until removed 
 
 | Surface | Name | What it does |
 |---|---|---|
-| TUI | `/providers` (`Providers+`, palette: "Providers+ - providers & models", grouped under `opencode_fc_additionals`) + the clickable `Providers+` status-bar entry | Opens the `Providers+` dialog under the top `opencode_fc_additionals` header (the umbrella where future tools can be added). List view: always offers "Add provider" and "Refresh all providers", then every configured provider (base URL, model count, error/pending/auto badges). Provider detail view: "Add model IDs", "Auto refresh (5h)" toggle, "Reload models", Back, and **every** model row (no truncation) with its full `provider/model` ID, metadata (including model `type` and custom badge) and this chat's thinking badge; non-chat types get a type badge. Selecting a model with thinking options opens the session thinking/effort picker for the current chat (current choice preselected; `off` listed first; saved per chat via `setSessionThinking` and applied as the session's native variant, never a global default; with no open chat it explains thinking is per chat); models without options show an info message. The add-model wizard asks for the model type (`chat` default; `decision`, `image`, `video`, `realtime`, `embedding`, `transcription`), required max input/output tokens (defaults 128000/4096), and this chat's thinking level (skipped with an explanation when no chat is open). A **Context & auto-compact** button in the `session.composer.top` slot and `/session-context` ask for the context limit and the auto-compact token threshold. Keyboard: `enter` open/select, `a` add provider, `m` add model IDs, `t` auto refresh, `r` refresh all / reload provider, `←` back, `esc` close. The old separate `/add-provider`, `/add-model`/`/add-models` and `/reload-models`/`/refresh-models` TUI slash commands were removed; everything is in `Providers+`. |
-| TUI | `/settings-plus` (aliases `/fc-settings`, palette: "Settings+ - opencode_fc_additionals settings", group `opencode_fc_additionals`) | Shared settings surface for `opencode_fc_additionals` and future additions. Currently edits the **Provider request timeout** (5-86400 seconds, default 180; providers with their own `settings.timeout` keep it). |
+| TUI | `/providers` (`Providers+`, palette: "Providers+ - providers & models", grouped under `opencode_fc_additionals`) + the clickable `Providers+` status-bar entry | Opens the `Providers+` dialog under the top `opencode_fc_additionals` header (the umbrella where future tools can be added). List view: always offers "Add provider" and "Refresh all providers", then every configured provider (base URL, model count, error/pending/auto badges). Provider detail view: "Add model IDs", "Auto refresh (5h)" toggle, "Reload models", Back, and **every** model row (no truncation) with its full `provider/model` ID, metadata (including model `type` and custom badge) and this chat's thinking badge; non-chat types get a type badge. Selecting a model with thinking options opens the session thinking/effort picker for the current chat (current choice preselected; `off` listed first; saved per chat via `setSessionThinking` and applied as the session's native variant, never a global default; with no open chat it explains thinking is per chat); models without options show an info message. The add-model wizard asks for the model type (`chat` default; `decision`, `image`, `video`, `realtime`, `embedding`, `transcription`), required max input/output tokens (defaults 128000/4096), and this chat's thinking level (skipped with an explanation when no chat is open). `/session-context` asks for the context limit and the auto-compact token threshold. Keyboard: `enter` open/select, `a` add provider, `m` add model IDs, `t` auto refresh, `r` refresh all / reload provider, `←` back, `esc` close. The old separate `/add-provider`, `/add-model`/`/add-models` and `/reload-models`/`/refresh-models` TUI slash commands were removed; everything is in `Providers+`. |
+| TUI | `/settings-plus` (aliases `/fc-settings`, palette: "opencode_fc_additionals settings", group `opencode_fc_additionals`) | Shared settings surface for `opencode_fc_additionals` and future additions. Currently edits the **Provider request timeout** (5-86400 seconds, default 180; providers with their own `settings.timeout` keep it). |
 | Agent tool | `refresh-models` | Re-discovers every dynamic provider; optional `providerID`. |
 | Agent tool | `add-provider` | Restricted add on already approved origins (see Security model): new-provider adds are credential-free; updates of an existing provider on its same approved origin use its active credential. Accepts `apiStyle` (`"openai"`/`"anthropic"`). Anything else returns `approval_required` without contacting the endpoint. |
-| GUI (OpenCode 2.6.4 Desktop) | `Providers+` panel, `Settings+` page, titlebar button, `/providers`, `/settings-plus` | Same provider/model/refresh UI as the TUI, built on the server RPC, plus a **Settings** button for each model (per-chat thinking level, max context, max input, max output), named accounts (add, switch, delete), delete provider (removed from the list immediately; stale reloads filtered), and a per-provider refresh icon button. The auto refresh switch flips immediately, queues rapid toggles and reverts only on genuine failure. Session context limit and auto-compact live in OpenCode's own composer UI as a **Context** pill (used/current/auto-compact tokens with Set/Change/Off controls), not in Providers+. Shared plugin settings live in **Settings+**, which holds the **Provider request timeout** card. Changing a setting keeps the provider open. |
+| GUI (OpenCode 2.6.4 Desktop) | `Providers+` panel, `opencode_fc_additionals settings` page, titlebar button, `/providers`, `/settings-plus` | Same provider/model/refresh UI as the TUI, built on the server RPC, plus a **Settings** button for each model (per-chat thinking level, max context, max input, max output), named accounts (add, switch, delete), delete provider (removed from the list immediately; stale reloads filtered), and a per-provider refresh icon button. The auto refresh switch flips immediately, queues rapid toggles and reverts only on genuine failure. Session context limit and auto-compact live inside OpenCode's own **Context** panel at its end (used/current/auto-compact tokens with Set/Change/Off controls), not in Providers+ and not in the chat composer. Shared plugin settings live in **opencode_fc_additionals settings**, which holds the **Provider request timeout** card. Changing a setting keeps the provider open. |
 | RPC | `@plangto/opencode_fc_additionals_v2` → `status`, `refresh`, `addProvider`, `addModel`, `setAutoRefresh`, `setModelThinking`, `setModelLimit`, `getSessionContext`, `setSessionContext`, `setSessionThinking`, `setSessionAutoCompact`, `getSettings`, `setRequestTimeout`, `addAccount`, `switchAccount`, `removeAccount`, `removeProvider` | Shared server contract used by the TUI and Desktop GUI (exported from `@plangto/opencode_fc_additionals_v2/rpc`). `status` includes root `requestTimeoutSeconds`, and providers include `modelDetails` (name, `type`, `source` `"custom"`/`"discovered"`, effective limits including `inputLimit`, modalities, tools, reasoning, thinking support and saved preference), `autoRefresh: true` when opted in, and secret-free `accounts` (`id`, `label`, `method`, `active`). `addModel({ providerID, modelIDs, type?, limit? })` accepts the known model types (`chat` default); missing limits default to input `128000` / output `4096`. `getSessionContext` reports `context`, `defaultContext`, `autoCompactAt`, `usedTokens` and this session's `thinkingPreferences`; `setSessionAutoCompact({ sessionID, tokens })` sets/clears (`0`) the threshold. `setSessionThinking({ sessionID, providerID, modelID, enabled, effort? })` saves that chat's thinking choice under `sessionThinking/<sessionID>` and applies it as the session's native variant (`applied`, `persisted` reported). `getSettings` reports `requestTimeoutSeconds`; `setRequestTimeout({ seconds })` saves it (5-86400). `addAccount({ providerID, label, apiKey })` stores and selects an account; `switchAccount({ providerID, accountID })` activates one; `removeAccount({ providerID, accountID })` switches away if needed and removes it from Providers+; `removeProvider({ providerID })` deletes `providers.<id>` from the global config. `setModelLimit({ providerID, modelID, context?, input?, output? })` saves limit overrides; 0 restores the default. `setModelThinking({ providerID, modelID, enabled, effort? })` saves a model default variant for new chats (kept for compatibility/custom-model defaults; UI pickers use `setSessionThinking`). Settings writes that touch config (`setAutoRefresh`, `setModelThinking`, `setModelLimit`, `setRequestTimeout`) report `persisted: false` when the config does not declare the plugin (session-only). |
 
 In OpenCode 2.x agent tools from plugins are exposed through Code Mode
