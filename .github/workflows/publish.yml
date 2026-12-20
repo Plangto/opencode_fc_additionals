@@ -136,7 +136,7 @@ jobs:
     permissions:
       id-token: write # npm trusted publishing (OIDC); no npm token is used
     env:
-      EXPECTED_NAME: @plangto/opencode_fc_additionals
+      EXPECTED_NAME: "@plangto/opencode_fc_additionals"
       VERSION: ${{ needs.verify.outputs.version }}
       DIST_TAG: ${{ needs.verify.outputs.dist_tag }}
       TARBALL: ${{ needs.verify.outputs.tarball }}
@@ -239,7 +239,7 @@ jobs:
     permissions:
       id-token: write # npm trusted publishing (OIDC); no npm token is used
     env:
-      EXPECTED_NAME: @plangto/opencode_fc_additionals_v2
+      EXPECTED_NAME: "@plangto/opencode_fc_additionals_v2"
       VERSION: ${{ needs.verify.outputs.version }}
       DIST_TAG: ${{ needs.verify.outputs.dist_tag }}
       TARBALL: ${{ needs.verify.outputs.tarball }}
