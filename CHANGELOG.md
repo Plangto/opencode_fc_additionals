@@ -7,6 +7,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [2.3.0] - 2026-12-20
+
 ### Added
 - Anthropic Messages API style: choose `openai` (OpenAI-compatible) or `anthropic` wire protocol per provider - in the `/add-provider` TUI wizard, the `add-provider` agent tool, or provider config (`apiStyle`). Anthropic-style discovery authenticates with `x-api-key` + `anthropic-version` and reads `display_name`.
 - `/add-model` TUI command (aliases `/add-models`): manually add model IDs per provider; IDs are validated, enriched with models.dev metadata and saved to the provider's `models` in config. Discovery keeps running alongside (`dynamic: true` is set automatically).
