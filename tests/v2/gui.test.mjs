@@ -442,9 +442,8 @@ test("GUI opencode_fc_additionals settings page holds the provider request timeo
   assert.equal(gui.toasts.at(-1).type, "success")
 })
 
-test("GUI auto-compact is configured on Settings+ (This chat), never in OpenCode's Context panel or tab strip", async () => {
+test("GUI auto-compact sits in OpenCode's session header beside context usage, not the tab strip or Settings+", async () => {
   const gui = await createGui({
-    routeSessionId: "ses_1",
     prompt: "50000",
     rpcResults: {
       getSessionContext: {
@@ -463,30 +462,26 @@ test("GUI auto-compact is configured on Settings+ (This chat), never in OpenCode
       },
     },
   })
-  assert.equal(gui.slots.length, 0, "no side-panel tab strip or composer slot is contributed")
-  assert.equal(gui.slots.some((entry) => entry.at === "session.panel.end" || entry.at === "composer"), false)
-  gui.settingsTree()
+  assert.equal(gui.slots.some((entry) => entry.at === "session.panel.end" || entry.at === "composer"), false, "side-panel tab strip is untouched")
+  const slot = gui.slots.find((entry) => entry.at === "session.header")
+  assert.ok(slot, "session.header slot is registered")
+  assert.equal(slot.id, "session-auto-compact")
+  slot.render(gui.view, { sessionId: "ses_1", active: true })
   await new Promise((resolve) => setTimeout(resolve, 20))
-  const tree = gui.settingsTree()
-  const rows = gui.walk(tree, (entry) => entry.kind === "settingsRow")
-  const row = rows.find((entry) => entry.props.id === "session-auto-compact")
-  assert.ok(row, "Auto-compact row renders on Settings+")
-  assert.equal(row.props.title, "Auto-compact")
-  assert.equal(row.props.description, "On · 100k tokens")
-  const texts = gui.walk(tree, (entry) => entry.kind === "text").map((entry) => String(entry.props.text ?? ""))
-  assert.equal(texts.some((text) => /used|opencode still compacts|limit/i.test(text)), false, "no goofy description or used-token note")
-  const changeButton = gui
-    .walk(row, (entry) => entry.kind === "button" && entry.props.text === "Change")
-    .at(0)
-  assert.ok(changeButton)
-  changeButton.props.onPress()
+  const tree = slot.render(gui.view, { sessionId: "ses_1", active: true })
+  const button = gui.walk(tree, (entry) => entry.kind === "button")[0]
+  assert.ok(button)
+  assert.equal(button.props.text, "Auto-compact · 100k")
+  button.props.onPress()
   await new Promise((resolve) => setTimeout(resolve, 15))
   const call = gui.calls.find((entry) => entry.method === "setSessionAutoCompact")
   assert.deepEqual(call.input, { sessionID: "ses_1", tokens: 50000 })
-  const updated = gui.settingsTree()
-  const updatedRow = gui.walk(updated, (entry) => entry.kind === "settingsRow" && entry.props.id === "session-auto-compact")[0]
-  assert.equal(updatedRow.props.description, "On · 50k tokens")
+  const updated = slot.render(gui.view, { sessionId: "ses_1", active: true })
+  const updatedButton = gui.walk(updated, (entry) => entry.kind === "button")[0]
+  assert.equal(updatedButton.props.text, "Auto-compact · 50k")
   assert.equal(gui.toasts.at(-1).type, "success")
+  const settingsRows = gui.walk(gui.settingsTree(), (entry) => entry.kind === "settingsRow" && entry.props.id === "session-auto-compact")
+  assert.equal(settingsRows.length, 0, "Auto-compact is not in Settings+")
 })
 
 test("GUI Providers+ has no thinking picker; model Settings shows real max input/output values without max context", async () => {

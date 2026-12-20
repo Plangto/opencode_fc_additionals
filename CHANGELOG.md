@@ -8,6 +8,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ## [Unreleased]
 
 ### Fixed
+- **V2 package 1.7.10**: Auto-compact moved to OpenCode's session header beside the context usage ring (`session.header`), off Settings+.
 - **V2 package 1.7.9**: model `Settings` button restored, settings show effective Max input/Max output values, max context removed as a separate option.
 - **V2 package 1.7.8**: remember the last active chat so Auto-compact stays visible on Settings+ → This chat.
 - **V2 package 1.7.7**: fixed refreshed models being skipped in the OpenCode model picker (stale candidate/source check and post-refresh reload retry).

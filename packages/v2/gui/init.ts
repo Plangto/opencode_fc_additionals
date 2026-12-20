@@ -1469,9 +1469,7 @@ export default plugin.defineWindow((ctx) => {
 
   function settingsPlusPage(view: View): UiNode {
     const saving = isBusy("request-timeout")
-    const sid = currentSessionId()
-    if (sid) ensureSessionContext(sid)
-    const lists: UiNode[] = [
+    return ui.col({ key: "settings-plus-page", w: "full", gap: 16 }, [
       ui.settingsList({ key: "settings-plus-list" }, [
         ui.settingsRow(
           {
@@ -1489,11 +1487,7 @@ export default plugin.defineWindow((ctx) => {
           }),
         ),
       ]),
-    ]
-    if (sid) {
-      lists.push(ui.settingsList({ key: "settings-plus-session-list", title: "This chat" }, [sessionAutoCompactControl(view, sid)]))
-    }
-    return ui.col({ key: "settings-plus-page", w: "full", gap: 16 }, lists)
+    ])
   }
 
   function buildPanel(view: View, explicitSessionId: string | undefined, inSettings: boolean): UiNode {
@@ -1606,17 +1600,14 @@ export default plugin.defineWindow((ctx) => {
       )
     })
 
-  const renderSettings = (view: View) => {
-    const sid = currentSessionId()
-    const contextState = sid ? sessionContexts.get(sid) : undefined
-    return safeNode("Settings+", () =>
+  const renderSettings = (view: View) =>
+    safeNode("Settings+", () =>
       view.Memo(
         "settings-plus",
-        `${changed.Version()}:${requestTimeoutSeconds}:${[...busyKeys].sort().join(",")}:${sid ?? ""}:${contextState?.loading === true ? 1 : 0}:${contextState?.autoCompactAt ?? ""}`,
+        `${changed.Version()}:${requestTimeoutSeconds}:${[...busyKeys].sort().join(",")}`,
         () => settingsPlusPage(view),
       ),
     )
-  }
 
   const register = (label: string, add: () => void): void => {
     try {
@@ -1660,8 +1651,44 @@ export default plugin.defineWindow((ctx) => {
     }),
   )
 
-  // Auto-compact is configured on Settings+, not in OpenCode's Context panel or side-panel
-  // tab strip (session.panel.end belongs to the tab strip and must not be touched).
+  // OpenCode's Context panel has no content slot (session.panel.end is the tab strip), so
+  // Auto-compact sits in OpenCode's own session header right beside the context usage ring.
+  try {
+    if (typeof ctx.AddSlot === "function") {
+      ctx.AddSlot({
+        id: "session-auto-compact",
+        at: "session.header",
+        order: 20,
+        render: (view: View, props: { sessionId?: string; active?: boolean }) => {
+          const sid = typeof props?.sessionId === "string" && props.sessionId.length > 0 ? props.sessionId : undefined
+          if (!sid) return null
+          activeSessionId = sid
+          ensureSessionContext(sid)
+          const state = sessionContexts.get(sid)
+          return safeNode("Auto-compact", () =>
+            view.Memo(
+              "session-header-auto-compact",
+              `${changed.Version()}:${sid}:${state?.loading === true ? 1 : 0}:${state?.autoCompactAt ?? ""}`,
+              () => {
+                const threshold = state?.autoCompactAt
+                return ui.button({
+                  key: `auto-compact-${sid}`,
+                  text: threshold !== undefined ? `Auto-compact · ${formatTokenCount(threshold)}` : "Auto-compact · Off",
+                  size: "small",
+                  variant: "ghost",
+                  help: "Change this chat's auto-compact threshold",
+                  onPress: view.Handler(() => changeSessionAutoCompact(sid)),
+                })
+              },
+            ),
+          )
+        },
+      })
+    }
+  } catch {
+    // Header slots are optional on older hosts; TUI /session-context still works.
+  }
+
   register("command open", () =>
     ctx.AddCommand({
       id: "open",

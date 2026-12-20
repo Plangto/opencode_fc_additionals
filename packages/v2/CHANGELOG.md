@@ -5,6 +5,11 @@ All notable changes to `@plangto/opencode_fc_additionals_v2` are documented here
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [1.7.10] - 2026-12-21
+
+### Changed
+- **Auto-compact UI:** removed the Settings+ → This chat row. OpenCode's Context panel has no content slot in contract 1.22 (`session.panel.end` is the side-panel tab strip and `data-slot` DOM injection is Electron-only), so Auto-compact now renders in OpenCode's own **session header** (`session.header` slot) right beside the context usage ring as a compact `Auto-compact · Off` / `Auto-compact · 100k` button that opens the threshold prompt.
+
 ## [1.7.9] - 2026-12-21
 
 ### Changed
