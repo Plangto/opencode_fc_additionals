@@ -8,6 +8,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ## [Unreleased]
 
 ### Changed
+- **V2 package 1.5.5**: setting saves (auto refresh, default thinking, model limits) no longer queue behind discovery or waiting status calls during config-save plugin hot reloads; the next plugin generation reuses matching cached inventories instead of re-fetching endpoints, and the GUI retries saves interrupted by the reload. See `packages/v2/CHANGELOG.md`.
 - **V2 package 1.5.4**: fixed a stale models.dev cache write race and shipped the 1.5.3 GUI auto refresh/detail-view fixes. See `packages/v2/CHANGELOG.md`.
 - **V2 package 1.5.3**: auto refresh toggle and model setting edits update the Desktop GUI row in place without bouncing back to the provider list, preserve the open provider across config-save plugin hot reloads, and flip immediately in the TUI too. See `packages/v2/CHANGELOG.md`.
 - **V2 package 1.5.0**: thinking level is now chosen and saved per chat/session through OpenCode's native model variant picker, while `Providers+` saves the model's **default thinking** level as OpenCode's `experimental.defaultVariant` instead of rewriting provider settings; toggle+effort models expose an explicit `off` variant. See `packages/v2/CHANGELOG.md`.

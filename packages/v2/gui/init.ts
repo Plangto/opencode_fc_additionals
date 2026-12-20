@@ -209,6 +209,25 @@ export default plugin.defineWindow((ctx) => {
     return body as T
   }
 
+  /**
+   * Idempotent settings saves can lose their transport while a config write hot-reloads the
+   * host plugin. Retry briefly instead of making the user click again; the value written is
+   * the same on every attempt.
+   */
+  async function callSettingsRpc<T>(method: string, input: unknown = {}): Promise<T> {
+    const delays = [300, 700]
+    let last: unknown
+    for (let attempt = 0; attempt <= delays.length; attempt++) {
+      try {
+        return await callRpc<T>(method, input)
+      } catch (cause) {
+        last = cause
+        if (attempt < delays.length) await new Promise((resolve) => setTimeout(resolve, delays[attempt]))
+      }
+    }
+    throw last
+  }
+
   async function loadStatus(wait = true): Promise<void> {
     const seq = ++statusSeq
     try {
@@ -503,7 +522,7 @@ export default plugin.defineWindow((ctx) => {
     touch()
     task.spawn(async () => {
       try {
-        const res = await callRpc<ActionResult & { readonly enabled?: boolean; readonly persisted?: boolean }>("setAutoRefresh", {
+        const res = await callSettingsRpc<ActionResult & { readonly enabled?: boolean; readonly persisted?: boolean }>("setAutoRefresh", {
           providerID: provider.id,
           enabled,
         })
@@ -592,7 +611,7 @@ export default plugin.defineWindow((ctx) => {
         const input: Record<string, unknown> = { providerID: provider.id, modelID: model.id, enabled: pick !== "off" }
         if (pick.startsWith("on:")) input.effort = pick.slice(3)
         if (!begin(key)) return
-        const res = await callRpc<ActionResult & { readonly enabled?: boolean; readonly effort?: string }>("setModelThinking", input)
+        const res = await callSettingsRpc<ActionResult & { readonly enabled?: boolean; readonly effort?: string }>("setModelThinking", input)
         if (res?.ok) {
           const preference = {
             enabled: res.enabled === undefined ? pick !== "off" : res.enabled,
@@ -631,7 +650,7 @@ export default plugin.defineWindow((ctx) => {
     const key = `limit:${provider.id}:${model.id}`
     if (!begin(key)) return
     try {
-      const res = await callRpc<
+      const res = await callSettingsRpc<
         ActionResult & { readonly limit?: { readonly context?: number; readonly input?: number; readonly output?: number } }
       >("setModelLimit", {
         providerID: provider.id,

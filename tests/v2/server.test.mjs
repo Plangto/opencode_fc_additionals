@@ -763,6 +763,83 @@ test("auto refresh timers fire only for opted-in providers, repeat, and stop whe
   }
 })
 
+test("settings saves let the next plugin generation reuse cached models; explicit refresh still fetches", async () => {
+  const directory = await tempDir()
+  const config = testConfigPath(directory, "opencode.jsonc")
+  await fs.mkdir(path.dirname(config), { recursive: true })
+  await fs.writeFile(
+    config,
+    JSON.stringify(
+      {
+        plugins: [{ package: "@plangto/opencode_fc_additionals_v2" }],
+        providers: { proxy: { settings: { baseURL: fixture.baseURL } } },
+      },
+      null,
+      2,
+    ),
+  )
+  const first = createHost({ directory, configFromFile: true })
+  first.options = {}
+  const cleanupFirst = await plugin.setup(first)
+  try {
+    await settle()
+    await rpc(first).status({})
+    assert.equal(fixture.state.seenAuth.length, 1, "first generation fetched models")
+    const saved = await rpc(first).setAutoRefresh({ providerID: "proxy", enabled: true })
+    assert.equal(saved.ok, true, saved.message)
+    assert.equal(saved.persisted, true)
+    await cleanupFirst()
+
+    const second = createHost({ directory, configFromFile: true })
+    second.options = {}
+    const cleanupSecond = await plugin.setup(second)
+    try {
+      await settle()
+      const status = await rpc(second).status({})
+      assert.deepEqual(models(second, "proxy"), ["fixture-a", "vendor/gpt-4o"])
+      assert.equal(status.providers.find((p) => p.id === "proxy")?.models, 2)
+      assert.equal(fixture.state.seenAuth.length, 1, "startup after a setting save reused the cached inventory")
+      const refreshed = await rpc(second).refresh({})
+      assert.equal(refreshed.failures, 0)
+      assert.equal(fixture.state.seenAuth.length, 2, "explicit refresh still re-fetches the endpoint")
+    } finally {
+      await cleanupSecond()
+    }
+  } finally {
+    await cleanupFirst()
+  }
+})
+
+test("settings RPCs do not wait behind in-flight discovery or a waiting status call", async () => {
+  fixture.state.hold = true
+  fixture.state.held = []
+  const host = createHost({
+    directory: await tempDir(),
+    configProviders: { proxy: { settings: { baseURL: fixture.baseURL } } },
+  })
+  host.options = {}
+  const cleanup = await plugin.setup(host)
+  try {
+    await until(() => fixture.state.held?.length === 1, 2000, "startup discovery in flight")
+    const waitingStatus = rpc(host).status({})
+    const started = Date.now()
+    const result = await rpc(host).setAutoRefresh({ providerID: "proxy", enabled: true })
+    assert.equal(result.ok, true, result.message)
+    assert.ok(Date.now() - started < 500, `setting save waited ${Date.now() - started}ms behind discovery/status`)
+    fixture.state.hold = false
+    const held = fixture.state.held
+    fixture.state.held = []
+    for (const release of held) release()
+    const settled = await waitingStatus
+    assert.deepEqual(settled.providers.find((p) => p.id === "proxy").modelIDs.sort(), ["fixture-a", "vendor/gpt-4o"])
+  } finally {
+    fixture.state.hold = false
+    for (const release of fixture.state.held ?? []) release()
+    fixture.state.held = []
+    await cleanup()
+  }
+})
+
 test("anthropic-package providers are discovered with the Anthropic wire protocol (x-api-key, no Bearer)", async () => {
   process.env.OPENCODE_LOCAL_ANTHROPICISH_API_KEY = "sk-ant-fixture"
   const { host } = await boot({

@@ -63,6 +63,7 @@ async function createGui({ selected = "", providers = [] } = {}) {
   let currentStatus = providers
   let pendingAuto
   let resolveAuto
+  let autoFailures = 0
 
   const ctx = {
     GetService(name) {
@@ -107,6 +108,10 @@ async function createGui({ selected = "", providers = [] } = {}) {
       calls.push({ method, input })
       if (method === "status") return { ok: true, json: { output: { providers: currentStatus } } }
       if (method === "setAutoRefresh") {
+        if (autoFailures > 0) {
+          autoFailures--
+          return { ok: false, status: 503, error: "plugin reloading", text: "" }
+        }
         const result = await pendingAuto
         return { ok: true, json: { output: result } }
       }
@@ -179,6 +184,9 @@ async function createGui({ selected = "", providers = [] } = {}) {
     resolveAutoRefresh(result) {
       resolveAuto(result)
     },
+    failNextAutoRefresh(count = 1) {
+      autoFailures = count
+    },
   }
 }
 
@@ -204,6 +212,24 @@ test("GUI auto refresh switch flips immediately without reloading status", async
   assert.equal(gui.hasLabel("Back"), true)
   assert.equal(gui.hasLabel("Open"), false)
   assert.equal(gui.selected(), "proxy")
+})
+
+test("GUI retries an auto refresh save interrupted by a config hot reload", async () => {
+  const provider = { id: "proxy", baseURL: "https://api.example.com/v1", models: 1, modelIDs: ["a"], modelDetails: [{ id: "a", name: "Model A" }] }
+  const gui = await createGui({ selected: "proxy", providers: [provider] })
+  gui.failNextAutoRefresh(1)
+  gui.prepareAutoRefresh()
+  gui.switches()[0].props.onChange({ checked: true })
+  assert.equal(gui.switches()[0].props.checked, true, "switch stays optimistic while retrying")
+  await new Promise((resolve) => setTimeout(resolve, 360))
+  assert.equal(gui.calls.filter((call) => call.method === "setAutoRefresh").length, 2, "save was retried once")
+  assert.equal(gui.switches()[0].props.checked, true)
+  assert.equal(gui.switches()[0].props.disabled, true, "still busy until the retry resolves")
+  gui.resolveAutoRefresh({ ok: true, message: "Auto refresh enabled for 'proxy' (every 5 hours).", providerID: "proxy", enabled: true, persisted: true })
+  await new Promise((resolve) => setTimeout(resolve, 20))
+  assert.equal(gui.switches()[0].props.checked, true)
+  assert.equal(gui.switches()[0].props.disabled, false)
+  assert.equal(gui.toasts.at(-1).type, "success")
 })
 
 test("GUI keeps the opened provider when status briefly drops it during a config hot reload", async () => {

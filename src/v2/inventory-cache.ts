@@ -27,6 +27,48 @@ function cacheFile(): string {
   return path.join(root, "opencode-fc-additionals-v2", "inventory.json")
 }
 
+function settingsSaveFile(): string {
+  const root = process.env.XDG_CACHE_HOME || path.join(os.homedir() || os.tmpdir(), ".cache")
+  return path.join(root, "opencode-fc-additionals-v2", "settings-save.json")
+}
+
+/**
+ * Records that this plugin just wrote plugin options to the config file. OpenCode hot-reloads
+ * plugins on any config write; the next generation can reuse the cached inventory once instead
+ * of re-fetching every provider endpoint (which otherwise stalls the UI after each setting save).
+ */
+export function markSettingsSaved(sources: Iterable<string> = []): void {
+  try {
+    const file = settingsSaveFile()
+    mkdirSync(path.dirname(file), { recursive: true, mode: 0o700 })
+    writeFileSync(file, JSON.stringify({ at: Date.now(), sources: [...new Set(sources)] }), { mode: 0o600 })
+  } catch {
+    // Best effort: a missed marker only means the next generation refreshes from the network.
+  }
+}
+
+const SETTINGS_SAVE_GRACE_MS = 10_000
+
+/**
+ * Sources whose cached inventory may be reused once by the next plugin generation after this
+ * plugin wrote options; undefined when no recent save is within the grace window.
+ */
+export function recentSettingsSaveSources(windowMs = SETTINGS_SAVE_GRACE_MS): Set<string> | undefined {
+  try {
+    const parsed = JSON.parse(readFileSync(settingsSaveFile(), "utf8")) as unknown
+    if (!isRecord(parsed)) return undefined
+    const at = parsed.at
+    const sources = parsed.sources
+    if (typeof at !== "number" || !Number.isFinite(at)) return undefined
+    if (!Array.isArray(sources) || sources.some((item) => typeof item !== "string")) return undefined
+    const age = Date.now() - at
+    if (age < 0 || age > windowMs) return undefined
+    return new Set(sources as string[])
+  } catch {
+    return undefined
+  }
+}
+
 function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === "object" && value !== null && !Array.isArray(value)
 }

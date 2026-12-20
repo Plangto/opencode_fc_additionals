@@ -6,7 +6,7 @@ import { discoverAndEnrich, enrichManualModel, refreshModelsDevCatalog, warmMode
 import { applyLimitOverrides, applyNativeModel, applyThinkingPreference, toNativeModel, toNativeModels, type ModelLimitOverride, type NativeModel, type ThinkingPreference } from "./model.js"
 import type { PluginOptions, ModelOptions, ProviderOptions } from "./options.js"
 import { ConfigError, persistAutoRefresh, persistManualModels, persistModelLimit, persistModelThinking, persistProvider, readConfiguredModelsSync, readProviders, removeProvider as removeProviderFromConfig, resolveGlobalConfigDir, type PersistedModel } from "./persist.js"
-import { readCachedInventories, removeCachedInventory, writeCachedInventory, type CachedInventory } from "./inventory-cache.js"
+import { markSettingsSaved, readCachedInventories, recentSettingsSaveSources, removeCachedInventory, writeCachedInventory, type CachedInventory } from "./inventory-cache.js"
 import { MODEL_TYPES, isModelType, type AddAccountInput, type AddModelLimit, type AddModelResult, type AddProviderResult, type ManageResult, type ModelDetail, type ModelType, type ProviderAccount, type ProviderStatus, type RefreshResult, type RemoveAccountInput, type RemoveProviderInput, type SessionContextInfo, type SetAutoRefreshResult, type SetModelLimitInput, type SetModelLimitResult, type SetModelThinkingInput, type SetModelThinkingResult, type SetSessionContextInput, type SetSessionContextResult, type SwitchAccountInput } from "./rpc.js"
 import { SESSION_CONTEXT_MAX, SESSION_CONTEXT_MIN, SESSION_CONTEXT_STORAGE_PREFIX, autoCompactThreshold, contextOverrideLimit, derivedContextModelID, formatTokens, parseDerivedContextModelID } from "./session-context.js"
 import { CancelledError, SafeError, checkBaseURL, displayURL, fingerprint, isHttpUrl, safeMessage, urlSecrets } from "./secure.js"
@@ -306,6 +306,9 @@ export function createService(host: Host, options: PluginOptions, runtime: Servi
 
   const lifetime = new AbortController()
   let queue: Promise<unknown> = Promise.resolve()
+  // Interactive settings writes use their own lane so they never wait behind a slow endpoint
+  // discovery or a status settle; they only serialize with each other.
+  let settingsQueue: Promise<unknown> = Promise.resolve()
   const background = new Set<Promise<unknown>>()
   let flags: Reconcile = { reload: false, integrations: false, discover: false, verify: false, pending: false, ownership: false }
   let timer: ReturnType<typeof setTimeout> | undefined
@@ -332,6 +335,20 @@ export function createService(host: Host, options: PluginOptions, runtime: Servi
       throw error
     })
     queue = next.then(
+      () => undefined,
+      () => undefined,
+    )
+    return next
+  }
+
+  /** Same cancellation semantics as `serialize`, on the settings-only lane. */
+  function serializeSettings<T>(signal: AbortSignal, run: () => Promise<T>, cancelled: () => T): Promise<T> {
+    const start = () => (signal.aborted ? cancelled() : run())
+    const next = settingsQueue.then(start, start).catch((error: unknown) => {
+      if (signal.aborted || error instanceof CancelledError) return cancelled()
+      throw error
+    })
+    settingsQueue = next.then(
       () => undefined,
       () => undefined,
     )
@@ -417,6 +434,14 @@ export function createService(host: Host, options: PluginOptions, runtime: Servi
     }
     cachedInventories.set(id, cached)
     writeCachedInventory(id, cached)
+  }
+
+  /** Records the sources whose cached inventory the next plugin generation may reuse once. */
+  function noteSettingsSaved() {
+    const sources = new Set<string>()
+    for (const candidate of candidates.values()) sources.add(candidate.source)
+    for (const added of pending.values()) sources.add(added.source)
+    markSettingsSaved(sources)
   }
 
   /** Forgets everything derived from a provider's previous source or connection. */
@@ -928,6 +953,72 @@ export function createService(host: Host, options: PluginOptions, runtime: Servi
     })
   }
 
+  function providerKnown(id: string): boolean {
+    return facts.has(id) || candidates.has(id) || pending.has(id) || inventory.has(id) || lastErrors.has(id)
+  }
+
+  function abortableDelay(ms: number, signal: AbortSignal): Promise<void> {
+    return new Promise((resolve) => {
+      if (signal.aborted) return resolve()
+      const done = () => {
+        clearTimeout(timer)
+        signal.removeEventListener("abort", done)
+        resolve()
+      }
+      const timer = setTimeout(done, ms)
+      signal.addEventListener("abort", done, { once: true })
+    })
+  }
+
+  /**
+   * Waits briefly for a provider to appear in the host fold. A config save hot-reloads the
+   * plugin; an RPC that lands on the freshly loaded generation just before its first fold
+   * would otherwise be rejected as unknown even though the provider is configured.
+   */
+  async function waitForProvider(id: string, signal: AbortSignal, configFallback = true): Promise<boolean> {
+    await ensureObserved(signal)
+    await ensureOwnership(signal)
+    if (providerKnown(id)) return true
+    // A completed fold with other known providers proves this provider is genuinely unknown.
+    if (facts.size > 0 || candidates.size > 0 || inventory.size > 0) return false
+    for (let attempt = 0; attempt < 12 && !signal.aborted; attempt++) {
+      await abortableDelay(50, signal)
+      if (signal.aborted) break
+      if (providerKnown(id)) {
+        await ensureOwnership(signal)
+        return true
+      }
+      if (attempt === 3 || attempt === 7) {
+        await withSelfReload(async () => {
+          await host.provider.reload()
+          checkpoint(signal)
+          await host.model.reload()
+          checkpoint(signal)
+          if (!observed) await host.model.list()
+          checkpoint(signal)
+        })
+        if (providerKnown(id)) {
+          await ensureOwnership(signal)
+          return true
+        }
+      }
+    }
+    if (providerKnown(id)) {
+      await ensureOwnership(signal)
+      return true
+    }
+    if (configFallback) {
+      // The config may already contain the provider while the host reload is still settling.
+      try {
+        const file = await readProviders(resolveGlobalConfigDir())
+        if (Object.prototype.hasOwnProperty.call(file, id)) return true
+      } catch {
+        // Treat unreadable config as unknown.
+      }
+    }
+    return false
+  }
+
   /**
    * Session additions are retired as soon as the authoritative global config no longer
    * contains exactly what was written (deleted, other URL/package, explicit models).
@@ -1206,6 +1297,31 @@ export function createService(host: Host, options: PluginOptions, runtime: Servi
     if (!input.unattempted && needsOwnershipProbe()) ownershipStale = true
     await ensureOwnership(signal)
     if (hostFoldStale) await reloadHost(signal)
+    // A config save hot-reloads the plugin. For a short grace window after this plugin itself
+    // wrote options, reuse the cached inventory once instead of re-fetching every endpoint and
+    // stalling status/settings actions for seconds. Explicit refresh (unattempted=false) always fetches.
+    let reusedCache = false
+    const reloadCacheSources = input.unattempted && !input.providerID ? recentSettingsSaveSources() : undefined
+    if (reloadCacheSources !== undefined && reloadCacheSources.size > 0) {
+      for (const candidate of candidates.values()) {
+        const key = attemptKey(candidate)
+        if (attempted.has(key)) continue
+        if (!reloadCacheSources.has(candidate.source)) continue
+        const saved = cachedInventories.get(candidate.id)
+        if (saved === undefined || saved.source !== candidate.source) continue
+        if (!inventory.has(candidate.id)) {
+          inventory.set(candidate.id, {
+            source: saved.source,
+            credential: saved.credential,
+            baseURL: saved.baseURL,
+            models: saved.models,
+            refreshedAt: saved.refreshedAt,
+          })
+        }
+        attempted.add(key)
+        reusedCache = true
+      }
+    }
     const selected = [...candidates.values()].filter(
       (c) =>
         (!input.providerID || c.id === input.providerID) &&
@@ -1215,7 +1331,13 @@ export function createService(host: Host, options: PluginOptions, runtime: Servi
     if (input.providerID && selected.length === 0 && !input.unattempted) {
       return emptyRefresh({ failures: 1, errors: [`Provider '${input.providerID}' is not eligible for dynamic discovery.`] })
     }
-    if (selected.length === 0) return emptyRefresh()
+    if (selected.length === 0) {
+      if (reusedCache) {
+        if (!injectionsComplete()) await reloadModels(signal)
+        await refreshAccountCache()
+      }
+      return emptyRefresh()
+    }
     for (const candidate of selected) attempted.add(attemptKey(candidate))
     if (input.clearCache) refreshModelsDevCatalog()
 
@@ -1534,6 +1656,7 @@ export function createService(host: Host, options: PluginOptions, runtime: Servi
         { overwrite: input.overwrite, signal, expect: { entry: fileEntry } },
       )
       configPath = result.path
+      noteSettingsSaved()
     } catch (error) {
       if (error instanceof ConfigError && error.code === "duplicate") return { ok: false, code: "duplicate", message: error.message }
       if (error instanceof ConfigError && error.code === "changed") return conflict()
@@ -1937,6 +2060,7 @@ export function createService(host: Host, options: PluginOptions, runtime: Servi
     try {
       const removed = await removeProviderFromConfig(resolveGlobalConfigDir(), id, { signal })
       configPath = removed.path
+      noteSettingsSaved()
     } catch (error) {
       if (error instanceof CancelledError) throw error
       return {
@@ -2057,6 +2181,7 @@ export function createService(host: Host, options: PluginOptions, runtime: Servi
       const result = await persistManualModels(directory, id, models, { signal })
       configPath = result.path
       discoveryKept = result.pluginConfigured
+      noteSettingsSaved()
       // Honor the option this plugin just wrote without waiting for a plugin reload.
       if (discoveryKept) optionOverrides.set(id, { ...optionOverrides.get(id), discover: true })
     } catch (error) {
@@ -2108,13 +2233,11 @@ export function createService(host: Host, options: PluginOptions, runtime: Servi
     const idError = validateProviderId(input.providerID)
     if (idError) return { ok: false, code: "invalid", message: idError }
     const id = input.providerID
-    await ensureObserved(signal)
-    await ensureOwnership(signal)
     checkpoint(signal)
     // Only providers this plugin knows about (configured or session-added) can be toggled;
-    // this keeps a typo from silently creating a dangling option entry.
-    const known =
-      facts.has(id) || candidates.has(id) || pending.has(id) || inventory.has(id) || lastErrors.has(id)
+    // this keeps a typo from silently creating a dangling option entry. Wait briefly when a
+    // config-save hot reload is still settling the freshly loaded plugin generation.
+    const known = await waitForProvider(id, signal)
     if (!known) {
       return { ok: false, code: "invalid", message: `Provider '${id}' is not a configured dynamic provider.` }
     }
@@ -2127,6 +2250,7 @@ export function createService(host: Host, options: PluginOptions, runtime: Servi
       const result = await persistAutoRefresh(host.location.directory, id, input.enabled, { signal })
       persisted = result.persisted
       configPath = result.path
+      if (persisted) noteSettingsSaved()
     } catch (error) {
       if (signal.aborted || error instanceof CancelledError) throw new CancelledError()
       return {
@@ -2158,7 +2282,7 @@ export function createService(host: Host, options: PluginOptions, runtime: Servi
     call: CallOptions = {},
   ): Promise<SetAutoRefreshResult> {
     const signal = link(call.signal)
-    return serialize(
+    return serializeSettings(
       signal,
       () => setAutoRefreshLocked(input, signal),
       () => ({ ok: false, code: "cancelled", message: "Cancelled: the request was aborted or the plugin was unloaded. Nothing was changed." }),
@@ -2179,9 +2303,11 @@ export function createService(host: Host, options: PluginOptions, runtime: Servi
     if (!modelID || modelID.includes("#") || modelID.length > 1024) {
       return { ok: false, code: "invalid", message: "Invalid model ID." }
     }
-    await ensureObserved(signal)
-    await ensureOwnership(signal)
     checkpoint(signal)
+    // Do not reject a configured provider just because a config-save reload is still folding.
+    if (!(await waitForProvider(id, signal, false))) {
+      return { ok: false, code: "invalid", message: `Model '${modelID}' was not found on provider '${id}'.` }
+    }
     const detail = statusModelDetails(id)?.find((entry) => entry.id === modelID)
     if (!detail) {
       return { ok: false, code: "invalid", message: `Model '${modelID}' was not found on provider '${id}'.` }
@@ -2218,6 +2344,7 @@ export function createService(host: Host, options: PluginOptions, runtime: Servi
       const result = await persistModelThinking(host.location.directory, id, modelID, preference, { signal })
       persisted = result.persisted
       configPath = result.path
+      if (persisted) noteSettingsSaved()
     } catch (error) {
       if (signal.aborted || error instanceof CancelledError) throw new CancelledError()
       return {
@@ -2265,7 +2392,7 @@ export function createService(host: Host, options: PluginOptions, runtime: Servi
 
   function setModelThinking(input: SetModelThinkingInput, call: CallOptions = {}): Promise<SetModelThinkingResult> {
     const signal = link(call.signal)
-    return serialize(
+    return serializeSettings(
       signal,
       () => setModelThinkingLocked(input, signal),
       () => ({ ok: false, code: "cancelled", message: "Cancelled: the request was aborted or the plugin was unloaded. Nothing was changed." }),
@@ -2295,9 +2422,11 @@ export function createService(host: Host, options: PluginOptions, runtime: Servi
         return { ok: false, code: "invalid", message: `${key} must be an integer between 0 and 100000000.` }
       }
     }
-    await ensureObserved(signal)
-    await ensureOwnership(signal)
     checkpoint(signal)
+    // Do not reject a configured provider just because a config-save reload is still folding.
+    if (!(await waitForProvider(id, signal, false))) {
+      return { ok: false, code: "invalid", message: `Model '${modelID}' was not found on provider '${id}'.` }
+    }
     const detail = statusModelDetails(id)?.find((entry) => entry.id === modelID)
     if (!detail) {
       return { ok: false, code: "invalid", message: `Model '${modelID}' was not found on provider '${id}'.` }
@@ -2326,6 +2455,7 @@ export function createService(host: Host, options: PluginOptions, runtime: Servi
       const result = await persistModelLimit(host.location.directory, id, modelID, hasNext ? next : undefined, { signal })
       persisted = result.persisted
       configPath = result.path
+      if (persisted) noteSettingsSaved()
     } catch (error) {
       if (signal.aborted || error instanceof CancelledError) throw new CancelledError()
       return {
@@ -2366,7 +2496,7 @@ export function createService(host: Host, options: PluginOptions, runtime: Servi
 
   function setModelLimit(input: SetModelLimitInput, call: CallOptions = {}): Promise<SetModelLimitResult> {
     const signal = link(call.signal)
-    return serialize(
+    return serializeSettings(
       signal,
       () => setModelLimitLocked(input, signal),
       () => ({ ok: false, code: "cancelled", message: "Cancelled: the request was aborted or the plugin was unloaded. Nothing was changed." }),
@@ -2633,17 +2763,27 @@ export function createService(host: Host, options: PluginOptions, runtime: Servi
       warmModelsDevCatalog()
       scheduleReconcile({ discover: true })
     },
-    /** Status after any in-flight or queued work settles. */
+    /** Status after work already in flight at call time settles (does not occupy the mutation queue). */
     settledStatus: (call: CallOptions = {}) => {
       const signal = link(call.signal)
-      return serialize(
-        signal,
-        async () => {
-          await refreshAccountCache()
-          return status()
-        },
-        status,
-      )
+      const pending = queue
+      return new Promise<void>((resolve) => {
+        if (signal.aborted) return resolve()
+        let finished = false
+        const finish = () => {
+          if (finished) return
+          finished = true
+          signal.removeEventListener("abort", onAbort)
+          resolve()
+        }
+        const onAbort = () => finish()
+        signal.addEventListener("abort", onAbort, { once: true })
+        void pending.then(finish, finish)
+      }).then(async () => {
+        if (signal.aborted) return status()
+        await refreshAccountCache()
+        return status()
+      })
     },
     /**
      * Stops admission, aborts in-flight discovery, settles queued callers as cancelled,
@@ -2659,7 +2799,7 @@ export function createService(host: Host, options: PluginOptions, runtime: Servi
       autoTimers.clear()
       let bound: ReturnType<typeof setTimeout> | undefined
       await Promise.race([
-        Promise.allSettled([queue, ...background]),
+        Promise.allSettled([queue, settingsQueue, ...background]),
         new Promise((resolve) => {
           bound = setTimeout(resolve, DISPOSE_TIMEOUT)
         }),

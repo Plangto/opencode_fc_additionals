@@ -5,6 +5,12 @@ All notable changes to `@plangto/opencode_fc_additionals_v2` are documented here
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [1.5.5] - 2026-12-21
+
+### Fixed
+- **Slow setting saves after a config write:** interactive settings RPCs (`setAutoRefresh`, `setModelThinking`, `setModelLimit`) run on their own queue so they are no longer stuck behind startup/settings status calls or endpoint discovery during the config-save hot reload. Waiting `status` calls no longer occupy the mutation queue, and the freshly reloaded plugin generation reuses matching cached inventories for a short grace window after this plugin itself wrote config instead of re-fetching every provider endpoint (explicit refresh still fetches).
+- **Settings saves during the hot reload:** the newly loaded plugin generation waits briefly for its first provider fold instead of rejecting a configured provider as unknown; the Desktop GUI retries idempotent settings saves when the RPC transport is interrupted by the reload.
+
 ## [1.5.4] - 2026-12-20
 
 ### Fixed
