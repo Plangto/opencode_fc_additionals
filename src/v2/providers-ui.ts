@@ -599,7 +599,8 @@ export function metadataLine(detail: ModelDetail): string {
   if (detail.input !== undefined && detail.input.length > 0) bits.push(detail.input.join("+"))
   if (detail.tools === true) bits.push("tools")
   else if (detail.tools === false) bits.push("no tools")
-  if (detail.thinking === undefined && detail.reasoning === true) bits.push("reasoning")
+  if (detail.thinking !== undefined) bits.push("thinking")
+  else if (detail.reasoning === true) bits.push("reasoning")
   return bits.join(" · ")
 }
 

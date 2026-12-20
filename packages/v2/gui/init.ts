@@ -1257,7 +1257,7 @@ export default plugin.defineWindow((ctx) => {
     const badges: UiNode[] = []
     if (model.source === "custom") badges.push(ui.badge({ text: "custom", variant: "neutral" }))
     if (type !== "chat") badges.push(ui.badge({ text: type, variant: "neutral" }))
-    if (model.thinking) badges.push(ui.badge({ text: "thinking in model picker", variant: "neutral" }))
+    if (model.thinking) badges.push(ui.badge({ text: "thinking", variant: "accent" }))
     return ui.frame(
       {
         key: `model-${model.id}`,
@@ -1404,44 +1404,55 @@ export default plugin.defineWindow((ctx) => {
     ])
   }
 
-  function sessionContextMenu(view: View, sessionId: string): UiNode {
+  function currentSessionId(): string | undefined {
+    try {
+      const route = App.Route()
+      return route && typeof route.sessionId === "string" && route.sessionId.length > 0 ? route.sessionId : undefined
+    } catch {
+      return undefined
+    }
+  }
+
+  function sessionAutoCompactControl(view: View, sessionId: string): UiNode {
     const state = sessionContexts.get(sessionId)
     const savingAuto = isBusy(`session-auto-compact:${sessionId}`)
     const threshold = state?.autoCompactAt
     const status = threshold !== undefined ? `On · ${formatTokenCount(threshold)} tokens` : "Off"
-    return ui.col({ key: `session-auto-compact-${sessionId}`, w: "full", gap: 6, pt: 8 }, [
-      ui.row({ w: "full", align: "center", justify: "between", gap: 8, wrap: true }, [
-        ui.col({ grow: 1, gap: 1, minW: 0 }, [
-          ui.text("Auto-compact", { size: 12, weight: "semibold", color: "text-strong" }),
-          ui.text(status, { size: 11, color: "text-weak" }),
-        ]),
-        ui.row({ align: "center", gap: 6, shrink: true }, [
-          ui.button({
-            text: savingAuto ? "Saving..." : threshold !== undefined ? "Change" : "Set",
-            size: "small",
-            variant: "outline",
-            disabled: savingAuto || state?.loading === true,
-            onPress: view.Handler(() => changeSessionAutoCompact(sessionId)),
-          }),
-          ...(threshold !== undefined
-            ? [
-                ui.button({
-                  text: "Off",
-                  size: "small",
-                  variant: "ghost",
-                  disabled: savingAuto,
-                  onPress: view.Handler(() => changeSessionAutoCompact(sessionId, "0")),
-                }),
-              ]
-            : []),
-        ]),
+    return ui.settingsRow(
+      {
+        key: `session-auto-compact-row-${sessionId}`,
+        id: "session-auto-compact",
+        title: "Auto-compact",
+        description: status,
+      },
+      ui.row({ align: "center", gap: 6, shrink: true }, [
+        ui.button({
+          text: savingAuto ? "Saving..." : threshold !== undefined ? "Change" : "Set",
+          size: "small",
+          variant: "outline",
+          disabled: savingAuto || state?.loading === true,
+          onPress: view.Handler(() => changeSessionAutoCompact(sessionId)),
+        }),
+        ...(threshold !== undefined
+          ? [
+              ui.button({
+                text: "Off",
+                size: "small",
+                variant: "ghost",
+                disabled: savingAuto,
+                onPress: view.Handler(() => changeSessionAutoCompact(sessionId, "0")),
+              }),
+            ]
+          : []),
       ]),
-    ])
+    )
   }
 
   function settingsPlusPage(view: View): UiNode {
     const saving = isBusy("request-timeout")
-    return ui.col({ key: "settings-plus-page", w: "full", gap: 16 }, [
+    const sid = currentSessionId()
+    if (sid) ensureSessionContext(sid)
+    const lists: UiNode[] = [
       ui.settingsList({ key: "settings-plus-list" }, [
         ui.settingsRow(
           {
@@ -1459,7 +1470,11 @@ export default plugin.defineWindow((ctx) => {
           }),
         ),
       ]),
-    ])
+    ]
+    if (sid) {
+      lists.push(ui.settingsList({ key: "settings-plus-session-list", title: "This chat" }, [sessionAutoCompactControl(view, sid)]))
+    }
+    return ui.col({ key: "settings-plus-page", w: "full", gap: 16 }, lists)
   }
 
   function buildPanel(view: View, explicitSessionId: string | undefined, inSettings: boolean): UiNode {
@@ -1572,14 +1587,17 @@ export default plugin.defineWindow((ctx) => {
       )
     })
 
-  const renderSettings = (view: View) =>
-    safeNode("Settings+", () =>
+  const renderSettings = (view: View) => {
+    const sid = currentSessionId()
+    const contextState = sid ? sessionContexts.get(sid) : undefined
+    return safeNode("Settings+", () =>
       view.Memo(
         "settings-plus",
-        `${changed.Version()}:${requestTimeoutSeconds}:${[...busyKeys].sort().join(",")}`,
+        `${changed.Version()}:${requestTimeoutSeconds}:${[...busyKeys].sort().join(",")}:${sid ?? ""}:${contextState?.loading === true ? 1 : 0}:${contextState?.autoCompactAt ?? ""}`,
         () => settingsPlusPage(view),
       ),
     )
+  }
 
   const register = (label: string, add: () => void): void => {
     try {
@@ -1623,43 +1641,8 @@ export default plugin.defineWindow((ctx) => {
     }),
   )
 
-  // Auto-compact lives in OpenCode's own Context panel, at its end, using native settings rows.
-  try {
-    if (typeof ctx.AddSlot === "function") {
-      ctx.AddSlot({
-        id: "session-auto-compact",
-        at: "session.panel.end",
-        order: 90,
-        render: (view: View, props: { sessionId?: string }) => {
-          const sid = typeof props?.sessionId === "string" && props.sessionId.length > 0 ? props.sessionId : undefined
-          if (!sid) return null
-          activeSessionId = sid
-          let visible = true
-          try {
-            if (typeof Layout.PanelState === "function") {
-              const state = Layout.PanelState("context:main", sid)
-              visible = state === "visible" || state === "selected"
-            }
-          } catch {
-            // Older hosts may not expose cross-plugin panel state; still offer the section.
-          }
-          if (!visible) return null
-          ensureSessionContext(sid)
-          const contextState = sessionContexts.get(sid)
-          return safeNode("Auto-compact", () =>
-            view.Memo(
-              "context-panel-auto-compact",
-              `${changed.Version()}:${sid}:${contextState?.loading === true ? 1 : 0}:${contextState?.autoCompactAt ?? ""}:${contextState?.usedTokens ?? ""}`,
-              () => sessionContextMenu(view, sid),
-            ),
-          )
-        },
-      })
-    }
-  } catch {
-    // Slots are optional on older hosts; the /session-context flow still works.
-  }
-
+  // Auto-compact is configured on Settings+, not in OpenCode's Context panel or side-panel
+  // tab strip (session.panel.end belongs to the tab strip and must not be touched).
   register("command open", () =>
     ctx.AddCommand({
       id: "open",

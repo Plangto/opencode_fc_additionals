@@ -5,6 +5,12 @@ All notable changes to `@plangto/opencode_fc_additionals_v2` are documented here
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [1.7.6] - 2026-12-21
+
+### Fixed
+- **Thinking badge:** Providers+ models with thinking now show a simple `thinking` badge (TUI metadata line says `thinking`), no "in model picker" wording.
+- **Auto-compact placement:** `session.panel.end` is OpenCode's side-panel tab strip, not the Context panel body, so contributing there interfered with the Context tab strip. Removed the slot entirely; per-chat Auto-compact now lives in **Settings+ → This chat** as a native settings row (`Auto-compact` with `Off` / `On · x tokens` status and Set/Change/Off).
+
 ## [1.7.5] - 2026-12-21
 
 ### Fixed
