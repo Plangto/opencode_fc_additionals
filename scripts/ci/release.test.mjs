@@ -14,6 +14,7 @@ import {
   TRACKS,
   checkLatest,
   compareVersions,
+  importableSpecs,
   parseVersion,
   readManifest,
   readTarGz,
@@ -287,6 +288,19 @@ test("V2 host peers are declared as optional peers with pinned dev versions", ()
     assert.equal(m.peerDependenciesMeta?.[name]?.optional, true, `${name} must be optional`)
     assert.ok(m.devDependencies?.[name], `${name} must pin a devDependency version for the consumer check`)
   }
+})
+
+test("consumer import check covers JS entry points and skips data exports", () => {
+  const m = readManifest("v2")
+  assert.deepEqual(importableSpecs(m.name, m), [
+    "@plangto/opencode_fc_additionals_v2",
+    "@plangto/opencode_fc_additionals_v2/server",
+    "@plangto/opencode_fc_additionals_v2/tui",
+    "@plangto/opencode_fc_additionals_v2/rpc",
+  ])
+  const v1 = readManifest("v1")
+  assert.ok(importableSpecs(v1.name, v1).includes(v1.name))
+  assert.equal(importableSpecs(v1.name, v1).some((s) => s.endsWith(".json") || s.endsWith(".toml")), false)
 })
 
 test("CLI select writes GITHUB_OUTPUT and fails closed with an annotation", () => {

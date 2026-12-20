@@ -353,9 +353,7 @@ export function verifyConsumer(track, tarball, { manifest = readManifest(track),
         stdio: ["ignore", "inherit", "inherit"],
       })
     }
-    const specs = Object.keys(installed.exports ?? { ".": installed.main })
-      .filter((k) => k !== "./package.json")
-      .map((k) => (k === "." ? t.name : `${t.name}/${k.slice(2)}`))
+    const specs = importableSpecs(t.name, installed)
     const script = path.join(dir, "import-check.mjs")
     fs.writeFileSync(
       script,
@@ -367,6 +365,21 @@ export function verifyConsumer(track, tarball, { manifest = readManifest(track),
   } finally {
     if (!keep) fs.rmSync(dir, { recursive: true, force: true })
   }
+}
+
+// Public entry points that Node can import. Data exports (package.json, the GUI's plugin.toml
+// descriptor, ...) are validated as tarball contents instead.
+function hasRuntimeTarget(value) {
+  if (typeof value === "string") return /\.(?:js|mjs|cjs)$/.test(value)
+  if (Array.isArray(value)) return value.some(hasRuntimeTarget)
+  if (value && typeof value === "object") return Object.values(value).some(hasRuntimeTarget)
+  return false
+}
+
+export function importableSpecs(name, manifest) {
+  return Object.entries(manifest.exports ?? { ".": manifest.main })
+    .filter(([key, value]) => key !== "./package.json" && hasRuntimeTarget(value))
+    .map(([key]) => (key === "." ? name : `${name}/${key.slice(2)}`))
 }
 
 export function sha256(data) {
