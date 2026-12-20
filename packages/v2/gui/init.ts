@@ -1442,7 +1442,7 @@ export default plugin.defineWindow((ctx) => {
   function settingsPlusPage(view: View): UiNode {
     const saving = isBusy("request-timeout")
     return ui.col({ key: "settings-plus-page", w: "full", gap: 16 }, [
-      ui.settingsList({ key: "settings-plus-list", title: "Providers+" }, [
+      ui.settingsList({ key: "settings-plus-list" }, [
         ui.settingsRow(
           {
             key: "request-timeout-row",
@@ -1465,29 +1465,23 @@ export default plugin.defineWindow((ctx) => {
   function buildPanel(view: View, explicitSessionId: string | undefined, inSettings: boolean): UiNode {
     const sessionId = resolveSessionId(explicitSessionId)
     if (sessionId) ensureSessionContext(sessionId)
-    const header = ui.col({ w: "full", gap: 4 }, [
-      ui.text("opencode_fc_additionals", { size: 11, color: "text-weak" }),
-      ui.row({ w: "full", align: "center", justify: "between", gap: 8, wrap: true }, [
-        ui.text("Providers+", { size: 20, weight: "semibold", color: "text-strong" }),
-        ui.row({ align: "center", gap: 6, wrap: true }, [
-          ui.button({
-            text: "Add provider",
-            size: "small",
-            variant: "primary",
-            icon: "plus",
-            disabled: isBusy("add-provider"),
-            onPress: view.Handler(() => addProviderFlow()),
-          }),
-          ui.button({
-            text: isBusy("refresh-all") ? "Refreshing..." : "Refresh all",
-            size: "small",
-            variant: "outline",
-            icon: "refresh",
-            disabled: isBusy("refresh-all"),
-            onPress: view.Handler(() => startRefresh()),
-          }),
-        ]),
-      ]),
+    const header = ui.row({ w: "full", align: "center", justify: "end", gap: 6, wrap: true }, [
+      ui.button({
+        text: "Add provider",
+        size: "small",
+        variant: "primary",
+        icon: "plus",
+        disabled: isBusy("add-provider"),
+        onPress: view.Handler(() => addProviderFlow()),
+      }),
+      ui.button({
+        text: isBusy("refresh-all") ? "Refreshing..." : "Refresh all",
+        size: "small",
+        variant: "outline",
+        icon: "refresh",
+        disabled: isBusy("refresh-all"),
+        onPress: view.Handler(() => startRefresh()),
+      }),
     ])
 
     const body: UiNode[] = []

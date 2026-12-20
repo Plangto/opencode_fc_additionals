@@ -5,6 +5,13 @@ All notable changes to `@plangto/opencode_fc_additionals_v2` are documented here
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [1.7.5] - 2026-12-21
+
+### Fixed
+- **Settings+ page:** removed the stray `Providers+` group title from the Settings+ page (host already shows the page title).
+- **Providers+ panel header:** removed the duplicate `opencode_fc_additionals` / `Providers+` custom heading; only the Add provider / Refresh all action row remains under the host's own title.
+- **Provider request timeout:** the managed-provider timeout (`settings.timeout`, milliseconds) is also applied to the plugin's own endpoint discovery requests instead of the fixed 15s timeout, so changing it affects both model discovery and OpenCode provider requests.
+
 ## [1.7.4] - 2026-12-21
 
 ### Changed

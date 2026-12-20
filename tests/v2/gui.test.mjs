@@ -425,6 +425,12 @@ test("GUI opencode_fc_additionals settings page holds the provider request timeo
   assert.equal(timeoutRow.props.description.includes("180s"), true)
   assert.equal(gui.hasSettingsLabel("Change (180s)"), true)
   assert.equal(gui.hasSettingsLabel("Auto-compact"), false, "session controls are not on the global settings page")
+  assert.equal(gui.hasSettingsLabel("Providers+"), false, "Settings+ page has no extra Providers+ group title")
+  assert.equal(gui.hasSettingsLabel("Settings+"), false, "host already shows the Settings+ title")
+  assert.equal(gui.hasLabel("opencode_fc_additionals"), false, "Providers+ has no duplicate small gray header")
+  assert.equal(gui.hasLabel("Providers+"), false, "Providers+ has no duplicate Providers+ heading")
+  assert.equal(gui.hasLabel("Add provider"), true)
+  assert.equal(gui.hasLabel("Refresh all"), true)
   const changeButton = gui
     .walk(gui.settingsTree(), (entry) => entry.kind === "button" && entry.props.text === "Change (180s)")
     .at(0)

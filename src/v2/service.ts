@@ -1328,6 +1328,7 @@ export function createService(host: Host, options: PluginOptions, runtime: Servi
           displayStyle: candidate.displayStyle,
           style: candidate.style,
           providerID: candidate.id,
+          timeoutMs: requestTimeoutSeconds * 1000,
           secrets: secrets.filter((value): value is string => !!value),
         }),
         candidate.style,

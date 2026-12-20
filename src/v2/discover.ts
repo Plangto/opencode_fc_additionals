@@ -111,6 +111,8 @@ export interface DiscoverOptions {
   readonly secrets?: readonly string[]
   /** Provider ID, used to pick that provider's entry from models.dev when present. */
   readonly providerID?: string
+  /** Whole-request timeout for the endpoint /models request (default 15s). */
+  readonly timeoutMs?: number
 }
 
 const MODELS_DEV_URL = "https://models.dev/api.json"
@@ -594,7 +596,11 @@ function wait(ms: number, signal?: AbortSignal): Promise<void> {
  */
 export async function fetchEndpointModels(baseURL: string, options: DiscoverOptions = {}): Promise<EndpointModel[]> {
   const start = modelsURL(baseURL)
-  const timeout = AbortSignal.timeout(ENDPOINT_TIMEOUT)
+  const timeoutMs =
+    typeof options.timeoutMs === "number" && Number.isFinite(options.timeoutMs) && options.timeoutMs >= 1000
+      ? Math.floor(options.timeoutMs)
+      : ENDPOINT_TIMEOUT
+  const timeout = AbortSignal.timeout(timeoutMs)
   const signal = options.signal ? AbortSignal.any([options.signal, timeout]) : timeout
   const headers: Record<string, string> = { Accept: "application/json" }
   if (options.style === "anthropic") {

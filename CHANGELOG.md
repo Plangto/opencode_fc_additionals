@@ -8,6 +8,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ## [Unreleased]
 
 ### Fixed
+- **V2 package 1.7.5**: removed duplicate Providers+ headings/group title in GUI, and applied the configured provider request timeout to plugin endpoint discovery requests too.
 - **V2 package 1.7.4**: slim Auto-compact-only Context panel row (`Off` / `On · x tokens`) with no extra notes/card, and auto-compact only queues OpenCode's native `session.compact` when available (never forces a fallback).
 - **V2 package 1.7.3**: fixed blank Settings+/Providers+ settings pages (native page-scroll rows instead of a collapsing fixed-height scroll root; guarded render/registration), moved thinking out of Providers+ into OpenCode's native model picker (per-session variant), simplified the Context panel to one compact auto-compact settings row, and removed context-limit controls from the GUI Context panel and TUI flow.
 - **V2 package 1.7.2**: restored the shared settings page/command title to **Settings+** with description **opencode_fc_additionals settings**.

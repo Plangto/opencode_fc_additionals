@@ -29,9 +29,9 @@ Desktop GUI parts):
 ```jsonc
 {
   "plugins": [
-    "@plangto/opencode_fc_additionals_v2@1.7.4"
+    "@plangto/opencode_fc_additionals_v2@1.7.5"
     // or with options:
-    // { "package": "@plangto/opencode_fc_additionals_v2@1.7.4", "options": { "displayStyle": "name" } }
+    // { "package": "@plangto/opencode_fc_additionals_v2@1.7.5", "options": { "displayStyle": "name" } }
   ]
 }
 ```
@@ -83,7 +83,7 @@ absent from OpenCode's model lists.
 ```jsonc
 {
   "plugins": [{
-    "package": "@plangto/opencode_fc_additionals_v2@1.7.4",
+    "package": "@plangto/opencode_fc_additionals_v2@1.7.5",
     "options": {
       "displayStyle": "slug",                 // "slug" (model ID, default) or "name" (friendly name)
       "requestTimeoutSeconds": 180,           // whole-request timeout for managed providers (default 180; 5-86400)
