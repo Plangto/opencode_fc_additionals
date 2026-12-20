@@ -5,6 +5,19 @@ All notable changes to `@plangto/opencode_fc_additionals_v2` are documented here
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [1.5.2] - 2026-12-20
+
+### Added
+- **Per-session context limit with auto-compaction:** `/session-context` (TUI) and the **Session context** card in the Desktop Providers+ panel set a custom context window limit for the current session. The plugin adds a derived catalog model with the chosen `limit.context` and switches the session to it, so OpenCode's built-in auto-compaction starts near that limit. The override is saved in plugin storage and stays until reset (`0` or empty) or until the session switches to another model; a prompt hook restores the derived model if a TUI prompt re-sends the base model.
+- **Add-model limits and default thinking:** the add-model wizards (TUI and Desktop GUI) now ask for optional max input tokens and max output tokens, save them on the model entry, and then ask for the default thinking level for each newly added model that supports thinking.
+
+### Fixed
+- **Intermittent "host not found" refresh failures:** model endpoint requests retry transient network errors (DNS, socket, connection refused) twice with short delays inside the existing timeout. Failed refreshes keep the last-fetched models for the same source and connection instead of dropping them; an unreadable credential identity no longer drops cached models.
+- **Models missing from the OpenCode model picker:** provider/model injection is hardened so one model failure cannot hide other models. A failed ownership probe now always restores injections and schedules a reload retry, and refresh forces a model reload when injections are incomplete.
+
+### Changed
+- **UI busy state is scoped per button/action/model/provider:** refreshing one provider, reloading a provider, saving one model's thinking/limits, switching an account or adding models no longer locks every control in the TUI dialog or Desktop panel. Only the running action's own button is disabled.
+
 ## [1.5.1] - 2026-12-20
 
 ### Added

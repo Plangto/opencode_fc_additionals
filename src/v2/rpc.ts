@@ -212,6 +212,46 @@ const modelLimitValues = {
   additionalProperties: false,
 } as const
 
+const addModelLimitValues = {
+  type: "object",
+  properties: {
+    input: { type: "integer", minimum: 1, maximum: 100000000 },
+    output: { type: "integer", minimum: 1, maximum: 100000000 },
+  },
+  additionalProperties: false,
+} as const
+
+export const SESSION_CONTEXT_ERROR_CODES = ["invalid", "config_error", "cancelled"] as const
+
+const sessionContextInfoSchema = {
+  type: "object",
+  properties: {
+    sessionID: { type: "string" },
+    providerID: { type: "string" },
+    modelID: { type: "string" },
+    context: { type: "integer", minimum: 1000, maximum: 100000000 },
+    defaultContext: { type: "integer", minimum: 1, maximum: 100000000 },
+  },
+  required: ["sessionID"],
+  additionalProperties: false,
+} as const
+
+const setSessionContextOutput = {
+  type: "object",
+  properties: {
+    ok: { type: "boolean" },
+    code: { type: "string", enum: SESSION_CONTEXT_ERROR_CODES },
+    message: { type: "string" },
+    sessionID: { type: "string" },
+    providerID: { type: "string" },
+    modelID: { type: "string" },
+    context: { type: "integer", minimum: 1000, maximum: 100000000 },
+    defaultContext: { type: "integer", minimum: 1, maximum: 100000000 },
+  },
+  required: ["ok", "message"],
+  additionalProperties: false,
+} as const
+
 const setModelLimitOutput = {
   type: "object",
   properties: {
@@ -275,11 +315,35 @@ export const DynamicProvidersRpc = {
           providerID,
           modelIDs: { ...strings, minItems: 1, maxItems: 256 },
           type: modelType,
+          limit: addModelLimitValues,
         },
         required: ["providerID", "modelIDs"],
         additionalProperties: false,
       },
       output: addModelOutput,
+    },
+    getSessionContext: {
+      input: {
+        type: "object",
+        properties: {
+          sessionID: { type: "string", minLength: 1, maxLength: 256 },
+        },
+        required: ["sessionID"],
+        additionalProperties: false,
+      },
+      output: sessionContextInfoSchema,
+    },
+    setSessionContext: {
+      input: {
+        type: "object",
+        properties: {
+          sessionID: { type: "string", minLength: 1, maxLength: 256 },
+          context: { type: "integer", minimum: 0, maximum: 100000000 },
+        },
+        required: ["sessionID"],
+        additionalProperties: false,
+      },
+      output: setSessionContextOutput,
     },
     setAutoRefresh: {
       input: {
@@ -472,6 +536,43 @@ export type AddModelResult =
   | {
       readonly ok: false
       readonly code: AddModelErrorCode
+      readonly message: string
+    }
+
+export type AddModelLimit = {
+  readonly input?: number
+  readonly output?: number
+}
+
+export type SessionContextErrorCode = (typeof SESSION_CONTEXT_ERROR_CODES)[number]
+
+export type SessionContextInfo = {
+  readonly sessionID: string
+  readonly providerID?: string
+  readonly modelID?: string
+  readonly context?: number
+  readonly defaultContext?: number
+}
+
+export type SetSessionContextInput = {
+  readonly sessionID: string
+  /** Chosen context window in tokens; omit or 0 to reset to the model default. */
+  readonly context?: number
+}
+
+export type SetSessionContextResult =
+  | {
+      readonly ok: true
+      readonly message: string
+      readonly sessionID: string
+      readonly providerID?: string
+      readonly modelID?: string
+      readonly context?: number
+      readonly defaultContext?: number
+    }
+  | {
+      readonly ok: false
+      readonly code: SessionContextErrorCode
       readonly message: string
     }
 
@@ -757,4 +858,29 @@ export function isSetModelLimitResult(value: unknown): value is SetModelLimitRes
     )
   }
   return value.ok === false && typeof value.code === "string" && (MODEL_LIMIT_ERROR_CODES as readonly string[]).includes(value.code)
+}
+
+export function isSessionContextInfo(value: unknown): value is SessionContextInfo {
+  return (
+    isRecord(value) &&
+    typeof value.sessionID === "string" &&
+    optional(value.providerID, (v) => typeof v === "string") &&
+    optional(value.modelID, (v) => typeof v === "string") &&
+    optional(value.context, (v) => typeof v === "number" && Number.isInteger(v) && v >= 1000) &&
+    optional(value.defaultContext, (v) => typeof v === "number" && Number.isInteger(v) && v >= 1)
+  )
+}
+
+export function isSetSessionContextResult(value: unknown): value is SetSessionContextResult {
+  if (!isRecord(value) || typeof value.message !== "string") return false
+  if (value.ok === true) {
+    return (
+      typeof value.sessionID === "string" &&
+      optional(value.providerID, (v) => typeof v === "string") &&
+      optional(value.modelID, (v) => typeof v === "string") &&
+      optional(value.context, (v) => typeof v === "number" && Number.isInteger(v) && v >= 1000) &&
+      optional(value.defaultContext, (v) => typeof v === "number" && Number.isInteger(v) && v >= 1)
+    )
+  }
+  return value.ok === false && typeof value.code === "string" && (SESSION_CONTEXT_ERROR_CODES as readonly string[]).includes(value.code)
 }

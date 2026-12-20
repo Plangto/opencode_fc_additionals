@@ -1,5 +1,6 @@
 import { errorMessage, MODEL_TYPES, rpcApi, type Context, type ModelType, type ProvidersApi } from "./client.js"
-import type { AddModelResult, AddProviderResult, RefreshResult } from "./rpc.js"
+import type { AddModelResult, AddProviderResult, ModelDetail, RefreshResult, SetSessionContextResult } from "./rpc.js"
+import { SESSION_CONTEXT_MIN, formatTokens, parseTokenCount } from "./session-context.js"
 
 /** User-facing wizard flows (prompts, selects, toasts). No filesystem or JSX here. */
 
@@ -187,10 +188,43 @@ export async function runAddModel(ctx: Context, providerID?: string): Promise<bo
   })
   if (type === undefined) return bail("Add model cancelled.")
 
+  const inputRaw = await ctx.ui.dialog.prompt({
+    title: "Max input tokens (optional)",
+    description: "Maximum input/context tokens for these models. Leave empty to use models.dev metadata (or 128k default).",
+    placeholder: "e.g. 128000 (empty = default)",
+  })
+  if (inputRaw === undefined) return bail("Add model cancelled.")
+  const parsedInput = parseTokenCount(inputRaw)
+  if (parsedInput === null || (parsedInput !== undefined && parsedInput < 1)) {
+    ctx.ui.toast.show({ message: "Invalid max input tokens. Enter a whole number (e.g. 128000 or 128k).", variant: "error" })
+    return false
+  }
+
+  const outputRaw = await ctx.ui.dialog.prompt({
+    title: "Max output tokens (optional)",
+    description: "Maximum output tokens for these models. Leave empty to use models.dev metadata (or 4096 default).",
+    placeholder: "e.g. 8192 (empty = default)",
+  })
+  if (outputRaw === undefined) return bail("Add model cancelled.")
+  const parsedOutput = parseTokenCount(outputRaw)
+  if (parsedOutput === null || (parsedOutput !== undefined && parsedOutput < 1)) {
+    ctx.ui.toast.show({ message: "Invalid max output tokens. Enter a whole number (e.g. 8192 or 8k).", variant: "error" })
+    return false
+  }
+  const limit = {
+    ...(parsedInput !== undefined ? { input: parsedInput } : {}),
+    ...(parsedOutput !== undefined ? { output: parsedOutput } : {}),
+  }
+
   ctx.ui.toast.show({ message: `Adding ${modelIDs.length} model(s) to ${selected}...`, variant: "info" })
   let result: AddModelResult
   try {
-    result = await client.addModel({ providerID: selected, modelIDs, type })
+    result = await client.addModel({
+      providerID: selected,
+      modelIDs,
+      type,
+      ...(Object.keys(limit).length > 0 ? { limit } : {}),
+    })
   } catch (error) {
     ctx.ui.toast.show({ title: "Add model failed", message: errorMessage(error), variant: "error" })
     return false
@@ -201,5 +235,117 @@ export async function runAddModel(ctx: Context, providerID?: string): Promise<bo
     return false
   }
   ctx.ui.toast.show({ message: result.message, variant: result.discoveryKept ? "success" : "warning", duration: 8000 })
+  await askAddedModelThinking(ctx, client, selected, result.added)
+  return true
+}
+
+/** Asks for the default thinking level of each newly added model that supports thinking. */
+async function askAddedModelThinking(
+  ctx: Context,
+  client: ProvidersApi,
+  providerID: string,
+  added: readonly string[],
+): Promise<void> {
+  if (added.length === 0) return
+  let providers: Awaited<ReturnType<ProvidersApi["status"]>>
+  try {
+    providers = await client.status()
+  } catch {
+    return
+  }
+  const provider = providers.find((entry) => entry.id === providerID)
+  if (!provider) return
+  for (const modelID of added) {
+    const detail = (provider.modelDetails ?? []).find((entry): entry is ModelDetail => entry.id === modelID)
+    const support = detail?.thinking
+    if (!support) continue
+    const options: Array<{ readonly title: string; readonly value: string; readonly description: string }> = [
+      { title: "Use model default (leave unset)", value: "", description: "Keep the model's normal thinking behavior" },
+    ]
+    const canDisable = support.toggle || support.efforts.includes("none") || support.efforts.length === 0
+    if (canDisable) options.push({ title: "Default thinking: off", value: "off", description: "New chats disable reasoning for this model" })
+    const levels = support.efforts.filter((effort) => effort !== "none")
+    for (const effort of levels) {
+      options.push({ title: `Default thinking: ${effort}`, value: `on:${effort}`, description: `New chats use reasoning effort ${effort}` })
+    }
+    if (levels.length === 0 && support.toggle) options.push({ title: "Default thinking: on", value: "on", description: "New chats enable reasoning for this model" })
+    if (options.length <= 1) continue
+    const pick = await ctx.ui.dialog.select<string>({
+      title: `Default thinking - ${providerID}/${modelID}`,
+      options,
+    })
+    if (pick === undefined || pick === "") continue
+    try {
+      const res = await client.setModelThinking({
+        providerID,
+        modelID,
+        enabled: pick !== "off",
+        ...(pick.startsWith("on:") ? { effort: pick.slice(3) } : {}),
+      })
+      if (!res.ok) ctx.ui.toast.show({ title: "Thinking not saved", message: res.message, variant: "warning", duration: 6000 })
+    } catch (error) {
+      ctx.ui.toast.show({ title: "Thinking not saved", message: errorMessage(error), variant: "warning", duration: 6000 })
+    }
+  }
+}
+
+/** Sets, changes or resets the context window limit of the current session. */
+export async function runSessionContext(ctx: Context, sessionID?: string): Promise<boolean> {
+  const route = ctx.ui.router?.current?.()
+  const sid = sessionID ?? (route?.type === "session" ? route.sessionID : undefined)
+  if (!sid) {
+    ctx.ui.toast.show({ message: "Open a session first, then set its context limit.", variant: "warning", duration: 6000 })
+    return false
+  }
+  const client = api(ctx)
+  let current: Awaited<ReturnType<ProvidersApi["getSessionContext"]>>
+  try {
+    current = await client.getSessionContext({ sessionID: sid })
+  } catch (error) {
+    ctx.ui.toast.show({ title: "Session context failed", message: errorMessage(error), variant: "error" })
+    return false
+  }
+  const currentText =
+    current.context !== undefined
+      ? `${formatTokens(current.context)} tokens`
+      : current.defaultContext !== undefined
+        ? `model default (${formatTokens(current.defaultContext)} tokens)`
+        : "model default"
+  const raw = await ctx.ui.dialog.prompt({
+    title: "Session context limit",
+    description: `Max context tokens for this session. Current: ${currentText}. Enter 0 or leave empty to use the model default. OpenCode auto-compacts near the limit.`,
+    placeholder: "e.g. 200000, 600k, 1.2m (0 = model default)",
+    ...(current.context !== undefined ? { value: String(current.context) } : {}),
+  })
+  if (raw === undefined) {
+    ctx.ui.toast.show({ message: "Session context unchanged.", variant: "info" })
+    return false
+  }
+  const trimmed = raw.trim()
+  let context = 0
+  if (trimmed !== "" && trimmed !== "0") {
+    const parsed = parseTokenCount(trimmed)
+    if (parsed === null || parsed === undefined || parsed < SESSION_CONTEXT_MIN) {
+      ctx.ui.toast.show({
+        message: `Invalid context limit. Enter a whole number of at least ${SESSION_CONTEXT_MIN} tokens (e.g. 200000 or 600k), or 0 for the model default.`,
+        variant: "error",
+        duration: 6000,
+      })
+      return false
+    }
+    context = parsed
+  }
+  let result: SetSessionContextResult
+  try {
+    result = await client.setSessionContext({ sessionID: sid, context })
+  } catch (error) {
+    ctx.ui.toast.show({ title: "Session context failed", message: errorMessage(error), variant: "error" })
+    return false
+  }
+  if (!result.ok) {
+    ctx.ui.toast.show({ title: "Session context not changed", message: result.message, variant: "error", duration: 8000 })
+    return false
+  }
+  ctx.ui.toast.show({ message: result.message, variant: "success", duration: 6000 })
   return true
 }

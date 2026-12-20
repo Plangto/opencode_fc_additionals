@@ -3,7 +3,7 @@ import type { JSX } from "@opentui/solid"
 import { jsx } from "@opentui/solid/jsx-runtime"
 import { createSignal } from "solid-js"
 import { errorMessage, rpcApi, type Context, type ProvidersApi } from "./client.js"
-import { runAddModel, runAddProvider } from "./flows.js"
+import { runAddModel, runAddProvider, runSessionContext } from "./flows.js"
 import type { ModelDetail, ProviderStatus } from "./rpc.js"
 
 /**
@@ -26,6 +26,7 @@ type ActionID = "add-model" | "auto" | "reload" | "back"
 export type Row =
   | { readonly kind: "add-provider" }
   | { readonly kind: "refresh-all" }
+  | { readonly kind: "session-context" }
   | { readonly kind: "provider"; readonly id: string }
   | { readonly kind: "action"; readonly id: ActionID }
   | { readonly kind: "model"; readonly id: string }
@@ -48,7 +49,10 @@ export interface ProvidersModel {
   readonly selectedModel: () => string | undefined
   readonly cursor: () => number
   readonly rows: () => readonly Row[]
+  /** First active action key, or undefined when idle (kept for existing callers). */
   readonly busy: () => string | undefined
+  /** Whether one specific action/button key is currently running. */
+  readonly isBusy: (key: string) => boolean
   readonly loaded: () => boolean
   readonly selectedProvider: () => ProviderStatus | undefined
   readonly selectedModelDetail: () => ModelDetail | undefined
@@ -63,6 +67,7 @@ export interface ProvidersModel {
   readonly refreshAll: () => Promise<void>
   readonly addProvider: () => Promise<void>
   readonly addModels: () => Promise<void>
+  readonly changeSessionContext: () => Promise<void>
   readonly openThinking: (modelID: string) => void
   readonly setThinking: (enabled: boolean, effort?: string) => Promise<void>
   readonly bindKeys: () => void
@@ -86,8 +91,26 @@ export function createProvidersModel(ctx: Context, options: ProvidersModelOption
   const [selected, setSelected] = createSignal<string | undefined>(options.select)
   const [selectedModel, setSelectedModel] = createSignal<string | undefined>()
   const [cursor, setCursor] = createSignal(0)
-  const [busy, setBusy] = createSignal<string | undefined>()
+  const [busyKeys, setBusyKeys] = createSignal<ReadonlySet<string>>(new Set())
   const [loaded, setLoaded] = createSignal(false)
+  const isBusy = (key: string): boolean => busyKeys().has(key)
+  const busy = (): string | undefined => {
+    const first = busyKeys().values().next()
+    return first.done ? undefined : first.value
+  }
+  function begin(key: string): boolean {
+    if (busyKeys().has(key)) return false
+    setBusyKeys((current) => new Set(current).add(key))
+    return true
+  }
+  function end(key: string): void {
+    setBusyKeys((current) => {
+      if (!current.has(key)) return current
+      const next = new Set(current)
+      next.delete(key)
+      return next
+    })
+  }
 
   const toast = ctx.ui.toast.show.bind(ctx.ui.toast)
   const toastError = (title: string, error: unknown) => toast({ title, message: errorMessage(error), variant: "error" })
@@ -115,6 +138,7 @@ export function createProvidersModel(ctx: Context, options: ProvidersModelOption
         { kind: "add-provider" },
         { kind: "refresh-all" },
         ...providers().map((provider) => ({ kind: "provider" as const, id: provider.id })),
+        { kind: "session-context" },
       ]
     }
     if (view() === "detail") {
@@ -223,14 +247,6 @@ export function createProvidersModel(ctx: Context, options: ProvidersModelOption
   function activate(index: number): void {
     const row = rows()[index]
     if (row === undefined) return
-    if (row.kind === "add-provider") {
-      void addProvider()
-      return
-    }
-    if (row.kind === "refresh-all") {
-      void refreshAll()
-      return
-    }
     if (row.kind === "provider") {
       open(row.id)
       return
@@ -239,20 +255,41 @@ export function createProvidersModel(ctx: Context, options: ProvidersModelOption
       openThinking(row.id)
       return
     }
-    if (row.kind === "thinking") {
-      if (busy() !== undefined) return
-      void setThinking(row.id === "on", row.effort)
-      return
-    }
     if (row.kind === "thinking-back") {
       back()
       return
     }
-    if (busy() !== undefined) return
-    if (row.id === "add-model") void addModels()
-    else if (row.id === "auto") void toggleAutoRefresh()
-    else if (row.id === "reload") void reloadProvider()
-    else back()
+    if (row.kind === "add-provider") {
+      if (!isBusy("add-provider")) void addProvider()
+      return
+    }
+    if (row.kind === "refresh-all") {
+      if (!isBusy("refresh-all")) void refreshAll()
+      return
+    }
+    if (row.kind === "session-context") {
+      if (!isBusy("session-context")) void changeSessionContext()
+      return
+    }
+    if (row.kind === "thinking") {
+      const key = `thinking:${selected() ?? ""}:${selectedModel() ?? ""}`
+      if (isBusy(key)) return
+      void setThinking(row.id === "on", row.effort)
+      return
+    }
+    if (row.kind !== "action") return
+    if (row.id === "back") {
+      back()
+      return
+    }
+    const providerID = selected() ?? ""
+    if (row.id === "add-model") {
+      if (!isBusy(`add-model:${providerID}`)) void addModels()
+    } else if (row.id === "auto") {
+      if (!isBusy(`auto:${providerID}`)) void toggleAutoRefresh()
+    } else if (row.id === "reload") {
+      if (!isBusy(`reload:${providerID}`)) void reloadProvider()
+    }
   }
 
   async function addProvider(): Promise<void> {
@@ -269,11 +306,20 @@ export function createProvidersModel(ctx: Context, options: ProvidersModelOption
     options.onReopen?.(id)
   }
 
+  async function changeSessionContext(): Promise<void> {
+    const route = ctx.ui.router?.current?.()
+    const sessionID = route?.type === "session" ? route.sessionID : undefined
+    close()
+    await runSessionContext(ctx, sessionID)
+    options.onReopen?.()
+  }
+
   async function toggleAutoRefresh(): Promise<void> {
     const provider = selectedProvider()
     if (provider === undefined) return
+    const key = `auto:${provider.id}`
+    if (!begin(key)) return
     const enabled = provider.autoRefresh !== true
-    setBusy("auto")
     try {
       const result = await api.setAutoRefresh({ providerID: provider.id, enabled })
       if (!result.ok) {
@@ -285,14 +331,15 @@ export function createProvidersModel(ctx: Context, options: ProvidersModelOption
     } catch (error) {
       toastError("Auto refresh failed", error)
     } finally {
-      setBusy(undefined)
+      end(key)
     }
   }
 
   async function reloadProvider(): Promise<void> {
     const id = selected()
     if (id === undefined) return
-    setBusy("reload")
+    const key = `reload:${id}`
+    if (!begin(key)) return
     try {
       const result = await api.refresh({ providerID: id })
       if (result.cancelled) {
@@ -311,12 +358,13 @@ export function createProvidersModel(ctx: Context, options: ProvidersModelOption
     } catch (error) {
       toastError("Reload failed", error)
     } finally {
-      setBusy(undefined)
+      end(key)
     }
   }
 
   async function refreshAll(): Promise<void> {
-    setBusy("refresh-all")
+    const key = "refresh-all"
+    if (!begin(key)) return
     try {
       const result = await api.refresh({})
       if (result.cancelled) {
@@ -339,7 +387,7 @@ export function createProvidersModel(ctx: Context, options: ProvidersModelOption
     } catch (error) {
       toastError("Refresh failed", error)
     } finally {
-      setBusy(undefined)
+      end(key)
     }
   }
 
@@ -347,8 +395,8 @@ export function createProvidersModel(ctx: Context, options: ProvidersModelOption
     const provider = selectedProvider()
     const detail = selectedModelDetail()
     if (provider === undefined || detail === undefined) return
-    if (busy() !== undefined) return
-    setBusy("thinking")
+    const key = `thinking:${provider.id}:${detail.id}`
+    if (!begin(key)) return
     try {
       const result = await api.setModelThinking({
         providerID: provider.id,
@@ -375,7 +423,7 @@ export function createProvidersModel(ctx: Context, options: ProvidersModelOption
     } catch (error) {
       toastError("Thinking failed", error)
     } finally {
-      setBusy(undefined)
+      end(key)
     }
   }
 
@@ -393,6 +441,7 @@ export function createProvidersModel(ctx: Context, options: ProvidersModelOption
           { bind: "a", title: "Add provider", group: "opencode_fc_additionals", enabled: () => view() !== "thinking", run: () => void addProvider() },
           { bind: "m", title: "Add model IDs", group: "opencode_fc_additionals", enabled: () => view() === "detail", run: () => void addModels() },
           { bind: "t", title: "Toggle 5h auto refresh", group: "opencode_fc_additionals", enabled: () => view() === "detail", run: () => void toggleAutoRefresh() },
+          { bind: "c", title: "Session context limit", group: "opencode_fc_additionals", enabled: () => view() === "list", run: () => void changeSessionContext() },
           {
             bind: "r",
             title: "Refresh",
@@ -423,6 +472,7 @@ export function createProvidersModel(ctx: Context, options: ProvidersModelOption
     cursor,
     rows,
     busy,
+    isBusy,
     loaded,
     selectedProvider,
     selectedModelDetail,
@@ -437,6 +487,7 @@ export function createProvidersModel(ctx: Context, options: ProvidersModelOption
     refreshAll,
     addProvider,
     addModels,
+    changeSessionContext,
     openThinking,
     setThinking,
     bindKeys,
@@ -572,23 +623,30 @@ function rowEl(
 }
 
 function actionLabel(model: ProvidersModel, id: ActionID): string {
-  if (id === "add-model") return "+ Add model IDs…"
+  const providerID = model.selected() ?? ""
+  if (id === "add-model") return `+ Add model IDs…${model.isBusy(`add-model:${providerID}`) ? " …" : ""}`
   if (id === "auto") {
     const on = model.selectedProvider()?.autoRefresh === true
-    return `Auto refresh (5h): ${on ? "ON" : "OFF"}${model.busy() === "auto" ? " …" : ""}`
+    return `Auto refresh (5h): ${on ? "ON" : "OFF"}${model.isBusy(`auto:${providerID}`) ? " …" : ""}`
   }
-  if (id === "reload") return `Reload models${model.busy() === "reload" ? " …" : ""}`
+  if (id === "reload") return `Reload models${model.isBusy(`reload:${providerID}`) ? " …" : ""}`
   return "← Back"
 }
 
 function listRowView(ctx: Context, model: ProvidersModel, row: Row): RowView {
   if (row.kind === "add-provider") {
-    return { label: "+ Add provider…", detail: "OpenAI-compatible or Anthropic Messages" }
+    return { label: `+ Add provider…${model.isBusy("add-provider") ? " …" : ""}`, detail: "OpenAI-compatible or Anthropic Messages" }
   }
   if (row.kind === "refresh-all") {
     return {
-      label: `Refresh all providers${model.busy() === "refresh-all" ? " …" : ""}`,
+      label: `Refresh all providers${model.isBusy("refresh-all") ? " …" : ""}`,
       detail: "Re-discover models from every configured provider",
+    }
+  }
+  if (row.kind === "session-context") {
+    return {
+      label: `Session context limit…${model.isBusy("session-context") ? " …" : ""}`,
+      detail: "Max context tokens for this session; auto-compacts near the limit",
     }
   }
   if (row.kind === "provider") {
@@ -791,7 +849,7 @@ function thinkingEl(ctx: Context, model: ProvidersModel): JSX.Element {
 function footerHint(view: ProvidersView): string {
   if (view === "thinking") return "enter save default · ← back · esc close"
   if (view === "detail") return "enter select model · m add model IDs · t auto refresh (5h) · r reload provider · ← back · esc close"
-  return "enter open · a add provider · r refresh all · esc close"
+  return "enter open · a add provider · r refresh all · c session context · esc close"
 }
 
 function providersApp(ctx: Context, select?: string): JSX.Element {

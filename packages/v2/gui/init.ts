@@ -57,6 +57,39 @@ interface ActionResult {
   readonly code?: string
 }
 
+interface SessionContextInfo {
+  readonly sessionID: string
+  readonly providerID?: string
+  readonly modelID?: string
+  readonly context?: number
+  readonly defaultContext?: number
+}
+
+interface SessionContextState {
+  readonly loading: boolean
+  readonly context?: number
+  readonly defaultContext?: number
+  readonly modelID?: string
+}
+
+function parseContextInput(raw: string): number | null {
+  const text = raw.trim().replaceAll(/[,_\s]/g, "")
+  if (text.length === 0) return 0
+  const match = /^(\d+(?:\.\d+)?)([km])?$/i.exec(text)
+  if (!match) return null
+  const unit = match[2]?.toLowerCase()
+  const tokens = Math.round(Number(match[1]) * (unit === "k" ? 1000 : unit === "m" ? 1000000 : 1))
+  if (!Number.isFinite(tokens) || tokens < 0 || tokens > 100_000_000) return null
+  if (tokens !== 0 && tokens < 1000) return null
+  return tokens
+}
+
+function formatTokenCount(tokens: number): string {
+  if (tokens >= 1_000_000) return `${Number((tokens / 1_000_000).toFixed(2))}M`
+  if (tokens >= 1_000) return `${Number((tokens / 1_000).toFixed(1))}k`
+  return String(tokens)
+}
+
 function errorText(error: unknown): string {
   if (typeof error === "object" && error !== null && typeof (error as { message?: unknown }).message === "string") {
     return (error as { message: string }).message
@@ -77,11 +110,28 @@ export default plugin.defineWindow((ctx) => {
   let selected: string | null = selectedMemory.Get() || null
   let loading = true
   let error = ""
-  let busy = ""
+  const busyKeys = new Set<string>()
+  const sessionContexts = new Map<string, SessionContextState>()
+  const sessionContextLoading = new Set<string>()
   const changed = ctx.CreateSignal()
 
   function touch(): void {
     changed.Fire()
+  }
+
+  function isBusy(key: string): boolean {
+    return busyKeys.has(key)
+  }
+
+  function begin(key: string): boolean {
+    if (busyKeys.has(key)) return false
+    busyKeys.add(key)
+    touch()
+    return true
+  }
+
+  function end(key: string): void {
+    if (busyKeys.delete(key)) touch()
   }
 
   function selectProvider(providerID: string | null): void {
@@ -140,9 +190,8 @@ export default plugin.defineWindow((ctx) => {
   }
 
   function startRefresh(providerID?: string): void {
-    if (busy) return
-    busy = providerID ? `refresh:${providerID}` : "refresh-all"
-    touch()
+    const key = providerID ? `refresh:${providerID}` : "refresh-all"
+    if (!begin(key)) return
     task.spawn(async () => {
       try {
         const res = await callRpc<RefreshResult>("refresh", providerID ? { providerID } : {})
@@ -162,16 +211,14 @@ export default plugin.defineWindow((ctx) => {
       } catch (cause) {
         Toast.Error("Providers+ refresh failed", errorText(cause))
       } finally {
-        busy = ""
-        touch()
+        end(key)
       }
     })
   }
 
   function addProviderFlow(): void {
-    if (busy) return
+    if (isBusy("add-provider")) return
     task.spawn(async () => {
-      let label = "add-provider"
       try {
         const providerID = (await Dialog.PromptAsync({
           title: "Add provider — Provider ID",
@@ -215,8 +262,7 @@ export default plugin.defineWindow((ctx) => {
         })
         if (!apiStyle) return
 
-        busy = label
-        touch()
+        if (!begin("add-provider")) return
         const input: Record<string, unknown> = {
           providerID,
           baseURL,
@@ -235,18 +281,15 @@ export default plugin.defineWindow((ctx) => {
       } catch (cause) {
         Toast.Error("Provider not added", errorText(cause))
       } finally {
-        if (busy === label) {
-          busy = ""
-          touch()
-        }
+        end("add-provider")
       }
     })
   }
 
   function addModelsFlow(provider: ProviderStatus): void {
-    if (busy) return
+    const key = `add-model:${provider.id}`
+    if (isBusy(key)) return
     task.spawn(async () => {
-      let label = `add-model:${provider.id}`
       try {
         const raw = await Dialog.PromptAsync({
           title: `Add model IDs — ${provider.id}`,
@@ -271,35 +314,108 @@ export default plugin.defineWindow((ctx) => {
         })
         if (!type) return
 
-        busy = label
-        touch()
+        const inputRaw = await Dialog.PromptAsync({
+          title: "Max input tokens (optional)",
+          body: "Maximum input/context tokens for these models. Leave empty to use models.dev metadata (or 128k default).",
+          placeholder: "e.g. 128000 or 128k (empty = default)",
+          confirmLabel: "Next",
+        })
+        if (inputRaw === null) return
+        const parsedInput = parseContextInput(inputRaw)
+        if (parsedInput === null || (parsedInput !== 0 && inputRaw.trim() !== "" && parsedInput < 1)) {
+          Toast.Error("Models not added", "Invalid max input tokens. Enter a whole number (e.g. 128000 or 128k).")
+          return
+        }
+        const maxInput = inputRaw.trim() === "" || parsedInput === 0 ? undefined : parsedInput
+
+        const outputRaw = await Dialog.PromptAsync({
+          title: "Max output tokens (optional)",
+          body: "Maximum output tokens for these models. Leave empty to use models.dev metadata (or 4096 default).",
+          placeholder: "e.g. 8192 or 8k (empty = default)",
+          confirmLabel: "Next",
+        })
+        if (outputRaw === null) return
+        const parsedOutput = parseContextInput(outputRaw)
+        if (parsedOutput === null || (parsedOutput !== 0 && outputRaw.trim() !== "" && parsedOutput < 1)) {
+          Toast.Error("Models not added", "Invalid max output tokens. Enter a whole number (e.g. 8192 or 8k).")
+          return
+        }
+        const maxOutput = outputRaw.trim() === "" || parsedOutput === 0 ? undefined : parsedOutput
+        const limit = {
+          ...(maxInput !== undefined ? { input: maxInput } : {}),
+          ...(maxOutput !== undefined ? { output: maxOutput } : {}),
+        }
+
+        if (!begin(key)) return
         const res = await callRpc<ActionResult & { readonly added?: readonly string[] }>("addModel", {
           providerID: provider.id,
           modelIDs,
           type,
+          ...(Object.keys(limit).length > 0 ? { limit } : {}),
         })
         if (res?.ok) {
           Toast.Success("Models added", res.message ?? `Added ${modelIDs.length} model(s).`)
           await loadStatus()
+          await askAddedModelThinking(provider.id, res.added ?? [])
         } else {
           Toast.Error("Models not added", res?.message ?? "Request failed.")
         }
       } catch (cause) {
         Toast.Error("Models not added", errorText(cause))
       } finally {
-        if (busy === label) {
-          busy = ""
-          touch()
-        }
+        end(key)
       }
     })
   }
 
+  async function askAddedModelThinking(providerID: string, added: readonly string[]): Promise<void> {
+    if (added.length === 0) return
+    const provider = providers.find((entry) => entry.id === providerID)
+    if (!provider) return
+    for (const modelID of added) {
+      const detail = (provider.modelDetails ?? []).find((entry) => entry.id === modelID)
+      const support = detail?.thinking
+      if (!detail || !support) continue
+      const options: DialogSelectOption[] = [
+        { value: "", label: "Use model default (leave unset)", description: "Keep the model's normal thinking behavior" },
+      ]
+      const allEfforts = support.efforts ?? []
+      const efforts = allEfforts.filter((effort) => effort !== "none")
+      for (const effort of efforts) {
+        options.push({ value: `on:${effort}`, label: `Default thinking: ${effort}`, description: `New chats use reasoning effort ${effort}` })
+      }
+      if (efforts.length === 0 && support.toggle) {
+        options.push({ value: "on", label: "Default thinking: on", description: "New chats turn thinking on" })
+      }
+      if (support.toggle || allEfforts.includes("none") || efforts.length === 0) {
+        options.push({ value: "off", label: "Default thinking: off", description: "New chats turn thinking off" })
+      }
+      if (options.length <= 1) continue
+      const pick = await Dialog.SelectAsync({
+        title: `Default thinking - ${providerID}/${modelID}`,
+        body: "Choose the default thinking level for new chats, or keep the model default.",
+        options,
+      })
+      if (pick === null || pick === undefined || pick === "") continue
+      const input: Record<string, unknown> = { providerID, modelID, enabled: pick !== "off" }
+      if (pick.startsWith("on:")) input.effort = pick.slice(3)
+      try {
+        const res = await callRpc<ActionResult>("setModelThinking", input)
+        if (res?.ok) {
+          Toast.Success("Default thinking saved", res.message ?? "")
+          await loadStatus()
+        } else {
+          Toast.Error("Default thinking not saved", res?.message ?? "Request failed.")
+        }
+      } catch (cause) {
+        Toast.Error("Default thinking not saved", errorText(cause))
+      }
+    }
+  }
+
   function toggleAutoRefresh(provider: ProviderStatus, enabled: boolean): void {
-    if (busy) return
-    const label = `auto:${provider.id}`
-    busy = label
-    touch()
+    const key = `auto:${provider.id}`
+    if (!begin(key)) return
     task.spawn(async () => {
       try {
         const res = await callRpc<ActionResult>("setAutoRefresh", { providerID: provider.id, enabled })
@@ -309,10 +425,7 @@ export default plugin.defineWindow((ctx) => {
       } catch (cause) {
         Toast.Error("Auto refresh not saved", errorText(cause))
       } finally {
-        if (busy === label) {
-          busy = ""
-          touch()
-        }
+        end(key)
       }
     })
   }
@@ -325,14 +438,14 @@ export default plugin.defineWindow((ctx) => {
   }
 
   function pickThinking(provider: ProviderStatus, model: ModelDetail): void {
-    if (busy) return
+    const key = `thinking:${provider.id}:${model.id}`
+    if (isBusy(key)) return
     const support = model.thinking
     if (!support) {
       Toast.Info("Default thinking", `Model '${model.id}' has no thinking levels.`)
       return
     }
     task.spawn(async () => {
-      let label = `thinking:${provider.id}:${model.id}`
       try {
         const options: DialogSelectOption[] = []
         const allEfforts = support.efforts ?? []
@@ -368,8 +481,7 @@ export default plugin.defineWindow((ctx) => {
 
         const input: Record<string, unknown> = { providerID: provider.id, modelID: model.id, enabled: pick !== "off" }
         if (pick.startsWith("on:")) input.effort = pick.slice(3)
-        busy = label
-        touch()
+        if (!begin(key)) return
         const res = await callRpc<ActionResult>("setModelThinking", input)
         if (res?.ok) {
           Toast.Success("Default thinking saved", res.message ?? "")
@@ -380,10 +492,7 @@ export default plugin.defineWindow((ctx) => {
       } catch (cause) {
         Toast.Error("Default thinking not saved", errorText(cause))
       } finally {
-        if (busy === label) {
-          busy = ""
-          touch()
-        }
+        end(key)
       }
     })
   }
@@ -405,9 +514,8 @@ export default plugin.defineWindow((ctx) => {
       Toast.Error("Setting not saved", "Enter a whole number (0 for default).")
       return
     }
-    const busyLabel = `limit:${provider.id}:${model.id}`
-    busy = busyLabel
-    touch()
+    const key = `limit:${provider.id}:${model.id}`
+    if (!begin(key)) return
     try {
       const res = await callRpc<ActionResult>("setModelLimit", {
         providerID: provider.id,
@@ -420,15 +528,11 @@ export default plugin.defineWindow((ctx) => {
     } catch (cause) {
       Toast.Error("Setting not saved", errorText(cause))
     } finally {
-      if (busy === busyLabel) {
-        busy = ""
-        touch()
-      }
+      end(key)
     }
   }
 
   function openModelSettings(provider: ProviderStatus, model: ModelDetail): void {
-    if (busy) return
     task.spawn(async () => {
       try {
         const options: DialogSelectOption[] = [
@@ -473,9 +577,9 @@ export default plugin.defineWindow((ctx) => {
   }
 
   function addAccountFlow(provider: ProviderStatus): void {
-    if (busy) return
+    const key = `add-account:${provider.id}`
+    if (isBusy(key)) return
     task.spawn(async () => {
-      let label = `add-account:${provider.id}`
       try {
         const accountLabel = (await Dialog.PromptAsync({
           title: `Add account — ${provider.id}`,
@@ -494,8 +598,7 @@ export default plugin.defineWindow((ctx) => {
         })
         if (!apiKeyRaw || !apiKeyRaw.trim()) return
 
-        busy = label
-        touch()
+        if (!begin(key)) return
         const res = await callRpc<ActionResult>("addAccount", {
           providerID: provider.id,
           label: accountLabel,
@@ -507,19 +610,14 @@ export default plugin.defineWindow((ctx) => {
       } catch (cause) {
         Toast.Error("Account not added", errorText(cause))
       } finally {
-        if (busy === label) {
-          busy = ""
-          touch()
-        }
+        end(key)
       }
     })
   }
 
   function switchAccount(provider: ProviderStatus, account: ProviderAccount): void {
-    if (busy || account.active) return
-    const label = `switch-account:${provider.id}:${account.id}`
-    busy = label
-    touch()
+    const key = `switch-account:${provider.id}:${account.id}`
+    if (account.active || !begin(key)) return
     task.spawn(async () => {
       try {
         const res = await callRpc<ActionResult>("switchAccount", { providerID: provider.id, accountID: account.id })
@@ -529,18 +627,15 @@ export default plugin.defineWindow((ctx) => {
       } catch (cause) {
         Toast.Error("Account not selected", errorText(cause))
       } finally {
-        if (busy === label) {
-          busy = ""
-          touch()
-        }
+        end(key)
       }
     })
   }
 
   function removeAccountFlow(provider: ProviderStatus, account: ProviderAccount): void {
-    if (busy) return
+    const key = `remove-account:${provider.id}:${account.id}`
+    if (isBusy(key)) return
     task.spawn(async () => {
-      let label = `remove-account:${provider.id}:${account.id}`
       try {
         const confirmed = await Dialog.ConfirmAsync({
           title: `Remove account — ${account.label}`,
@@ -549,8 +644,7 @@ export default plugin.defineWindow((ctx) => {
           destructive: true,
         })
         if (!confirmed) return
-        busy = label
-        touch()
+        if (!begin(key)) return
         const res = await callRpc<ActionResult>("removeAccount", { providerID: provider.id, accountID: account.id })
         if (res?.ok) Toast.Success("Account removed", res.message ?? `Account '${account.label}' removed.`)
         else Toast.Error("Account not removed", res?.message ?? "Request failed.")
@@ -558,18 +652,15 @@ export default plugin.defineWindow((ctx) => {
       } catch (cause) {
         Toast.Error("Account not removed", errorText(cause))
       } finally {
-        if (busy === label) {
-          busy = ""
-          touch()
-        }
+        end(key)
       }
     })
   }
 
   function removeProviderFlow(provider: ProviderStatus): void {
-    if (busy) return
+    const key = `remove-provider:${provider.id}`
+    if (isBusy(key)) return
     task.spawn(async () => {
-      let label = `remove-provider:${provider.id}`
       try {
         const confirmed = await Dialog.ConfirmAsync({
           title: `Delete provider — ${provider.id}`,
@@ -578,8 +669,7 @@ export default plugin.defineWindow((ctx) => {
           destructive: true,
         })
         if (!confirmed) return
-        busy = label
-        touch()
+        if (!begin(key)) return
         const res = await callRpc<ActionResult>("removeProvider", { providerID: provider.id })
         if (res?.ok) {
           Toast.Success("Provider deleted", res.message ?? `Provider '${provider.id}' deleted.`)
@@ -591,10 +681,70 @@ export default plugin.defineWindow((ctx) => {
       } catch (cause) {
         Toast.Error("Provider not deleted", errorText(cause))
       } finally {
-        if (busy === label) {
-          busy = ""
-          touch()
+        end(key)
+      }
+    })
+  }
+
+  function ensureSessionContext(sessionId: string): void {
+    if (!sessionId || sessionContexts.has(sessionId) || sessionContextLoading.has(sessionId)) return
+    sessionContextLoading.add(sessionId)
+    sessionContexts.set(sessionId, { loading: true })
+    task.spawn(async () => {
+      try {
+        const info = await callRpc<SessionContextInfo>("getSessionContext", { sessionID: sessionId })
+        sessionContexts.set(sessionId, {
+          loading: false,
+          ...(info.context !== undefined ? { context: info.context } : {}),
+          ...(info.defaultContext !== undefined ? { defaultContext: info.defaultContext } : {}),
+          ...(info.modelID !== undefined ? { modelID: info.modelID } : {}),
+        })
+      } catch {
+        sessionContexts.set(sessionId, { loading: false })
+      } finally {
+        sessionContextLoading.delete(sessionId)
+        touch()
+      }
+    })
+  }
+
+  function changeSessionContext(sessionId: string, fixedValue?: string): void {
+    const key = `session-context:${sessionId}`
+    if (isBusy(key)) return
+    task.spawn(async () => {
+      try {
+        let raw = fixedValue
+        if (raw === undefined) {
+          const state = sessionContexts.get(sessionId)
+          const answer = await Dialog.PromptAsync({
+            title: "Session context limit",
+            body: "Max context tokens for this session. Enter 0 or leave empty to use the model default. OpenCode auto-compacts near the limit.",
+            ...(state?.context !== undefined ? { initial: String(state.context) } : {}),
+            placeholder: "e.g. 200000, 600k, 1.2m (0 = default)",
+            confirmLabel: "Save",
+          })
+          if (answer === null) return
+          raw = answer
         }
+        const context = parseContextInput(raw)
+        if (context === null) {
+          Toast.Error("Setting not saved", "Enter a token count (e.g. 200000 or 600k), or 0 for the model default.")
+          return
+        }
+        if (!begin(key)) return
+        const res = await callRpc<ActionResult>("setSessionContext", { sessionID: sessionId, context })
+        if (res?.ok) {
+          Toast.Success("Session context updated", res.message ?? "")
+          sessionContexts.delete(sessionId)
+          ensureSessionContext(sessionId)
+          await loadStatus()
+        } else {
+          Toast.Error("Session context not changed", res?.message ?? "Request failed.")
+        }
+      } catch (cause) {
+        Toast.Error("Session context not changed", errorText(cause))
+      } finally {
+        end(key)
       }
     })
   }
@@ -602,7 +752,8 @@ export default plugin.defineWindow((ctx) => {
   function accountRow(view: View, provider: ProviderStatus, account: ProviderAccount): UiNode {
     const active = account.active
     const isEnv = account.method === "env"
-    const switching = busy === `switch-account:${provider.id}:${account.id}`
+    const switching = isBusy(`switch-account:${provider.id}:${account.id}`)
+    const removing = isBusy(`remove-account:${provider.id}:${account.id}`)
     return ui.frame(
       {
         key: `account-${provider.id}-${account.id}`,
@@ -634,7 +785,7 @@ export default plugin.defineWindow((ctx) => {
                 text: switching ? "Switching..." : "Use",
                 size: "small",
                 variant: "outline",
-                disabled: busy !== "",
+                disabled: switching,
                 onPress: view.Handler(() => switchAccount(provider, account)),
               }),
             ]
@@ -642,10 +793,10 @@ export default plugin.defineWindow((ctx) => {
         ...(!isEnv
           ? [
               ui.button({
-                text: "Delete",
+                text: removing ? "Deleting..." : "Delete",
                 size: "small",
                 variant: "ghost",
-                disabled: busy !== "",
+                disabled: removing,
                 onPress: view.Handler(() => removeAccountFlow(provider, account)),
               }),
             ]
@@ -665,7 +816,7 @@ export default plugin.defineWindow((ctx) => {
       if (provider.autoRefresh) badges.push(ui.badge({ text: "auto refresh 5h", variant: "accent" }))
       if (provider.lastError) badges.push(ui.badge({ text: "error", variant: "danger" }))
       const activeAccount = (provider.accounts ?? []).find((account) => account.active)
-      const refreshing = busy === `refresh:${provider.id}`
+      const refreshing = isBusy(`refresh:${provider.id}`)
       return ui.frame(
         {
           key: `provider-${provider.id}`,
@@ -703,7 +854,7 @@ export default plugin.defineWindow((ctx) => {
             help: refreshing ? "Refreshing models..." : "Refresh models",
             variant: "ghost",
             size: "small",
-            disabled: busy !== "",
+            disabled: refreshing,
             onPress: view.Handler(() => startRefresh(provider.id)),
           }),
           ui.button({ text: "Open", size: "small", variant: "outline", onPress: open }),
@@ -755,7 +906,7 @@ export default plugin.defineWindow((ctx) => {
           text: "Settings",
           size: "small",
           variant: "outline",
-          disabled: busy !== "",
+          disabled: isBusy(`thinking:${provider.id}:${model.id}`) || isBusy(`limit:${provider.id}:${model.id}`),
           onPress: view.Handler(() => openModelSettings(provider, model)),
         }),
       ],
@@ -772,9 +923,13 @@ export default plugin.defineWindow((ctx) => {
     if (provider.pending) badges.push(ui.badge({ text: "pending", variant: "warning" }))
     if (provider.autoRefresh) badges.push(ui.badge({ text: "auto refresh 5h", variant: "accent" }))
     if (provider.lastError) badges.push(ui.badge({ text: "error", variant: "danger" }))
-    const refreshLabel = busy === `refresh:${provider.id}` ? "Refreshing..." : "Refresh models"
+    const refreshing = isBusy(`refresh:${provider.id}`)
+    const addingModel = isBusy(`add-model:${provider.id}`)
+    const togglingAuto = isBusy(`auto:${provider.id}`)
+    const addingAccount = isBusy(`add-account:${provider.id}`)
+    const refreshLabel = refreshing ? "Refreshing..." : "Refresh models"
     const accounts = Array.isArray(provider.accounts) ? provider.accounts : []
-    const deleting = busy === `remove-provider:${provider.id}`
+    const deleting = isBusy(`remove-provider:${provider.id}`)
     return ui.col({ w: "full", gap: 10 }, [
       ui.row({ w: "full", align: "center", gap: 8, wrap: true }, [
         ui.button({ text: "Back", size: "small", variant: "ghost", icon: "arrow-left", onPress: back }),
@@ -796,22 +951,22 @@ export default plugin.defineWindow((ctx) => {
           size: "small",
           variant: "outline",
           icon: "refresh",
-          disabled: busy !== "",
+          disabled: refreshing,
           onPress: view.Handler(() => startRefresh(provider.id)),
         }),
         ui.button({
-          text: "Add model IDs",
+          text: addingModel ? "Adding..." : "Add model IDs",
           size: "small",
           variant: "outline",
           icon: "plus",
-          disabled: busy !== "",
+          disabled: addingModel,
           onPress: view.Handler(() => addModelsFlow(provider)),
         }),
         ui.row({ align: "center", gap: 6 }, [
           ui.text("Auto refresh (5h)", { size: 12, color: "text-base" }),
           ui.switch({
             checked: provider.autoRefresh === true,
-            disabled: busy !== "",
+            disabled: togglingAuto,
             onChange: view.Handler((event) =>
               toggleAutoRefresh(
                 provider,
@@ -825,11 +980,11 @@ export default plugin.defineWindow((ctx) => {
       ui.row({ w: "full", align: "center", justify: "between", gap: 8, wrap: true }, [
         ui.text("Accounts", { size: 12, weight: "semibold", color: "text-strong" }),
         ui.button({
-          text: "Add account",
+          text: addingAccount ? "Adding..." : "Add account",
           size: "small",
           variant: "outline",
           icon: "plus",
-          disabled: busy !== "",
+          disabled: addingAccount,
           onPress: view.Handler(() => addAccountFlow(provider)),
         }),
       ]),
@@ -862,14 +1017,74 @@ export default plugin.defineWindow((ctx) => {
           size: "small",
           variant: "danger",
           icon: "trash",
-          disabled: busy !== "",
+          disabled: deleting,
           onPress: view.Handler(() => removeProviderFlow(provider)),
         }),
       ]),
     ])
   }
 
-  function buildPanel(view: View): UiNode {
+  function sessionContextCard(view: View, sessionId: string): UiNode {
+    const state = sessionContexts.get(sessionId)
+    const key = `session-context:${sessionId}`
+    const saving = isBusy(key)
+    const current =
+      state?.loading === true
+        ? "Loading..."
+        : state?.context !== undefined
+          ? `${formatTokenCount(state.context)} tokens (custom)`
+          : state?.defaultContext !== undefined
+            ? `${formatTokenCount(state.defaultContext)} tokens (model default)`
+            : "Model default"
+    const compactAt =
+      state?.context !== undefined
+        ? `Auto-compacts near ${formatTokenCount(Math.max(0, state.context - Math.max(Math.floor(state.context * 0.15), state.context >= 32000 ? 16000 : 0)))} tokens.`
+        : "OpenCode auto-compacts near the model's context limit."
+    return ui.frame(
+      {
+        key: `session-context-${sessionId}`,
+        direction: "row",
+        w: "full",
+        align: "center",
+        gap: 10,
+        px: 12,
+        py: 10,
+        fill: "surface-1",
+        border: "border-weak",
+        borderWidth: 1,
+        radius: 8,
+      },
+      [
+        ui.col({ grow: 1, gap: 2 }, [
+          ui.text("Session context", { size: 12, weight: "semibold", color: "text-strong" }),
+          ui.text(`Current: ${current}`, { size: 11, color: "text-weak", wrap: true }),
+          ui.text(compactAt, { size: 11, color: "text-weaker", wrap: true }),
+        ]),
+        ui.row({ align: "center", gap: 6, wrap: true }, [
+          ui.button({
+            text: saving ? "Saving..." : state?.context !== undefined ? "Change limit" : "Set limit",
+            size: "small",
+            variant: "outline",
+            disabled: saving || state?.loading === true,
+            onPress: view.Handler(() => changeSessionContext(sessionId)),
+          }),
+          ...(state?.context !== undefined
+            ? [
+                ui.button({
+                  text: "Reset",
+                  size: "small",
+                  variant: "ghost",
+                  disabled: saving,
+                  onPress: view.Handler(() => changeSessionContext(sessionId, "0")),
+                }),
+              ]
+            : []),
+        ]),
+      ],
+    )
+  }
+
+  function buildPanel(view: View, sessionId?: string): UiNode {
     const header = ui.col({ w: "full", gap: 4 }, [
       ui.text("opencode_fc_additionals", { size: 11, color: "text-weak" }),
       ui.row({ w: "full", align: "center", justify: "between", gap: 8, wrap: true }, [
@@ -880,15 +1095,15 @@ export default plugin.defineWindow((ctx) => {
             size: "small",
             variant: "primary",
             icon: "plus",
-            disabled: busy !== "",
+            disabled: isBusy("add-provider"),
             onPress: view.Handler(() => addProviderFlow()),
           }),
           ui.button({
-            text: busy === "refresh-all" ? "Refreshing..." : "Refresh all",
+            text: isBusy("refresh-all") ? "Refreshing..." : "Refresh all",
             size: "small",
             variant: "outline",
             icon: "refresh",
-            disabled: busy !== "",
+            disabled: isBusy("refresh-all"),
             onPress: view.Handler(() => startRefresh()),
           }),
         ]),
@@ -905,6 +1120,7 @@ export default plugin.defineWindow((ctx) => {
       )
     }
 
+    const sessionCard = sessionId ? [sessionContextCard(view, sessionId)] : []
     const current = selected ? providers.find((provider) => provider.id === selected) : undefined
     if (loading) {
       body.push(ui.text("Loading providers...", { size: 12, color: "text-weak" }))
@@ -936,19 +1152,23 @@ export default plugin.defineWindow((ctx) => {
     // actually scrolls the provider/model list instead of expanding to content height.
     return ui.col({ w: "full", grow: 1, minH: 0, gap: 10, pad: 14, fill: "bg-base", scrollY: true }, [
       header,
+      ...sessionCard,
       ui.divider(),
       ...body,
     ])
   }
 
-  const render = (view: View) =>
-    view.Memo(
+  const render = (view: View, sessionId?: string) => {
+    if (sessionId) ensureSessionContext(sessionId)
+    const contextState = sessionId ? sessionContexts.get(sessionId) : undefined
+    return view.Memo(
       "providers-plus",
-      `${changed.Version()}:${loading}:${selected ?? ""}:${busy}:${error}:${providers
+      `${changed.Version()}:${loading}:${selected ?? ""}:${[...busyKeys].sort().join(",")}:${error}:${sessionId ?? ""}:${contextState?.loading === true ? 1 : 0}:${contextState?.context ?? ""}:${contextState?.defaultContext ?? ""}:${providers
         .map((provider) => `${provider.id}:${provider.models}:${provider.autoRefresh === true}:${provider.pending === true}:${provider.lastError ?? ""}:${(provider.accounts ?? []).map((account) => `${account.id}:${account.label}:${account.active ? 1 : 0}`).join(",")}`)
         .join("|")}`,
-      () => buildPanel(view),
+      () => buildPanel(view, sessionId),
     )
+  }
 
   ctx.AddPanel({
     id: "providers",
@@ -957,7 +1177,7 @@ export default plugin.defineWindow((ctx) => {
     icon: "providers",
     order: 20,
     mobile: { title: "Providers+", order: 20, kind: "tab", icon: "providers" },
-    render: (view) => render(view),
+    render: (view, props) => render(view, typeof props?.sessionId === "string" ? props.sessionId : undefined),
   })
 
   ctx.AddSettingsPage({
@@ -982,7 +1202,7 @@ export default plugin.defineWindow((ctx) => {
   ctx.AddTitlebarItem({
     id: "open-providers",
     alwaysInTitlebar: true,
-    show: () => ({ icon: "providers", label: "Providers+", busy: busy !== "" }),
+    show: () => ({ icon: "providers", label: "Providers+", busy: busyKeys.size > 0 }),
     run: () => openProviders(),
   })
 

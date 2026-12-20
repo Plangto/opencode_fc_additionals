@@ -1,6 +1,7 @@
 ﻿import type { Plugin } from "@opencode/plugin/tui"
 import { errorMessage, type Context } from "./client.js"
 import { openProviders, renderProvidersButton } from "./providers-ui.js"
+import { runSessionContext } from "./flows.js"
 
 export const id = "opencode-fc-additionals-v2"
 
@@ -18,6 +19,18 @@ function commands(ctx: ContextAlias) {
       slash: { name: "providers" },
       run: () => {
         openProviders(ctx)
+      },
+    },
+    {
+      id: "dynamic-providers.session-context",
+      title: "Session context limit - max context tokens for this session",
+      description:
+        "opencode_fc_additionals: set or reset the context window limit for the current session; OpenCode auto-compacts near that limit",
+      group: "opencode_fc_additionals",
+      palette: true as const,
+      slash: { name: "session-context", aliases: ["context-limit"] },
+      run: () => {
+        void runSessionContext(ctx)
       },
     },
   ]

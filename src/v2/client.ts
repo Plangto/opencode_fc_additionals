@@ -4,16 +4,22 @@ import {
   isAddModelResult,
   isAddProviderResult,
   isRefreshResult,
+  isSessionContextInfo,
   isSetAutoRefreshResult,
   isSetModelThinkingResult,
+  isSetSessionContextResult,
   isStatusResult,
+  type AddModelLimit,
   type AddModelResult,
   type AddProviderResult,
   type ModelType,
   type RefreshResult,
+  type SessionContextInfo,
   type SetAutoRefreshResult,
   type SetModelThinkingInput,
   type SetModelThinkingResult,
+  type SetSessionContextInput,
+  type SetSessionContextResult,
   type StatusResult,
 } from "./rpc.js"
 
@@ -54,9 +60,19 @@ export function rpcApi(ctx: Context) {
       if (!isAddProviderResult(result)) throw new UnexpectedResult()
       return result
     },
-    addModel: async (input: { providerID: string; modelIDs: string[]; type?: ModelType }): Promise<AddModelResult> => {
+    addModel: async (input: { providerID: string; modelIDs: string[]; type?: ModelType; limit?: AddModelLimit }): Promise<AddModelResult> => {
       const result: unknown = await client.addModel(input, options)
       if (!isAddModelResult(result)) throw new UnexpectedResult()
+      return result
+    },
+    getSessionContext: async (input: { sessionID: string }): Promise<SessionContextInfo> => {
+      const result: unknown = await client.getSessionContext(input, options)
+      if (!isSessionContextInfo(result)) throw new UnexpectedResult()
+      return result
+    },
+    setSessionContext: async (input: SetSessionContextInput): Promise<SetSessionContextResult> => {
+      const result: unknown = await client.setSessionContext(input, options)
+      if (!isSetSessionContextResult(result)) throw new UnexpectedResult()
       return result
     },
     setAutoRefresh: async (input: { providerID: string; enabled: boolean }): Promise<SetAutoRefreshResult> => {

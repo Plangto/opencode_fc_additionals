@@ -7,7 +7,8 @@ import { applyLimitOverrides, applyNativeModel, applyThinkingPreference, toNativ
 import type { PluginOptions, ModelOptions, ProviderOptions } from "./options.js"
 import { ConfigError, persistAutoRefresh, persistManualModels, persistModelLimit, persistModelThinking, persistProvider, readConfiguredModelsSync, readProviders, removeProvider as removeProviderFromConfig, resolveGlobalConfigDir, type PersistedModel } from "./persist.js"
 import { readCachedInventories, removeCachedInventory, writeCachedInventory, type CachedInventory } from "./inventory-cache.js"
-import { MODEL_TYPES, isModelType, type AddAccountInput, type AddModelResult, type AddProviderResult, type ManageResult, type ModelDetail, type ModelType, type ProviderAccount, type ProviderStatus, type RefreshResult, type RemoveAccountInput, type RemoveProviderInput, type SetAutoRefreshResult, type SetModelLimitInput, type SetModelLimitResult, type SetModelThinkingInput, type SetModelThinkingResult, type SwitchAccountInput } from "./rpc.js"
+import { MODEL_TYPES, isModelType, type AddAccountInput, type AddModelLimit, type AddModelResult, type AddProviderResult, type ManageResult, type ModelDetail, type ModelType, type ProviderAccount, type ProviderStatus, type RefreshResult, type RemoveAccountInput, type RemoveProviderInput, type SessionContextInfo, type SetAutoRefreshResult, type SetModelLimitInput, type SetModelLimitResult, type SetModelThinkingInput, type SetModelThinkingResult, type SetSessionContextInput, type SetSessionContextResult, type SwitchAccountInput } from "./rpc.js"
+import { SESSION_CONTEXT_MAX, SESSION_CONTEXT_MIN, SESSION_CONTEXT_STORAGE_PREFIX, autoCompactThreshold, contextOverrideLimit, derivedContextModelID, formatTokens, parseDerivedContextModelID } from "./session-context.js"
 import { CancelledError, SafeError, checkBaseURL, displayURL, fingerprint, isHttpUrl, safeMessage, urlSecrets } from "./secure.js"
 
 export type { AddAccountInput, AddModelResult, AddProviderResult, ManageResult, ProviderAccount, ProviderStatus, RefreshResult, RemoveAccountInput, RemoveProviderInput, SetAutoRefreshInput, SetAutoRefreshResult, SetModelLimitInput, SetModelLimitResult, SetModelThinkingInput, SetModelThinkingResult, SwitchAccountInput } from "./rpc.js"
@@ -48,8 +49,18 @@ export interface ServiceRuntime {
   readonly autoRefreshMs?: number
 }
 
+export interface SessionHost {
+  get(input: { readonly sessionID: string }): Promise<unknown>
+  switchModel(input: {
+    readonly sessionID: string
+    readonly model: { readonly providerID: string; readonly id: string; readonly variant?: string }
+  }): Promise<unknown>
+}
+
 export type Host = Pick<Plugin.Context, "location" | "provider" | "integration" | "model"> &
   Partial<Pick<Plugin.Context, "event" | "storage">> & {
+    /** Session API used for per-session context limits; optional on hosts without it. */
+    readonly session?: SessionHost
     /** Available in OpenCode 2.6.x; `remove` is a future-compatible hook (absent in 2.6.4). */
     readonly credential?: {
       activate(input: { readonly credentialID: string }): Promise<void>
@@ -92,6 +103,24 @@ export interface AddModelInput {
   readonly modelIDs: readonly string[]
   /** OpenCode model kind to save (default `chat`). */
   readonly type?: ModelType
+  /** Optional max input/output token limits saved onto the new manual models. */
+  readonly limit?: AddModelLimit
+}
+
+/** Per-session context window override stored in plugin storage. */
+interface SessionOverride {
+  readonly sessionID: string
+  readonly providerID: string
+  /** Catalog ID of the derived model for the chosen context window. */
+  readonly id: string
+  /** Base catalog model ID the derived model copies. */
+  readonly baseID: string
+  readonly context: number
+}
+
+interface CatalogModel {
+  readonly name: string
+  readonly limit: { readonly context: number; readonly input?: number; readonly output: number }
 }
 
 /** What the host would authenticate a provider with; see `credentialIdentity`. */
@@ -239,6 +268,11 @@ export function createService(host: Host, options: PluginOptions, runtime: Servi
   const inventory = new Map<string, Inventory>()
   // Last fetched models from a previous run, keyed by provider ID (reused when source matches).
   const cachedInventories = readCachedInventories()
+  // Per-session context window overrides (derived catalog entries).
+  const sessionOverrides = new Map<string, SessionOverride>()
+  // Base model limits observed during folds, used for session context defaults.
+  const modelCatalog = new Map<string, CatalogModel>()
+  const catalogKey = (providerID: string, modelID: string) => `${providerID}\n${modelID}`
   const lastErrors = new Map<string, string>()
   // Per-provider option overrides this plugin wrote during the session (e.g. `discover: true`
   // added alongside manual models); the parsed startup options only update on plugin reload.
@@ -410,40 +444,49 @@ export function createService(host: Host, options: PluginOptions, runtime: Servi
         return
       }
       for (const [id, entry] of inventory) {
-        const added = pending.get(id)
-        if (added) {
-          if (added.source !== entry.source) continue
-          editor.update(id, (provider) => {
-            if (!provider.package) provider.package = NATIVE_PACKAGE
-            if (!stringSetting(provider.settings, "baseURL")) provider.settings = { ...provider.settings, baseURL: added.baseURL }
-            provider.activation = "enabled"
-          })
-        } else {
-          // Inventory is only ever replayed into the exact source that produced it.
-          if (candidates.get(id)?.source !== entry.source) continue
-          editor.update(id, (provider) => {
-            if (!provider.package) provider.package = NATIVE_PACKAGE
-          })
+        // Each provider/model injection is isolated: one bad entry never hides every model.
+        try {
+          const added = pending.get(id)
+          if (added) {
+            if (added.source !== entry.source) continue
+            editor.update(id, (provider) => {
+              if (!provider.package) provider.package = NATIVE_PACKAGE
+              if (!stringSetting(provider.settings, "baseURL")) provider.settings = { ...provider.settings, baseURL: added.baseURL }
+              provider.activation = "enabled"
+            })
+          } else {
+            // Inventory is only ever replayed into the exact source that produced it.
+            if (candidates.get(id)?.source !== entry.source) continue
+            editor.update(id, (provider) => {
+              if (!provider.package) provider.package = NATIVE_PACKAGE
+            })
+          }
+          // The fold replays from initial state on every reload, so models missing from the
+          // latest successful discovery are simply never re-added. Explicit config models and
+          // late config model overrides keep their precedence. A `modelPrefix` option injects
+          // under a provider-unique ID (`<prefix>-<id>`) while `modelID` keeps the real
+          // upstream ID, so duplicate model IDs from different providers all show up in the
+          // picker and requests still send the real name.
+          const prefix = providerOptions(options, optionOverrides, id)?.modelPrefix
+          const ids = new Set<string>()
+          for (const model of entry.models) {
+            const key = prefix ? `${prefix}-${model.id}` : model.id
+            try {
+              const preference = modelThinkingPreference(options, optionOverrides, id, key)
+              const limit = modelLimitOverride(options, optionOverrides, id, key)
+              editor.models.update(id, key, (draft) => {
+                applyNativeModel(draft, model, { preference })
+                applyLimitOverrides(draft, limit)
+              })
+              ids.add(key)
+            } catch {
+              // Skip one malformed model; the rest of the provider still injects.
+            }
+          }
+          next.set(id, ids)
+        } catch {
+          // Skip one failing provider; other providers still inject.
         }
-        // The fold replays from initial state on every reload, so models missing from the
-        // latest successful discovery are simply never re-added. Explicit config models and
-        // late config model overrides keep their precedence. A `modelPrefix` option injects
-        // under a provider-unique ID (`<prefix>-<id>`) while `modelID` keeps the real
-        // upstream ID, so duplicate model IDs from different providers all show up in the
-        // picker and requests still send the real name.
-        const prefix = providerOptions(options, optionOverrides, id)?.modelPrefix
-        const ids = new Set<string>()
-        for (const model of entry.models) {
-          const key = prefix ? `${prefix}-${model.id}` : model.id
-          const preference = modelThinkingPreference(options, optionOverrides, id, key)
-          const limit = modelLimitOverride(options, optionOverrides, id, key)
-          editor.models.update(id, key, (draft) => {
-            applyNativeModel(draft, model, { preference })
-            applyLimitOverrides(draft, limit)
-          })
-          ids.add(key)
-        }
-        next.set(id, ids)
       }
     } catch {
       // Keep the host's fold intact; status() surfaces discovery failures instead.
@@ -643,19 +686,49 @@ export function createService(host: Host, options: PluginOptions, runtime: Servi
       const entry = inventory.get(id)
       const prefix = providerOptions(options, optionOverrides, id)?.modelPrefix
       const injectedKeys = new Set((entry?.models ?? []).map((model) => (prefix ? `${prefix}-${model.id}` : model.id)))
+      const derivedKeys = new Set<string>()
+      for (const override of sessionOverrides.values()) if (override.providerID === id) derivedKeys.add(override.id)
       const own = editor
         .list(id)
-        .filter((model) => !injectedKeys.has(String(model.id)))
+        .filter((model) => !injectedKeys.has(String(model.id)) && !derivedKeys.has(String(model.id)))
         .map((model) => detailFromInfo(model))
       if (own.length > 0) customModels.set(id, own)
       else customModels.delete(id)
     }
   }
 
-  /** Model transform: observation only. Never edits models, so config overrides stay last. */
+  /** Adds derived catalog entries for active per-session context overrides. */
+  function applyDerivedModels(editor: ModelEditor) {
+    for (const override of sessionOverrides.values()) {
+      try {
+        const base = editor.get(override.providerID, override.baseID)
+        if (!base) continue
+        const source = JSON.parse(JSON.stringify(base)) as Record<string, unknown>
+        const baseLimit = isRecord(source.limit) ? source.limit : undefined
+        const baseContext = baseLimit && typeof baseLimit.context === "number" && baseLimit.context > 0 ? baseLimit.context : 128_000
+        const baseOutput = baseLimit && typeof baseLimit.output === "number" && baseLimit.output > 0 ? baseLimit.output : 4096
+        const baseName = typeof source.name === "string" && source.name.length > 0 ? source.name : override.baseID
+        const limit = contextOverrideLimit({ context: baseContext, output: baseOutput }, override.context)
+        editor.update(override.providerID, override.id, (draft) => {
+          Object.assign(draft, source, {
+            id: override.id,
+            modelID: typeof source.modelID === "string" && source.modelID.length > 0 ? source.modelID : override.baseID,
+            providerID: override.providerID,
+            name: `${baseName} · ${formatTokens(override.context)} ctx`,
+            limit,
+          })
+        })
+      } catch {
+        // A derived entry is best effort; the session keeps its model if this fails.
+      }
+    }
+  }
+
+  /** Model transform: observation plus derived per-session context entries. */
   function observeModels(editor: ModelEditor) {
     try {
       if (lifetime.signal.aborted) return
+      applyDerivedModels(editor)
       const selected = selectCandidates(editor.provider.list())
       if (probing) {
         probeSeen = selected
@@ -667,6 +740,21 @@ export function createService(host: Host, options: PluginOptions, runtime: Servi
       candidates = next
       facts = known
       observed = true
+      for (const id of next.keys()) {
+        for (const model of editor.list(id)) {
+          const modelID = String(model.id)
+          if (parseDerivedContextModelID(modelID) !== undefined) continue
+          const limit = model.limit
+          modelCatalog.set(catalogKey(id, modelID), {
+            name: String(model.name ?? modelID),
+            limit: {
+              context: typeof limit?.context === "number" && limit.context > 0 ? limit.context : 128_000,
+              ...(typeof limit?.input === "number" && limit.input > 0 ? { input: limit.input } : {}),
+              output: typeof limit?.output === "number" && limit.output > 0 ? limit.output : 4096,
+            },
+          })
+        }
+      }
       const patch: Partial<Reconcile> = {}
       for (const [id, before] of previous) {
         const now = next.get(id)
@@ -914,16 +1002,30 @@ export function createService(host: Host, options: PluginOptions, runtime: Servi
       applied = seen
       applyProbe(seen)
     }
+    let failure: unknown
     try {
       await reloadHost(signal)
       refresh()
       // Without an observed fold, ownership could not be established: `decide` must fail closed.
       if (decide) await decide(refresh)
       refresh()
+    } catch (error) {
+      failure = error
     } finally {
       probing = false
     }
-    await reloadHost(signal)
+    // Always restore the injected models, even when the probe or its decision failed.
+    try {
+      await reloadHost(signal)
+    } catch (error) {
+      if (!(error instanceof CancelledError)) {
+        hostFoldStale = true
+        ownershipStale = true
+        scheduleReconcile({ reload: true })
+      }
+      if (failure === undefined) throw error
+    }
+    if (failure !== undefined) throw failure
   }
 
   function applyProbe(seen: ReturnType<typeof selectCandidates>) {
@@ -958,7 +1060,8 @@ export function createService(host: Host, options: PluginOptions, runtime: Servi
       try {
         identity = await credentialIdentity(candidate)
       } catch {
-        identity = "unavailable"
+        // A transient host read failure is not a connection change: keep the models.
+        continue
       }
       checkpoint(signal)
       if (inventory.get(id) !== entry || identity === entry.credential) continue
@@ -1134,8 +1237,11 @@ export function createService(host: Host, options: PluginOptions, runtime: Servi
         continue
       }
       const previous = inventory.get(id)
-      // Last-good models survive an outage only for the same source and connection.
-      const keep = previous !== undefined && previous.source === source && outcome.identity !== undefined && previous.credential === outcome.identity
+      // Last-good models survive an outage for the same source. An unknown identity (the host
+      // could not be read before discovery) is never treated as a connection change.
+      const sameSource = previous !== undefined && previous.source === source
+      const identityKnown = outcome.identity !== undefined
+      const keep = sameSource && (!identityKnown || previous.credential === outcome.identity)
       if (previous && !keep && (!outcome.ok || outcome.models.length === 0)) {
         inventory.delete(id)
         changed = true
@@ -1171,9 +1277,23 @@ export function createService(host: Host, options: PluginOptions, runtime: Servi
       if (!unchanged) changed = true
     }
 
-    if (changed) await reloadModels(signal)
+    if (changed || !injectionsComplete()) await reloadModels(signal)
     await refreshAccountCache()
     return { providerCount: selected.length, totalModels, failures, updatedProviderIds: updated, warnings, errors, providers: status() }
+  }
+
+  /** True when every inventory entry is currently injected into the host model list. */
+  function injectionsComplete(): boolean {
+    for (const [id, entry] of inventory) {
+      const candidate = candidates.get(id)
+      if (!pending.has(id) && candidate?.source !== entry.source) continue
+      const prefix = providerOptions(options, optionOverrides, id)?.modelPrefix
+      const expected = new Set(entry.models.map((model) => (prefix ? `${prefix}-${model.id}` : model.id)))
+      const got = injected.get(id)
+      if (!got || got.size !== expected.size) return false
+      for (const key of expected) if (!got.has(key)) return false
+    }
+    return true
   }
 
   function refresh(
@@ -1909,6 +2029,15 @@ export function createService(host: Host, options: PluginOptions, runtime: Servi
         continue
       }
       const enriched: EnrichedModel = { ...result.model, type }
+      const inputLimit = input.limit?.input
+      const outputLimit = input.limit?.output
+      if (inputLimit !== undefined || outputLimit !== undefined) {
+        enriched.limit = {
+          ...enriched.limit,
+          ...(inputLimit !== undefined ? { input: inputLimit } : {}),
+          ...(outputLimit !== undefined ? { output: outputLimit } : {}),
+        }
+      }
       const native = toNativeModel(result.id, enriched, style)
       models[result.id] = { ...enriched, ...(native && native.variants.length > 0 ? { variants: native.variants } : {}) }
       added.push(result.id)
@@ -1946,7 +2075,12 @@ export function createService(host: Host, options: PluginOptions, runtime: Servi
       return { ok: false, code: "cancelled", message: `Cancelled after the model(s) were saved to ${configPath}.` }
     }
 
-    const lines = [`Added ${added.length} model(s) to '${id}' in ${configPath}${type === "chat" ? "" : ` (type: ${type})`}.`]
+    const bits: string[] = []
+    if (type !== "chat") bits.push(`type: ${type}`)
+    if (input.limit?.input !== undefined) bits.push(`max input ${input.limit.input}`)
+    if (input.limit?.output !== undefined) bits.push(`max output ${input.limit.output}`)
+    const suffix = bits.length > 0 ? ` (${bits.join(", ")})` : ""
+    const lines = [`Added ${added.length} model(s) to '${id}' in ${configPath}${suffix}.`]
     if (skipped.length > 0) lines.push(`Skipped: ${skipped.join(", ")}.`)
     if (!discoveryKept) {
       lines.push(
@@ -2258,6 +2392,201 @@ export function createService(host: Host, options: PluginOptions, runtime: Servi
     }, CONFIG_SETTLE)
   }
 
+  // ── per-session context limits ──
+
+  function unwrapData(value: unknown): unknown {
+    return isRecord(value) && "data" in value ? value.data : value
+  }
+
+  async function initSessionOverrides(): Promise<void> {
+    const storage = host.storage
+    if (!storage?.scan) return
+    try {
+      const scanned = (await storage.scan({ prefix: SESSION_CONTEXT_STORAGE_PREFIX, limit: 10_000 })) as unknown
+      const entries = isRecord(scanned) && Array.isArray(scanned.entries) ? scanned.entries : []
+      for (const item of entries) {
+        const value = isRecord(item) ? item.value : undefined
+        if (!isRecord(value)) continue
+        const { sessionID, providerID, id, baseID, context } = value
+        if (typeof sessionID !== "string" || sessionID.length === 0 || sessionID.length > 256) continue
+        if (typeof providerID !== "string" || providerID.length === 0) continue
+        if (typeof id !== "string" || id.length === 0 || typeof baseID !== "string" || baseID.length === 0) continue
+        if (typeof context !== "number" || !Number.isInteger(context) || context < SESSION_CONTEXT_MIN || context > SESSION_CONTEXT_MAX) continue
+        if (parseDerivedContextModelID(id)?.baseID !== baseID) continue
+        sessionOverrides.set(sessionID, { sessionID, providerID, id, baseID, context })
+      }
+    } catch {
+      // Storage is optional; overrides still work for this run.
+    }
+  }
+
+  async function readSessionModel(sessionID: string): Promise<{ readonly providerID: string; readonly id: string; readonly variant?: string } | undefined> {
+    const session = host.session
+    if (!session?.get) return undefined
+    try {
+      const info = unwrapData(await session.get({ sessionID }))
+      const model = isRecord(info) ? info.model : undefined
+      if (!isRecord(model)) return undefined
+      if (typeof model.providerID !== "string" || typeof model.id !== "string") return undefined
+      const variant = typeof model.variant === "string" && model.variant.length > 0 ? model.variant : undefined
+      return { providerID: model.providerID, id: model.id, ...(variant ? { variant } : {}) }
+    } catch {
+      return undefined
+    }
+  }
+
+  function defaultContextOf(providerID: string, modelID: string): number | undefined {
+    const baseID = parseDerivedContextModelID(modelID)?.baseID ?? modelID
+    return modelCatalog.get(catalogKey(providerID, baseID))?.limit.context
+  }
+
+  function forgetSessionOverride(sessionID: string): SessionOverride | undefined {
+    const previous = sessionOverrides.get(sessionID)
+    sessionOverrides.delete(sessionID)
+    return previous
+  }
+
+  async function persistSessionOverride(sessionID: string, entry: SessionOverride | undefined): Promise<boolean> {
+    const storage = host.storage
+    if (!storage) return false
+    try {
+      if (entry) await storage.set(`${SESSION_CONTEXT_STORAGE_PREFIX}${sessionID}`, { ...entry })
+      else await storage.remove(`${SESSION_CONTEXT_STORAGE_PREFIX}${sessionID}`)
+      return true
+    } catch {
+      return false
+    }
+  }
+
+  async function getSessionContextLocked(input: { readonly sessionID: string }, signal: AbortSignal): Promise<SessionContextInfo> {
+    const sessionID = typeof input.sessionID === "string" ? input.sessionID.trim() : ""
+    if (!sessionID) return { sessionID: "" }
+    await ensureObserved(signal)
+    const model = await readSessionModel(sessionID)
+    const parsed = model ? parseDerivedContextModelID(model.id) : undefined
+    const override = sessionOverrides.get(sessionID)
+    const baseID = parsed?.baseID ?? model?.id
+    const context = override?.context ?? parsed?.context
+    const defaultContext = model && baseID ? defaultContextOf(model.providerID, baseID) : undefined
+    return {
+      sessionID,
+      ...(model ? { providerID: model.providerID } : {}),
+      ...(baseID ? { modelID: baseID } : {}),
+      ...(context !== undefined ? { context } : {}),
+      ...(defaultContext !== undefined ? { defaultContext } : {}),
+    }
+  }
+
+  async function setSessionContextLocked(input: SetSessionContextInput, signal: AbortSignal): Promise<SetSessionContextResult> {
+    const sessionID = typeof input.sessionID === "string" ? input.sessionID.trim() : ""
+    if (!sessionID || sessionID.length > 256) return { ok: false, code: "invalid", message: "Invalid session ID." }
+    const hasContext = input.context !== undefined
+    const context = input.context
+    if (hasContext && (typeof context !== "number" || !Number.isInteger(context) || context < 0 || context > SESSION_CONTEXT_MAX)) {
+      return { ok: false, code: "invalid", message: "Context limit must be a whole number between 0 and 100000000 (0 resets to the model default)." }
+    }
+    if (context !== undefined && context !== 0 && context < SESSION_CONTEXT_MIN) {
+      return { ok: false, code: "invalid", message: `Context limit must be at least ${SESSION_CONTEXT_MIN} tokens (or 0 to reset).` }
+    }
+    if (!host.session?.get || !host.session.switchModel) {
+      return { ok: false, code: "config_error", message: "This OpenCode version does not expose the session API needed to change a session context limit." }
+    }
+    await ensureObserved(signal)
+    const model = await readSessionModel(sessionID)
+    if (!model) {
+      return { ok: false, code: "invalid", message: "Session has no model yet. Send a message first, then set the context limit." }
+    }
+    const parsed = parseDerivedContextModelID(model.id)
+    const baseID = parsed?.baseID ?? model.id
+    const defaultContext = defaultContextOf(model.providerID, baseID)
+    const reset = !hasContext || context === 0
+    const previous = sessionOverrides.get(sessionID)
+    const targetID = reset ? baseID : derivedContextModelID(baseID, context as number)
+    let nextOverride: SessionOverride | undefined
+    if (reset) {
+      forgetSessionOverride(sessionID)
+    } else {
+      nextOverride = { sessionID, providerID: model.providerID, id: targetID, baseID, context: context as number }
+      sessionOverrides.set(sessionID, nextOverride)
+      try {
+        await reloadModels(signal)
+      } catch (error) {
+        if (previous) sessionOverrides.set(sessionID, previous)
+        else sessionOverrides.delete(sessionID)
+        return { ok: false, code: "cancelled", message: `Session context was not changed: ${safeMessage(error)}` }
+      }
+    }
+    if (model.id !== targetID) {
+      try {
+        await host.session.switchModel({
+          sessionID,
+          model: { providerID: model.providerID, id: targetID, ...(model.variant ? { variant: model.variant } : {}) },
+        })
+      } catch (error) {
+        if (nextOverride) {
+          if (previous) sessionOverrides.set(sessionID, previous)
+          else sessionOverrides.delete(sessionID)
+          await reloadModels(signal).catch(() => undefined)
+        } else if (previous) {
+          sessionOverrides.set(sessionID, previous)
+        }
+        return { ok: false, code: "config_error", message: `Session context was not changed: ${safeMessage(error)}` }
+      }
+    }
+    if (reset && previous) await reloadModels(signal).catch(() => undefined)
+    const persisted = await persistSessionOverride(sessionID, reset ? undefined : nextOverride)
+    const compactAt = reset ? "" : ` Auto-compaction starts near ${formatTokens(autoCompactThreshold(context as number))} tokens.`
+    const message = reset
+      ? `Session context limit reset to the model default${defaultContext ? ` (${formatTokens(defaultContext)} tokens)` : ""}.${persisted ? "" : " Applies to this OpenCode run."}`
+      : `Session context limit set to ${formatTokens(context as number)} tokens for this session.${compactAt}${persisted ? "" : " Applies to this OpenCode run."}`
+    return {
+      ok: true,
+      message,
+      sessionID,
+      providerID: model.providerID,
+      modelID: reset ? baseID : targetID,
+      ...(reset ? {} : { context: context as number }),
+      ...(defaultContext !== undefined ? { defaultContext } : {}),
+    }
+  }
+
+  function setSessionContext(input: SetSessionContextInput, call: CallOptions = {}): Promise<SetSessionContextResult> {
+    const signal = link(call.signal)
+    return serialize(
+      signal,
+      () => setSessionContextLocked(input, signal),
+      () => ({ ok: false, code: "cancelled", message: "Cancelled: the request was aborted or the plugin was unloaded. Nothing was changed." }),
+    )
+  }
+
+  async function init(): Promise<void> {
+    await initSessionOverrides()
+  }
+
+  function getSessionContext(input: { readonly sessionID: string }, call: CallOptions = {}): Promise<SessionContextInfo> {
+    const signal = link(call.signal)
+    const fallback = () => ({ sessionID: typeof input.sessionID === "string" ? input.sessionID : "" })
+    return serialize(signal, () => getSessionContextLocked(input, signal), fallback)
+  }
+
+  /** Keeps an active per-session override when a prompt re-sends the base model; drops it on a model change. */
+  async function handleSessionPrompt(sessionID: string): Promise<void> {
+    const override = sessionOverrides.get(sessionID)
+    if (!override || !host.session?.switchModel) return
+    const model = await readSessionModel(sessionID)
+    if (!model) return
+    if (model.providerID === override.providerID && model.id === override.id) return
+    if (model.providerID === override.providerID && model.id === override.baseID) {
+      await host.session.switchModel({
+        sessionID,
+        model: { providerID: override.providerID, id: override.id, ...(model.variant ? { variant: model.variant } : {}) },
+      })
+      return
+    }
+    forgetSessionOverride(sessionID)
+    await persistSessionOverride(sessionID, undefined)
+  }
+
   /** Re-checks providers when OpenCode reports a credential being added, switched or removed, or a config change. */
   function watchConnections() {
     const events = host.event
@@ -2277,12 +2606,16 @@ export function createService(host: Host, options: PluginOptions, runtime: Servi
   }
 
   return {
+    init,
     transformProviders,
     transformIntegrations,
     observeModels,
     refresh,
     addProvider,
     addModel,
+    getSessionContext,
+    setSessionContext,
+    handleSessionPrompt,
     addAccount,
     switchAccount,
     removeAccount,

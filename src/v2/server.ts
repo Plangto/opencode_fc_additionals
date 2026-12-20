@@ -49,7 +49,31 @@ export function parseAddModelInput(raw: unknown): AddModelInput | string {
     if (!isModelType(raw.type)) return `Invalid input: type must be one of ${MODEL_TYPES.join(", ")}.`
     type = raw.type
   }
-  return { providerID, modelIDs, ...(type !== undefined ? { type } : {}) }
+  let limit: AddModelInput["limit"]
+  if (raw.limit !== undefined) {
+    if (!isRecord(raw.limit)) return "Invalid input: limit must be an object."
+    for (const key of ["input", "output"] as const) {
+      const value = raw.limit[key]
+      if (value === undefined) continue
+      if (typeof value !== "number" || !Number.isInteger(value) || value < 1 || value > 100_000_000) {
+        return `Invalid input: limit.${key} must be an integer between 1 and 100000000.`
+      }
+    }
+    const inputLimit = raw.limit.input as number | undefined
+    const outputLimit = raw.limit.output as number | undefined
+    if (inputLimit !== undefined || outputLimit !== undefined) {
+      limit = {
+        ...(inputLimit !== undefined ? { input: inputLimit } : {}),
+        ...(outputLimit !== undefined ? { output: outputLimit } : {}),
+      }
+    }
+  }
+  return {
+    providerID,
+    modelIDs,
+    ...(type !== undefined ? { type } : {}),
+    ...(limit !== undefined ? { limit } : {}),
+  }
 }
 
 export function parseAddAccountInput(raw: unknown): AddAccountInput | string {
@@ -140,6 +164,22 @@ export function formatRefresh(result: RefreshResult): string {
 
 const setup: Plugin.Plugin["setup"] = async (ctx) => {
   const service = createService(ctx, parseOptions(ctx.options))
+  await service.init()
+
+  // Keep an active per-session context override when a TUI prompt re-sends the base model.
+  try {
+    if (ctx.session?.hook) {
+      await ctx.session.hook("prompt", async (event) => {
+        try {
+          await service.handleSessionPrompt(event.sessionID)
+        } catch {
+          // The prompt hook must never break a turn.
+        }
+      })
+    }
+  } catch {
+    // Session hooks are optional on older hosts; explicit RPC still works.
+  }
 
   await ctx.integration.transform((integrations) => service.transformIntegrations(integrations))
   await ctx.provider.transform((providers) => service.transformProviders(providers))
@@ -213,6 +253,16 @@ const setup: Plugin.Plugin["setup"] = async (ctx) => {
     refresh: async (input, context) => {
       const providerID = isRecord(input) ? optionalString(input.providerID) : undefined
       return service.refresh({ providerID, clearCache: true }, { caller: "user", signal: context?.signal })
+    },
+    getSessionContext: async (input, context) => {
+      const sessionID = isRecord(input) ? optionalString(input.sessionID) ?? "" : ""
+      return service.getSessionContext({ sessionID }, { signal: context?.signal })
+    },
+    setSessionContext: async (input, context) => {
+      const sessionID = isRecord(input) ? optionalString(input.sessionID) ?? "" : ""
+      const raw = isRecord(input) ? input.context : undefined
+      const value = typeof raw === "number" ? raw : undefined
+      return service.setSessionContext({ sessionID, ...(value !== undefined ? { context: value } : {}) }, { signal: context?.signal })
     },
     addProvider: async (input, context) => {
       const parsed = parseAddProviderInput(input, true)

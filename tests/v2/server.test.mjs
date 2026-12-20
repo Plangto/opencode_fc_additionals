@@ -80,12 +80,14 @@ test("default export matches the V2 loader contract { id, setup } and is not a V
     "addAccount",
     "addModel",
     "addProvider",
+    "getSessionContext",
     "refresh",
     "removeAccount",
     "removeProvider",
     "setAutoRefresh",
     "setModelLimit",
     "setModelThinking",
+    "setSessionContext",
     "status",
     "switchAccount",
   ])
@@ -1084,6 +1086,88 @@ test("repeated setup generations register exactly one tool pair and one RPC hand
     const { host, cleanup } = await boot({})
     assert.equal(host.tools.length, 2)
     assert.equal(host.rpcs.length, 1)
+    await cleanup()
+  }
+})
+
+test("addModel applies optional max input/output limits to the saved model", async () => {
+  const directory = await tempDir()
+  await fs.writeFile(
+    configFile(directory),
+    JSON.stringify(
+      { plugins: [{ package: "@plangto/opencode_fc_additionals_v2" }], providers: { proxy: { settings: { baseURL: fixture.baseURL } } } },
+      null,
+      2,
+    ),
+  )
+  const host = createHost({ directory, configFromFile: true })
+  host.options = {}
+  const cleanup = await plugin.setup(host)
+  await settle()
+  try {
+    const added = await rpc(host).addModel({
+      providerID: "proxy",
+      modelIDs: ["limited"],
+      limit: { input: 200000, output: 8192 },
+    })
+    assert.equal(added.ok, true, added.message)
+    assert.match(added.message, /200k|200000/)
+    const saved = JSON.parse(await fs.readFile(configFile(directory), "utf8"))
+    assert.equal(saved.providers.proxy.models.limited.limit.input, 200000)
+    assert.equal(saved.providers.proxy.models.limited.limit.output, 8192)
+  } finally {
+    await cleanup()
+  }
+})
+
+test("setSessionContext adds a derived context model, switches the session, persists the override, restores it on prompt, and reset removes it", async () => {
+  const { host, cleanup } = await boot({ configProviders: { proxy: { settings: { baseURL: fixture.baseURL } } } })
+  try {
+    host.session.current = { providerID: "proxy", id: "fixture-a" }
+    const handlers = rpc(host)
+    const methods = DynamicProvidersRpc.methods
+    const before = await handlers.getSessionContext({ sessionID: "ses_ctx" })
+    assert.equal(before.modelID, "fixture-a")
+    assert.equal(before.defaultContext, 128000)
+    assert.equal(before.context, undefined)
+    assert.deepEqual(jsonSchemaErrors(methods.getSessionContext.output, before), [])
+
+    const set = await handlers.setSessionContext({ sessionID: "ses_ctx", context: 64000 })
+    assert.equal(set.ok, true, set.message)
+    assert.equal(set.modelID, "fixture-a~ctx64000")
+    assert.equal(set.context, 64000)
+    assert.deepEqual(jsonSchemaErrors(methods.setSessionContext.output, set), [])
+    const derived = host.models().get("proxy/fixture-a~ctx64000")
+    assert.ok(derived, "derived model is in the live model list")
+    assert.equal(derived.limit.context, 64000)
+    assert.equal(derived.limit.input, undefined)
+    assert.equal(derived.modelID, "fixture-a")
+    assert.equal(host.session.switched.at(-1).model.id, "fixture-a~ctx64000")
+    assert.equal(host.pluginStorage.get("sessionContext/ses_ctx").context, 64000)
+
+    const info = await handlers.getSessionContext({ sessionID: "ses_ctx" })
+    assert.equal(info.context, 64000)
+    assert.equal(info.defaultContext, 128000)
+
+    // A TUI prompt that re-sends the base model is switched back to the derived model.
+    host.session.current = { providerID: "proxy", id: "fixture-a" }
+    const switches = host.session.switched.length
+    await host.session.hooks.prompt({ sessionID: "ses_ctx" })
+    assert.equal(host.session.switched.length, switches + 1)
+    assert.equal(host.session.current.id, "fixture-a~ctx64000")
+
+    const reset = await handlers.setSessionContext({ sessionID: "ses_ctx", context: 0 })
+    assert.equal(reset.ok, true, reset.message)
+    assert.equal(reset.modelID, "fixture-a")
+    assert.deepEqual(jsonSchemaErrors(methods.setSessionContext.output, reset), [])
+    assert.equal(host.models().get("proxy/fixture-a~ctx64000"), undefined)
+    assert.equal(host.pluginStorage.has("sessionContext/ses_ctx"), false)
+    assert.equal(host.session.current.id, "fixture-a")
+
+    const invalid = await handlers.setSessionContext({ sessionID: "ses_ctx", context: 500 })
+    assert.equal(invalid.ok, false)
+    assert.equal(invalid.code, "invalid")
+  } finally {
     await cleanup()
   }
 })

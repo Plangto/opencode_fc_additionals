@@ -87,6 +87,9 @@ function createContext({ prompts = [], confirms = [], selects = [], responses = 
           addModel: method("addModel"),
           setAutoRefresh: method("setAutoRefresh"),
           setModelThinking: method("setModelThinking"),
+          setModelLimit: method("setModelLimit"),
+          getSessionContext: method("getSessionContext"),
+          setSessionContext: method("setSessionContext"),
         }
       },
     },
@@ -113,8 +116,8 @@ test("default export registers only /providers in one keymap layer plus Provider
   assert.equal(layers.length, 1)
   assert.equal(layers[0].mode, "global")
   const commands = layers[0].commands
-  assert.deepEqual(commands.map((c) => c.id), ["dynamic-providers.providers"])
-  assert.deepEqual(commands.map((c) => c.slash), [{ name: "providers" }])
+  assert.deepEqual(commands.map((c) => c.id), ["dynamic-providers.providers", "dynamic-providers.session-context"])
+  assert.deepEqual(commands.map((c) => c.slash?.name), ["providers", "session-context"])
   assert.equal(commands[0].palette, true)
   assert.equal(typeof commands[0].run, "function")
   assert.match(commands[0].title, /Providers\+/)
@@ -231,9 +234,9 @@ test("the emitted TUI modules have no filesystem, server or network imports", as
   }
   // tui.js and its JSX view may only import sibling modules and the host-provided OpenTUI
   // runtime aliases; rpc.js stays dependency-free.
-  assert.deepEqual(await specifiersOf("tui.js"), ["./client.js", "./providers-ui.js"])
+  assert.deepEqual(await specifiersOf("tui.js"), ["./client.js", "./flows.js", "./providers-ui.js"])
   assert.deepEqual(await specifiersOf("providers-ui.js"), ["./client.js", "./flows.js", "@opentui/solid/jsx-runtime", "solid-js"])
-  assert.deepEqual(await specifiersOf("flows.js"), ["./client.js"])
+  assert.deepEqual(await specifiersOf("flows.js"), ["./client.js", "./session-context.js"])
   assert.deepEqual(await specifiersOf("client.js"), ["./rpc.js"])
   const rpcSource = await fs.readFile(new URL("../../packages/v2/dist/v2/rpc.js", import.meta.url), "utf8")
   assert.equal(/^import /m.test(rpcSource), false)
@@ -271,7 +274,7 @@ test("add-provider shows approval-required and malformed server results as error
 test("add-model flow lists providers from status, calls addModel with explicit location and succeeds", async () => {
   const { ctx, calls, toasts } = createContext({
     selects: ["proxy"],
-    prompts: ["manual-1, manual-2"],
+    prompts: ["manual-1, manual-2", "", ""],
     responses: {
       status: { providers: [{ id: "proxy", baseURL: "https://api.example.com/v1", models: 2, modelIDs: ["a", "b"] }] },
       addModel: {
@@ -286,7 +289,7 @@ test("add-model flow lists providers from status, calls addModel with explicit l
   })
   await runAddModel(ctx)
   const rpcCalls = calls.filter((c) => c.type === "rpc")
-  assert.deepEqual(rpcCalls.map((c) => c.name), ["status", "addModel"])
+  assert.deepEqual(rpcCalls.map((c) => c.name), ["status", "addModel", "status"])
   assert.deepEqual(rpcCalls[0].input, {})
   assert.deepEqual(rpcCalls[0].options, { location: { directory: "/remote/project" } })
   assert.deepEqual(rpcCalls[1].input, { providerID: "proxy", modelIDs: ["manual-1", "manual-2"], type: "chat" })
@@ -295,9 +298,41 @@ test("add-model flow lists providers from status, calls addModel with explicit l
   assert.match(toasts.at(-1).message, /Added 2 model\(s\)/)
 })
 
+test("add-model asks for max input/output tokens, sends the limit, and asks the default thinking level", async () => {
+  const { ctx, calls } = createContext({
+    prompts: ["limit-1", "200000", "8192"],
+    selects: ["proxy", "chat", "on:high"],
+    responses: {
+      addModel: {
+        ok: true,
+        message: "Added 1 model(s) to 'proxy'.",
+        added: ["limit-1"],
+        skipped: [],
+        configPath: "/remote/project/opencode.jsonc",
+        discoveryKept: true,
+      },
+      status: [
+        { providers: [{ id: "proxy", baseURL: "https://api.example.com/v1", models: 0, modelIDs: [] }] },
+        { providers: [{ id: "proxy", baseURL: "https://api.example.com/v1", models: 1, modelIDs: ["limit-1"], modelDetails: [{ id: "limit-1", name: "Limit 1", thinking: { toggle: true, efforts: ["low", "high"] } }] }] },
+      ],
+      setModelThinking: [{ ok: true, message: "Thinking set to high for 'proxy/limit-1'.", providerID: "proxy", modelID: "limit-1", enabled: true, effort: "high", persisted: true }],
+    },
+  })
+  await runAddModel(ctx)
+  const rpcCalls = calls.filter((c) => c.type === "rpc")
+  assert.deepEqual(rpcCalls.map((c) => c.name), ["status", "addModel", "status", "setModelThinking"])
+  assert.deepEqual(rpcCalls[1].input, {
+    providerID: "proxy",
+    modelIDs: ["limit-1"],
+    type: "chat",
+    limit: { input: 200000, output: 8192 },
+  })
+  assert.deepEqual(rpcCalls[3].input, { providerID: "proxy", modelID: "limit-1", enabled: true, effort: "high" })
+})
+
 test("add-model with a known provider skips the picker (fc_additionals detail flow)", async () => {
   const { ctx, calls } = createContext({
-    prompts: ["manual-1, manual-2"],
+    prompts: ["manual-1, manual-2", "", ""],
     responses: {
       addModel: {
         ok: true,
@@ -311,13 +346,13 @@ test("add-model with a known provider skips the picker (fc_additionals detail fl
   })
   const ok = await runAddModel(ctx, "proxy")
   assert.equal(ok, true)
-  assert.deepEqual(calls.filter((c) => c.type === "rpc").map((c) => c.name), ["addModel"], "no provider picker roundtrip")
+  assert.deepEqual(calls.filter((c) => c.type === "rpc").map((c) => c.name), ["addModel", "status"], "no provider picker roundtrip")
   assert.deepEqual(calls.find((c) => c.type === "rpc").input, { providerID: "proxy", modelIDs: ["manual-1", "manual-2"], type: "chat" })
 })
 
 test("add-model offers the OpenCode model types (chat default) and sends the selected type", async () => {
   const decision = createContext({
-    prompts: ["classifier-1"],
+    prompts: ["classifier-1", "", ""],
     selects: ["decision"],
     responses: {
       addModel: {
@@ -351,7 +386,7 @@ test("cancelling the add-model type picker makes no addModel RPC call", async ()
 test("add-model surfaces a failure result without success-only fields as the server message", async () => {
   const { ctx, calls, toasts } = createContext({
     selects: ["proxy"],
-    prompts: ["bad#id"],
+    prompts: ["bad#id", "", ""],
     responses: {
       status: { providers: [{ id: "proxy", baseURL: "https://api.example.com/v1", models: 0, modelIDs: [] }] },
       addModel: { ok: false, code: "invalid", message: "No model was added. Skipped: bad#id." },
@@ -422,7 +457,7 @@ test("Providers+ metadata shows the model type and badges non-chat types", () =>
 
 test("fc_additionals lists providers (always with add-provider and refresh-all) and opens a detail view with all model IDs", async () => {
   const { model } = await createModel({ responses: { status: { providers: STATUS_PROVIDERS } } })
-  assert.deepEqual(model.rows().map((row) => row.kind), ["add-provider", "refresh-all", "provider", "provider"])
+  assert.deepEqual(model.rows().map((row) => row.kind), ["add-provider", "refresh-all", "provider", "provider", "session-context"])
   assert.equal(model.rows()[0].kind, "add-provider", "add-provider is always offered")
   assert.equal(model.rows()[1].kind, "refresh-all", "refresh-all lives in the dialog (legacy slash command removed)")
   assert.equal(model.providers().find((p) => p.id === "other").lastError, "HTTP 401")
@@ -627,7 +662,7 @@ test("fc_additionals add-model flow closes the dialog, runs the wizard for the p
   const env = await createModel({
     select: "proxy",
     onReopen: (select) => reopens.push(select),
-    prompts: ["m1, m2"],
+    prompts: ["m1, m2", "", ""],
     responses: {
       status: { providers: STATUS_PROVIDERS },
       addModel: { ok: true, message: "Added 2 model(s) to 'proxy'.", added: ["m1", "m2"], skipped: [], configPath: "/p", discoveryKept: true },

@@ -346,6 +346,7 @@ export function createHost({ directory, configProviders: staticConfig = {}, cata
     location: { directory, project: { id: "test" } },
     options: {},
     calls,
+    pluginStorage,
     configProviders: staticConfig,
     stored,
     /** Simulates core reacting to config.updated: re-read the file, reload integrations + providers. */
@@ -453,7 +454,27 @@ export function createHost({ directory, configProviders: staticConfig = {}, cata
       get: async (key) => (pluginStorage.has(key) ? structuredClone(pluginStorage.get(key)) : undefined),
       set: async (key, value) => { pluginStorage.set(key, structuredClone(value)) },
       remove: async (key) => { pluginStorage.delete(key) },
-      scan: async () => ({ entries: [] }),
+      scan: async (input = {}) => ({
+        entries: [...pluginStorage.entries()]
+          .filter(([key]) => !input.prefix || key.startsWith(input.prefix))
+          .slice(0, input.limit ?? 1000)
+          .map(([key, value]) => ({ key, value: structuredClone(value) })),
+      }),
+    },
+    session: {
+      current: undefined,
+      switched: [],
+      hooks: {},
+      get: async () => (host.session.current ? { data: { model: structuredClone(host.session.current) } } : { data: {} }),
+      switchModel: async (input) => {
+        host.session.switched.push(structuredClone(input))
+        host.session.current = structuredClone(input.model)
+        return { data: structuredClone(input.model) }
+      },
+      hook: async (name, callback) => {
+        host.session.hooks[name] = callback
+        return { dispose: async () => undefined }
+      },
     },
     /** Stores a credential like /connect does on the server (newest becomes active) and publishes the event. */
     connect(integrationID, value, label = "test") {
