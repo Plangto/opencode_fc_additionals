@@ -156,9 +156,9 @@ async function createGui({ selected = "", providers = [], props = {}, statusExtr
   }
   services.Dialog = {
     PromptAsync: async () => (typeof prompt === "function" ? prompt() : prompt),
-    SelectAsync: async () => {
+    SelectAsync: async (request) => {
       if (Array.isArray(select)) return select.shift() ?? null
-      return typeof select === "function" ? select() : select
+      return typeof select === "function" ? select(request?.options) : select
     },
     ConfirmAsync: async () => confirm,
   }
@@ -489,36 +489,63 @@ test("GUI auto-compact is configured on Settings+ (This chat), never in OpenCode
   assert.equal(gui.toasts.at(-1).type, "success")
 })
 
-test("GUI Providers+ has no thinking picker: thinking is chosen in OpenCode's model picker, and limits stay under Limits", async () => {
+test("GUI Providers+ has no thinking picker; model Settings shows real max input/output values without max context", async () => {
   const provider = {
     id: "proxy",
     baseURL: "https://api.example.com/v1",
     models: 1,
     modelIDs: ["a"],
-    modelDetails: [{ id: "a", name: "Model A", thinking: { toggle: true, efforts: ["low", "high"] } }],
+    modelDetails: [{ id: "a", name: "Model A", context: 128000, output: 4096, thinking: { toggle: true, efforts: ["low", "high"] } }],
   }
   const gui = await createGui({
     selected: "proxy",
     providers: [provider],
     props: { sessionId: "ses_think" },
-    select: "context",
+    select: ["input", "64000"],
     prompt: "64000",
     rpcResults: {
       getSessionContext: { sessionID: "ses_think", providerID: "proxy", modelID: "a" },
-      setModelLimit: { ok: true, message: "Max context saved.", limit: { context: 64000 }, persisted: true },
+      setModelLimit: { ok: true, message: "Max input saved.", limit: { input: 64000 }, persisted: true },
     },
   })
   const hasBadge = (text) => gui.walk(gui.tree(), (entry) => entry.kind === "badge" && entry.props.text === text).length > 0
   assert.equal(hasBadge("chat think: unset"), false)
   assert.equal(hasBadge("thinking"), true)
   assert.equal(hasBadge("thinking in model picker"), false)
-  assert.equal(gui.buttons().some((entry) => entry.props.text === "Settings"), false)
-  const limitsButton = gui.buttons().find((entry) => entry.props.text === "Limits")
-  limitsButton.props.onPress()
+  assert.equal(gui.buttons().some((entry) => entry.props.text === "Limits"), false)
+  const settingsButton = gui.buttons().find((entry) => entry.props.text === "Settings")
+  settingsButton.props.onPress()
   await new Promise((resolve) => setTimeout(resolve, 30))
   assert.equal(gui.calls.some((entry) => entry.method === "setSessionThinking"), false)
   assert.equal(gui.calls.some((entry) => entry.method === "setModelThinking"), false)
   const call = gui.calls.find((entry) => entry.method === "setModelLimit")
-  assert.deepEqual(call.input, { providerID: "proxy", modelID: "a", context: 64000 })
+  assert.deepEqual(call.input, { providerID: "proxy", modelID: "a", input: 64000 })
   assert.equal(gui.toasts.at(-1).type, "success")
+})
+
+test("GUI model Settings dialog shows effective max input (not default) and no max context option", async () => {
+  const provider = {
+    id: "proxy",
+    baseURL: "https://api.example.com/v1",
+    models: 1,
+    modelIDs: ["a"],
+    modelDetails: [{ id: "a", name: "Model A", context: 128000, output: 4096 }],
+  }
+  let shown = null
+  const gui = await createGui({
+    selected: "proxy",
+    providers: [provider],
+    select: (options) => {
+      shown = options
+      return null
+    },
+  })
+  const settingsButton = gui.buttons().find((entry) => entry.props.text === "Settings")
+  settingsButton.props.onPress()
+  await new Promise((resolve) => setTimeout(resolve, 25))
+  const labels = (shown ?? []).map((entry) => entry.label)
+  assert.equal(labels.some((label) => label === "Max input: 128000"), true, "effective input value is shown")
+  assert.equal(labels.some((label) => /default/.test(label)), false, "no default label for max input")
+  assert.equal(labels.some((label) => /max context/i.test(label)), false, "max context option removed")
+  assert.equal(labels.some((label) => label === "Max output: 4096"), true)
 })

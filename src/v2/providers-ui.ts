@@ -593,8 +593,8 @@ export function metadataLine(detail: ModelDetail): string {
   const bits: string[] = []
   if (detail.type !== undefined && detail.type.length > 0) bits.push(detail.type)
   if (detail.name.length > 0 && detail.name !== detail.id) bits.push(detail.name)
-  if (detail.context !== undefined) bits.push(`${formatTokens(detail.context)} ctx`)
-  if (detail.inputLimit !== undefined) bits.push(`${formatTokens(detail.inputLimit)} in`)
+  const inputTokens = detail.inputLimit ?? detail.context
+  if (inputTokens !== undefined) bits.push(`${formatTokens(inputTokens)} in`)
   if (detail.output !== undefined) bits.push(`${formatTokens(detail.output)} out`)
   if (detail.input !== undefined && detail.input.length > 0) bits.push(detail.input.join("+"))
   if (detail.tools === true) bits.push("tools")

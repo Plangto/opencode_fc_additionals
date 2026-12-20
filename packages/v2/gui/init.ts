@@ -746,9 +746,9 @@ export default plugin.defineWindow((ctx) => {
     })
   }
 
-  async function editLimitField(provider: ProviderStatus, model: ModelDetail, field: "context" | "input" | "output"): Promise<void> {
-    const current = field === "context" ? model.context : field === "input" ? model.inputLimit : model.output
-    const label = field === "context" ? "Max context" : field === "input" ? "Max input" : "Max output"
+  async function editLimitField(provider: ProviderStatus, model: ModelDetail, field: "input" | "output"): Promise<void> {
+    const current = field === "input" ? model.inputLimit ?? model.context : model.output
+    const label = field === "input" ? "Max input" : "Max output"
     const raw = await Dialog.PromptAsync({
       title: `${label} — ${provider.id}/${model.id}`,
       body: "Enter a token limit. Enter 0 for the default.",
@@ -799,13 +799,8 @@ export default plugin.defineWindow((ctx) => {
       try {
         const options: DialogSelectOption[] = [
           {
-            value: "context",
-            label: `Max context: ${model.context ?? "default"}`,
-            description: "Change context window",
-          },
-          {
             value: "input",
-            label: `Max input: ${model.inputLimit ?? "default"}`,
+            label: `Max input: ${model.inputLimit ?? model.context ?? "default"}`,
             description: "Change max input tokens",
           },
           {
@@ -815,12 +810,12 @@ export default plugin.defineWindow((ctx) => {
           },
         ]
         const field = await Dialog.SelectAsync({
-          title: `Model limits — ${provider.id}/${model.id}`,
+          title: `Model settings — ${provider.id}/${model.id}`,
           body: "Model limits only. Thinking levels are chosen in OpenCode's model picker.",
           options,
         })
         if (!field) return
-        if (field === "context" || field === "input" || field === "output") {
+        if (field === "input" || field === "output") {
           await editLimitField(provider, model, field)
         }
       } catch (cause) {
@@ -1247,8 +1242,8 @@ export default plugin.defineWindow((ctx) => {
 
   function modelRow(view: View, provider: ProviderStatus, model: ModelDetail, sessionId?: string): UiNode {
     const meta: string[] = []
-    if (model.context !== undefined) meta.push(`max context ${model.context}`)
-    if (model.inputLimit !== undefined) meta.push(`max input ${model.inputLimit}`)
+    const effectiveInput = model.inputLimit ?? model.context
+    if (effectiveInput !== undefined) meta.push(`max input ${effectiveInput}`)
     if (model.output !== undefined) meta.push(`max output ${model.output}`)
     if (model.input && model.input.length > 0) meta.push(`modalities ${model.input.join(", ")}`)
     meta.push(model.tools ? "tools" : "no tools")
@@ -1284,7 +1279,7 @@ export default plugin.defineWindow((ctx) => {
           ui.text(meta.join(" · "), { size: 11, color: "text-weak", wrap: true }),
         ]),
         ui.button({
-          text: "Limits",
+          text: "Settings",
           size: "small",
           variant: "outline",
           disabled: isBusy(`limit:${provider.id}:${model.id}`),
