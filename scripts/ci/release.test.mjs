@@ -431,7 +431,7 @@ for (const job of ["publish-v1", "publish-v2"]) {
     const r = await runPublishStep(job, { version: "2.2.0", packument: packumentOf({ "2.1.0": {} }, "2.1.0"), distTags: [200, { latest: "2.1.0", next: "2.2.0-rc.1" }] })
     assert.equal(r.status, 0, r.out)
     assert.deepEqual(r.publishes, [`publish ./${r.tarball} --access public --tag latest --registry ${r.registry} --provenance --ignore-scripts`])
-    assert.deepEqual(r.seen, [`/${publishStep(job).name}`, `/-/package/${publishStep(job).name}/dist-tags`])
+    assert.deepEqual(r.seen, [`/${encodeURIComponent(publishStep(job).name)}`, `/-/package/${encodeURIComponent(publishStep(job).name)}/dist-tags`])
     const overRc = await runPublishStep(job, { version: "2.2.0", packument: packumentOf({ "2.1.0": {} }, "2.2.0-rc.1"), distTags: [200, { latest: "2.2.0-rc.1" }] })
     assert.equal(overRc.status, 0, overRc.out)
     assert.equal(overRc.publishes.length, 1)
