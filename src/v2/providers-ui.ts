@@ -265,26 +265,12 @@ export function createProvidersModel(ctx: Context, options: ProvidersModelOption
   function openThinking(modelID: string): void {
     const detail = modelsOf(selectedProvider()).find((entry) => entry.id === modelID)
     if (detail === undefined) return
-    if (detail.thinking === undefined) {
-      toast({
-        message: `Model '${selected() ?? ""}/${modelID}' has no configurable thinking/effort options.`,
-        variant: "info",
-        duration: 4000,
-      })
-      return
-    }
-    if (!options.sessionId) {
-      toast({
-        title: "Session thinking",
-        message: "Open a chat first; thinking levels are saved per chat, not globally.",
-        variant: "info",
-        duration: 6000,
-      })
-      return
-    }
-    setSelectedModel(modelID)
-    setView("thinking")
-    setCursor(currentThinkingIndex())
+    toast({
+      title: "Thinking in model picker",
+      message: `Pick the thinking level for '${selected() ?? ""}/${modelID}' in OpenCode's own model picker; it is saved per chat.`,
+      variant: "info",
+      duration: 5000,
+    })
   }
 
   function activate(index: number): void {
@@ -701,15 +687,9 @@ function detailRowView(ctx: Context, model: ProvidersModel, row: Row): RowView {
   if (row.kind === "model") {
     const detail = modelsOf(provider).find((entry) => entry.id === row.id)
     if (detail === undefined) return { label: row.id }
-    const summary = thinkingSummary(detail)
     const typeBadge = modelTypeBadge(detail)
-    const badgeBits = [...(typeBadge !== undefined ? [typeBadge] : []), ...(summary !== undefined ? [summary.text] : [])]
-    const badgeFg =
-      typeBadge !== undefined
-        ? col(ctx.theme.text.feedback.warning.base)
-        : summary !== undefined
-          ? summary.fg(ctx)
-          : undefined
+    const badgeBits = typeBadge !== undefined ? [typeBadge] : []
+    const badgeFg = typeBadge !== undefined ? col(ctx.theme.text.feedback.warning.base) : undefined
     return {
       label: `${provider?.id ?? ""}/${detail.id}`,
       detail: metadataLine(detail),

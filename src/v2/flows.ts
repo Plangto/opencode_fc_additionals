@@ -238,7 +238,6 @@ export async function runAddModel(ctx: Context, providerID?: string): Promise<bo
   const route = ctx.ui.router?.current?.()
   const sessionID = route?.type === "session" ? route.sessionID : undefined
   ctx.ui.toast.show({ message: result.message, variant: result.discoveryKept ? "success" : "warning", duration: 8000 })
-  await askAddedModelThinking(ctx, client, selected, result.added, sessionID)
   return true
 }
 
@@ -349,12 +348,12 @@ export async function runSettingsPlus(ctx: Context): Promise<boolean> {
   }
 }
 
-/** Sets, changes or resets the context window limit of the current session. */
+/** Sets, changes or turns off the auto-compact token threshold of the current session. */
 export async function runSessionContext(ctx: Context, sessionID?: string): Promise<boolean> {
   const route = ctx.ui.router?.current?.()
   const sid = sessionID ?? (route?.type === "session" ? route.sessionID : undefined)
   if (!sid) {
-    ctx.ui.toast.show({ message: "Open a session first, then set its context limit.", variant: "warning", duration: 6000 })
+    ctx.ui.toast.show({ message: "Open a session first, then set its auto-compact threshold.", variant: "warning", duration: 6000 })
     return false
   }
   const client = api(ctx)
@@ -362,38 +361,8 @@ export async function runSessionContext(ctx: Context, sessionID?: string): Promi
   try {
     current = await client.getSessionContext({ sessionID: sid })
   } catch (error) {
-    ctx.ui.toast.show({ title: "Session context failed", message: errorMessage(error), variant: "error" })
+    ctx.ui.toast.show({ title: "Auto-compact not changed", message: errorMessage(error), variant: "error" })
     return false
-  }
-  const currentText =
-    current.context !== undefined
-      ? `${formatTokens(current.context)} tokens`
-      : current.defaultContext !== undefined
-        ? `model default (${formatTokens(current.defaultContext)} tokens)`
-        : "model default"
-  const raw = await ctx.ui.dialog.prompt({
-    title: "Session context limit",
-    description: `Max context tokens for this session. Current: ${currentText}. Enter 0 or leave empty to use the model default. OpenCode auto-compacts near the limit.`,
-    placeholder: "e.g. 200000, 600k, 1.2m (0 = model default)",
-    ...(current.context !== undefined ? { value: String(current.context) } : {}),
-  })
-  if (raw === undefined) {
-    ctx.ui.toast.show({ message: "Session context unchanged.", variant: "info" })
-    return false
-  }
-  const trimmed = raw.trim()
-  let context = 0
-  if (trimmed !== "" && trimmed !== "0") {
-    const parsed = parseTokenCount(trimmed)
-    if (parsed === null || parsed === undefined || parsed < SESSION_CONTEXT_MIN) {
-      ctx.ui.toast.show({
-        message: `Invalid context limit. Enter a whole number of at least ${SESSION_CONTEXT_MIN} tokens (e.g. 200000 or 600k), or 0 for the model default.`,
-        variant: "error",
-        duration: 6000,
-      })
-      return false
-    }
-    context = parsed
   }
   const autoCurrent = current.autoCompactAt !== undefined ? `${formatTokens(current.autoCompactAt)} tokens` : "off"
   const autoRaw = await ctx.ui.dialog.prompt({
@@ -420,22 +389,16 @@ export async function runSessionContext(ctx: Context, sessionID?: string): Promi
     }
     autoCompactAt = parsed
   }
-  let result: SetSessionContextResult
   try {
-    result = await client.setSessionContext({ sessionID: sid, context })
-    if (result.ok) {
-      const auto = await client.setSessionAutoCompact({ sessionID: sid, tokens: autoCompactAt })
-      if (!auto.ok) {
-        ctx.ui.toast.show({ title: "Auto-compact not changed", message: auto.message, variant: "error", duration: 8000 })
-        return false
-      }
-      ctx.ui.toast.show({ message: `${result.message} ${auto.message}`, variant: "success", duration: 6000 })
+    const auto = await client.setSessionAutoCompact({ sessionID: sid, tokens: autoCompactAt })
+    if (auto.ok) {
+      ctx.ui.toast.show({ message: auto.message, variant: "success", duration: 6000 })
       return true
     }
+    ctx.ui.toast.show({ title: "Auto-compact not changed", message: auto.message, variant: "error", duration: 8000 })
+    return false
   } catch (error) {
-    ctx.ui.toast.show({ title: "Session context failed", message: errorMessage(error), variant: "error" })
+    ctx.ui.toast.show({ title: "Auto-compact not changed", message: errorMessage(error), variant: "error" })
     return false
   }
-  ctx.ui.toast.show({ title: "Session context not changed", message: result.message, variant: "error", duration: 8000 })
-  return false
 }

@@ -1,4 +1,4 @@
-﻿import type { Plugin } from "@opencode/plugin/tui"
+import type { Plugin } from "@opencode/plugin/tui"
 import { errorMessage, type Context } from "./client.js"
 import { openProviders, renderProvidersButton } from "./providers-ui.js"
 import { runSessionContext, runSettingsPlus } from "./flows.js"
@@ -13,7 +13,7 @@ function commands(ctx: ContextAlias) {
       id: "dynamic-providers.providers",
       title: "Providers+ - providers & models",
       description:
-        "opencode_fc_additionals: manage providers and models, add model IDs, pick this chat's thinking level/effort, refresh and toggle 5h auto refresh",
+        "opencode_fc_additionals: manage providers and models, add model IDs, refresh and toggle 5h auto refresh",
       group: "opencode_fc_additionals",
       palette: true as const,
       slash: { name: "providers" },

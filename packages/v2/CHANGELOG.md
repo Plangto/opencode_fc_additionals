@@ -5,6 +5,13 @@ All notable changes to `@plangto/opencode_fc_additionals_v2` are documented here
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [1.7.3] - 2026-12-21
+
+### Fixed
+- **Blank Settings+ / Providers+ settings pages:** settings pages no longer render inside a fixed-height `scrollY` root; they now use the host's page scroll with native `ui.settingsList` / `ui.settingsRow` cards, so their content is visible. Render and contribution registration are also guarded so one failure cannot blank the plugin or drop other contributions.
+- **Thinking moved out of Providers+:** removed the thinking badges and picker from GUI/TUI Providers+ (and the add-model thinking prompt). Models already expose native OpenCode variants, so thinking level is chosen in OpenCode's own model picker and saved per chat. Model settings in GUI are now just **Limits** (max context/input/output).
+- **Auto-compact placement:** the Context panel now shows a single compact native settings row for auto-compact (threshold + Set/Change/Off, used tokens in the description). The per-session **context limit** controls were removed from the GUI Context panel and TUI `/session-context` flow (the server RPC remains for compatibility).
+
 ## [1.7.2] - 2026-12-21
 
 ### Changed

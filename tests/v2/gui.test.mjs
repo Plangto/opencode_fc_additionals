@@ -32,6 +32,8 @@ function makeUi() {
           if (name === "button") return node("button", args[0] ?? {})
           if (name === "switch") return node("switch", args[0] ?? {})
           if (name === "iconButton") return node("iconButton", args[0] ?? {})
+          if (name === "settingsList") return node("settingsList", args[0] ?? {}, Array.isArray(args[1]) ? args[1] : [])
+          if (name === "settingsRow") return node("settingsRow", args[0] ?? {}, args[1] ? [args[1]] : [])
           if (name === "col" || name === "row" || name === "frame") {
             return node(String(name), args[0] ?? {}, Array.isArray(args[1]) ? args[1] : [])
           }
@@ -416,10 +418,13 @@ test("GUI opencode_fc_additionals settings page holds the provider request timeo
   assert.ok(command)
   assert.equal(command.title, "Settings+ - opencode_fc_additionals settings")
   assert.equal("aliases" in command.slash, false, "GUI slash commands do not accept aliases")
-  assert.equal(gui.hasSettingsLabel("Settings+"), true)
-  assert.equal(gui.hasSettingsLabel("opencode_fc_additionals settings"), true)
-  assert.equal(gui.hasSettingsLabel("Provider request timeout"), true)
+  const timeoutRow = gui
+    .walk(gui.settingsTree(), (entry) => entry.kind === "settingsRow" && entry.props.title === "Provider request timeout")
+    .at(0)
+  assert.ok(timeoutRow, "timeout uses a native settings row")
+  assert.equal(timeoutRow.props.description.includes("180s"), true)
   assert.equal(gui.hasSettingsLabel("Change (180s)"), true)
+  assert.equal(gui.hasSettingsLabel("Auto-compact"), false, "session controls are not on the global settings page")
   const changeButton = gui
     .walk(gui.settingsTree(), (entry) => entry.kind === "button" && entry.props.text === "Change (180s)")
     .at(0)
@@ -431,7 +436,7 @@ test("GUI opencode_fc_additionals settings page holds the provider request timeo
   assert.equal(gui.toasts.at(-1).type, "success")
 })
 
-test("GUI session context limit and auto-compact live at the end of OpenCode's Context panel, not the chat composer", async () => {
+test("GUI auto-compact lives in OpenCode's Context panel as one native settings row (no context limit controls)", async () => {
   const gui = await createGui({
     prompt: "50000",
     rpcResults: {
@@ -451,21 +456,25 @@ test("GUI session context limit and auto-compact live at the end of OpenCode's C
       },
     },
   })
-  assert.equal(gui.slots.some((entry) => entry.at === "composer" || entry.id === "session-context"), false)
+  assert.equal(gui.slots.some((entry) => entry.at === "composer" || entry.id === "session-context" || entry.id === "context-limit"), false)
   const slot = gui.contextSlot()
   assert.ok(slot, "session.panel.end slot is registered")
-  assert.equal(slot.id, "context-limit")
+  assert.equal(slot.id, "session-auto-compact")
   const first = slot.render(gui.view, { sessionId: "ses_1" })
   assert.ok(first, "section renders inside the visible Context panel")
   assert.equal(slot.render(gui.view, { sessionId: "" }), null, "no session, no section")
   await new Promise((resolve) => setTimeout(resolve, 15))
   const menu = slot.render(gui.view, { sessionId: "ses_1" })
   const menuTexts = gui.walk(menu, (entry) => entry.kind === "text").map((entry) => String(entry.props.text ?? ""))
-  assert.equal(menuTexts.includes("Session context"), true)
-  assert.equal(menuTexts.some((text) => text.includes("Used: 25k tokens")), true)
-  assert.equal(menuTexts.includes("Auto-compact: queues at 100k tokens (does not interrupt the AI)."), true)
+  const rows = gui.walk(menu, (entry) => entry.kind === "settingsRow")
+  assert.equal(rows.length, 1, "one compact settings row")
+  assert.equal(rows[0].props.id, "session-auto-compact")
+  assert.match(rows[0].props.title, /Auto-compact at 100k tokens/)
+  assert.match(rows[0].props.description, /Used 25k tokens/)
+  assert.equal(menuTexts.some((text) => /Set limit|Change limit|context limit/i.test(text)), false, "no context limit controls")
+  assert.equal(gui.buttons().some((entry) => entry.props.text === "Set limit"), false)
   const changeButton = gui
-    .walk(menu, (entry) => entry.kind === "button" && entry.props.text === "Change auto-compact")
+    .walk(menu, (entry) => entry.kind === "button" && entry.props.text === "Change")
     .at(0)
   assert.ok(changeButton)
   changeButton.props.onPress()
@@ -473,14 +482,12 @@ test("GUI session context limit and auto-compact live at the end of OpenCode's C
   const call = gui.calls.find((entry) => entry.method === "setSessionAutoCompact")
   assert.deepEqual(call.input, { sessionID: "ses_1", tokens: 50000 })
   const updated = slot.render(gui.view, { sessionId: "ses_1" })
-  const updatedTexts = gui.walk(updated, (entry) => entry.kind === "text").map((entry) => String(entry.props.text ?? ""))
-  assert.equal(updatedTexts.includes("Auto-compact: queues at 50k tokens (does not interrupt the AI)."), true)
+  const updatedRows = gui.walk(updated, (entry) => entry.kind === "settingsRow")
+  assert.match(updatedRows[0].props.title, /Auto-compact at 50k tokens/)
   assert.equal(gui.toasts.at(-1).type, "success")
-  // Hidden when another panel is showing.
-  gui.services = undefined
 })
 
-test("GUI thinking picker saves per-session thinking and never writes the global default", async () => {
+test("GUI Providers+ has no thinking picker: thinking is chosen in OpenCode's model picker, and limits stay under Limits", async () => {
   const provider = {
     id: "proxy",
     baseURL: "https://api.example.com/v1",
@@ -492,58 +499,23 @@ test("GUI thinking picker saves per-session thinking and never writes the global
     selected: "proxy",
     providers: [provider],
     props: { sessionId: "ses_think" },
-    select: ["thinking", "on:high"],
+    select: "context",
+    prompt: "64000",
     rpcResults: {
       getSessionContext: { sessionID: "ses_think", providerID: "proxy", modelID: "a" },
-      setSessionThinking: {
-        ok: true,
-        message: "Session thinking set to high for 'proxy/a'.",
-        sessionID: "ses_think",
-        providerID: "proxy",
-        modelID: "a",
-        enabled: true,
-        effort: "high",
-        applied: true,
-        persisted: true,
-      },
+      setModelLimit: { ok: true, message: "Max context saved.", limit: { context: 64000 }, persisted: true },
     },
   })
   const hasBadge = (text) => gui.walk(gui.tree(), (entry) => entry.kind === "badge" && entry.props.text === text).length > 0
-  await new Promise((resolve) => setTimeout(resolve, 15))
-  assert.equal(hasBadge("chat think: unset"), true)
-  const settingsButton = gui.buttons().find((entry) => entry.props.text === "Settings")
-  settingsButton.props.onPress()
+  assert.equal(hasBadge("chat think: unset"), false)
+  assert.equal(hasBadge("thinking in model picker"), true)
+  assert.equal(gui.buttons().some((entry) => entry.props.text === "Settings"), false)
+  const limitsButton = gui.buttons().find((entry) => entry.props.text === "Limits")
+  limitsButton.props.onPress()
   await new Promise((resolve) => setTimeout(resolve, 30))
-  const call = gui.calls.find((entry) => entry.method === "setSessionThinking")
-  assert.ok(call, "uses the session-scoped thinking RPC")
-  assert.equal(call.input.sessionID, "ses_think")
-  assert.equal(call.input.providerID, "proxy")
-  assert.equal(call.input.modelID, "a")
-  assert.equal(call.input.enabled, true)
-  assert.equal(call.input.effort, "high")
-  assert.equal(gui.calls.some((entry) => entry.method === "setModelThinking"), false, "global default thinking is untouched")
-  assert.equal(gui.toasts.at(-1).type, "success")
-  assert.equal(hasBadge("chat think: high"), true)
-})
-
-test("GUI thinking picker without an open chat explains that thinking is per chat", async () => {
-  const provider = {
-    id: "proxy",
-    baseURL: "https://api.example.com/v1",
-    models: 1,
-    modelIDs: ["a"],
-    modelDetails: [{ id: "a", name: "Model A", thinking: { toggle: true, efforts: ["low", "high"] } }],
-  }
-  const gui = await createGui({
-    selected: "proxy",
-    providers: [provider],
-    select: "thinking",
-    rpcResults: { getSessionContext: { sessionID: "" } },
-  })
-  gui.buttons().find((entry) => entry.props.text === "Settings").props.onPress()
-  await new Promise((resolve) => setTimeout(resolve, 20))
   assert.equal(gui.calls.some((entry) => entry.method === "setSessionThinking"), false)
   assert.equal(gui.calls.some((entry) => entry.method === "setModelThinking"), false)
-  assert.equal(gui.toasts.at(-1).type, "info")
-  assert.match(gui.toasts.at(-1).description, /per chat/i)
+  const call = gui.calls.find((entry) => entry.method === "setModelLimit")
+  assert.deepEqual(call.input, { providerID: "proxy", modelID: "a", context: 64000 })
+  assert.equal(gui.toasts.at(-1).type, "success")
 })

@@ -483,7 +483,6 @@ export default plugin.defineWindow((ctx) => {
         if (res?.ok) {
           Toast.Success("Models added", res.message ?? `Added ${modelIDs.length} model(s).`)
           await loadStatus()
-          await askAddedModelThinking(provider.id, res.added ?? [], resolveSessionId(sessionId))
         } else {
           Toast.Error("Models not added", res?.message ?? "Request failed.")
         }
@@ -796,16 +795,9 @@ export default plugin.defineWindow((ctx) => {
   }
 
   function openModelSettings(provider: ProviderStatus, model: ModelDetail, sessionId?: string): void {
-    const sid = resolveSessionId(sessionId)
-    const sessionPreference = sessionThinkingFor(sid, provider.id, model.id)
     task.spawn(async () => {
       try {
         const options: DialogSelectOption[] = [
-          {
-            value: "thinking",
-            label: `Session thinking: ${sid ? thinkingText({ ...model, preference: sessionPreference }) : "open a chat"}`,
-            description: model.thinking ? "Thinking level for this chat only (not global)" : "This model has no thinking levels",
-          },
           {
             value: "context",
             label: `Max context: ${model.context ?? "default"}`,
@@ -823,15 +815,11 @@ export default plugin.defineWindow((ctx) => {
           },
         ]
         const field = await Dialog.SelectAsync({
-          title: `Model settings — ${provider.id}/${model.id}`,
-          body: "Choose a setting to change.",
+          title: `Model limits — ${provider.id}/${model.id}`,
+          body: "Model limits only. Thinking levels are chosen in OpenCode's model picker.",
           options,
         })
         if (!field) return
-        if (field === "thinking") {
-          pickThinking(provider, model, sid)
-          return
-        }
         if (field === "context" || field === "input" || field === "output") {
           await editLimitField(provider, model, field)
         }
@@ -1269,15 +1257,7 @@ export default plugin.defineWindow((ctx) => {
     const badges: UiNode[] = []
     if (model.source === "custom") badges.push(ui.badge({ text: "custom", variant: "neutral" }))
     if (type !== "chat") badges.push(ui.badge({ text: type, variant: "neutral" }))
-    if (model.thinking) {
-      const sessionPreference = sessionThinkingFor(sessionId, provider.id, model.id)
-      badges.push(
-        ui.badge({
-          text: sessionId ? `chat think: ${thinkingText({ ...model, preference: sessionPreference })}` : "think: per chat",
-          variant: "accent",
-        }),
-      )
-    }
+    if (model.thinking) badges.push(ui.badge({ text: "thinking in model picker", variant: "neutral" }))
     return ui.frame(
       {
         key: `model-${model.id}`,
@@ -1304,10 +1284,10 @@ export default plugin.defineWindow((ctx) => {
           ui.text(meta.join(" · "), { size: 11, color: "text-weak", wrap: true }),
         ]),
         ui.button({
-          text: "Settings",
+          text: "Limits",
           size: "small",
           variant: "outline",
-          disabled: isBusy(`thinking:${provider.id}:${model.id}`) || isBusy(`limit:${provider.id}:${model.id}`),
+          disabled: isBusy(`limit:${provider.id}:${model.id}`),
           onPress: view.Handler(() => openModelSettings(provider, model, sessionId)),
         }),
       ],
@@ -1426,61 +1406,33 @@ export default plugin.defineWindow((ctx) => {
 
   function sessionContextMenu(view: View, sessionId: string): UiNode {
     const state = sessionContexts.get(sessionId)
-    const key = `session-context:${sessionId}`
-    const saving = isBusy(key)
-    const current =
-      state?.loading === true
-        ? "Loading..."
-        : state?.context !== undefined
-          ? `${formatTokenCount(state.context)} tokens (custom)`
-          : state?.defaultContext !== undefined
-            ? `${formatTokenCount(state.defaultContext)} tokens (model default)`
-            : "Model default"
-    const compactAt =
-      state?.autoCompactAt !== undefined
-        ? `Auto-compact: queues at ${formatTokenCount(state.autoCompactAt)} tokens (does not interrupt the AI).`
-        : "Auto-compact: off (model default window compaction still applies)."
+    const savingAuto = isBusy(`session-auto-compact:${sessionId}`)
+    const threshold = state?.autoCompactAt
     const used =
       state?.usedTokens !== undefined
-        ? `Used: ${formatTokenCount(state.usedTokens)} tokens. ${state?.context !== undefined ? `Auto-compacts near ${formatTokenCount(Math.max(0, state.context - Math.max(Math.floor(state.context * 0.15), state.context >= 32000 ? 16000 : 0)))} tokens.` : ""}`
-        : state?.context !== undefined
-          ? `Auto-compacts near ${formatTokenCount(Math.max(0, state.context - Math.max(Math.floor(state.context * 0.15), state.context >= 32000 ? 16000 : 0)))} tokens.`
-          : "OpenCode auto-compacts near the model's context limit."
-    const savingAuto = isBusy(`session-auto-compact:${sessionId}`)
-    return ui.col({ w: "full", gap: 8 }, [
-        ui.col({ w: "full", gap: 2 }, [
-          ui.text("Session context", { size: 12, weight: "semibold", color: "text-strong" }),
-          ui.text(`Current: ${current}`, { size: 11, color: "text-weak", wrap: true }),
-          ui.text(used, { size: 11, color: "text-weaker", wrap: true }),
-          ui.text(compactAt, { size: 11, color: "text-weaker", wrap: true }),
-        ]),
-        ui.row({ align: "center", gap: 6, wrap: true }, [
+        ? `Used ${formatTokenCount(state.usedTokens)} tokens. `
+        : ""
+    const description =
+      threshold !== undefined
+        ? `${used}Queues a compaction at ${formatTokenCount(threshold)} tokens without interrupting the AI.`
+        : `${used}Off. OpenCode still compacts near the model's context limit.`
+    return ui.settingsList({ key: `session-auto-compact-list-${sessionId}`, title: "Auto-compact" }, [
+      ui.settingsRow(
+        {
+          key: `session-auto-compact-row-${sessionId}`,
+          id: "session-auto-compact",
+          title: threshold !== undefined ? `Auto-compact at ${formatTokenCount(threshold)} tokens` : "Auto-compact",
+          description,
+        },
+        ui.row({ align: "center", gap: 6, shrink: true }, [
           ui.button({
-            text: saving ? "Saving..." : state?.context !== undefined ? "Change limit" : "Set limit",
-            size: "small",
-            variant: "outline",
-            disabled: saving || state?.loading === true,
-            onPress: view.Handler(() => changeSessionContext(sessionId)),
-          }),
-          ...(state?.context !== undefined
-            ? [
-                ui.button({
-                  text: "Reset",
-                  size: "small",
-                  variant: "ghost",
-                  disabled: saving,
-                  onPress: view.Handler(() => changeSessionContext(sessionId, "0")),
-                }),
-              ]
-            : []),
-          ui.button({
-            text: savingAuto ? "Saving..." : state?.autoCompactAt !== undefined ? "Change auto-compact" : "Set auto-compact",
+            text: savingAuto ? "Saving..." : threshold !== undefined ? "Change" : "Set",
             size: "small",
             variant: "outline",
             disabled: savingAuto || state?.loading === true,
             onPress: view.Handler(() => changeSessionAutoCompact(sessionId)),
           }),
-          ...(state?.autoCompactAt !== undefined
+          ...(threshold !== undefined
             ? [
                 ui.button({
                   text: "Off",
@@ -1492,62 +1444,34 @@ export default plugin.defineWindow((ctx) => {
               ]
             : []),
         ]),
+      ),
     ])
   }
 
   function settingsPlusPage(view: View): UiNode {
-    const header = ui.col({ w: "full", gap: 4 }, [
-      ui.text("opencode_fc_additionals", { size: 11, color: "text-weak" }),
-      ui.text("Settings+", { size: 20, weight: "semibold", color: "text-strong" }),
-      ui.text("opencode_fc_additionals settings", {
-        size: 12,
-        color: "text-weak",
-        wrap: true,
-      }),
-    ])
-    return ui.col({ w: "full", grow: 1, minH: 0, gap: 10, pad: 14, fill: "bg-base", scrollY: true }, [
-      header,
-      requestTimeoutCard(view),
-    ])
-  }
-
-  function requestTimeoutCard(view: View): UiNode {
     const saving = isBusy("request-timeout")
-    return ui.frame(
-      {
-        key: "request-timeout-card",
-        direction: "row",
-        w: "full",
-        align: "center",
-        gap: 10,
-        px: 12,
-        py: 10,
-        fill: "surface-1",
-        border: "border-weak",
-        borderWidth: 1,
-        radius: 8,
-      },
-      [
-        ui.col({ grow: 1, gap: 2 }, [
-          ui.text("Provider request timeout", { size: 12, weight: "semibold", color: "text-strong" }),
-          ui.text(`Whole-request timeout for managed providers: ${requestTimeoutSeconds}s (OpenCode settings.timeout). Providers with their own settings.timeout keep it.`, {
-            size: 11,
-            color: "text-weak",
-            wrap: true,
+    return ui.col({ key: "settings-plus-page", w: "full", gap: 16 }, [
+      ui.settingsList({ key: "settings-plus-list", title: "Providers+" }, [
+        ui.settingsRow(
+          {
+            key: "request-timeout-row",
+            id: "request-timeout",
+            title: "Provider request timeout",
+            description: `Whole-request timeout for managed providers: ${requestTimeoutSeconds}s (OpenCode settings.timeout). Providers with their own settings.timeout keep it.`,
+          },
+          ui.button({
+            text: saving ? "Saving..." : `Change (${requestTimeoutSeconds}s)`,
+            size: "small",
+            variant: "outline",
+            disabled: saving,
+            onPress: view.Handler(() => changeRequestTimeout()),
           }),
-        ]),
-        ui.button({
-          text: saving ? "Saving..." : `Change (${requestTimeoutSeconds}s)`,
-          size: "small",
-          variant: "outline",
-          disabled: saving,
-          onPress: view.Handler(() => changeRequestTimeout()),
-        }),
-      ],
-    )
+        ),
+      ]),
+    ])
   }
 
-  function buildPanel(view: View, explicitSessionId?: string): UiNode {
+  function buildPanel(view: View, explicitSessionId: string | undefined, inSettings: boolean): UiNode {
     const sessionId = resolveSessionId(explicitSessionId)
     if (sessionId) ensureSessionContext(sessionId)
     const header = ui.col({ w: "full", gap: 4 }, [
@@ -1612,8 +1536,13 @@ export default plugin.defineWindow((ctx) => {
       }),
     )
 
-    // `grow: 1` + `minH: 0` lets this column take the panel's bounded height so `scrollY`
-    // actually scrolls the provider/model list instead of expanding to content height.
+    if (inSettings) {
+      // Settings pages scroll themselves: no fixed-height/scroll root here, or the whole
+      // page collapses to zero height and only the host's title remains visible.
+      return ui.col({ key: "providers-plus-settings", w: "full", gap: 12 }, [header, ui.divider(), ...body])
+    }
+    // `grow: 1` + `minH: 0` lets this column take the side panel's bounded height so
+    // `scrollY` actually scrolls the provider/model list instead of expanding.
     return ui.col({ w: "full", grow: 1, minH: 0, gap: 10, pad: 14, fill: "bg-base", scrollY: true }, [
       header,
       ui.divider(),
@@ -1621,58 +1550,99 @@ export default plugin.defineWindow((ctx) => {
     ])
   }
 
-  const render = (view: View, sessionId?: string) => {
-    const sid = resolveSessionId(sessionId)
-    return view.Memo(
-      "providers-plus",
-      `${changed.Version()}:${loading}:${selected ?? ""}:${[...busyKeys].sort().join(",")}:${error}:${sid ?? ""}:${providers
-        .map((provider) => `${provider.id}:${provider.models}:${provider.autoRefresh === true}:${provider.pending === true}:${provider.lastError ?? ""}:${(provider.accounts ?? []).map((account) => `${account.id}:${account.label}:${account.active ? 1 : 0}`).join(",")}`)
-        .join("|")}`,
-      () => buildPanel(view, sid),
-    )
+  function safeNode(fallbackLabel: string, build: () => UiNode | null): UiNode | null {
+    try {
+      return build()
+    } catch (cause) {
+      console.error(`${fallbackLabel}:`, cause)
+      const message = cause instanceof Error ? cause.message : String(cause)
+      try {
+        return ui.settingsList({ key: `error-${fallbackLabel}`, title: fallbackLabel }, [
+          ui.settingsRow({ id: `error-row-${fallbackLabel}`, title: "This panel failed to render", description: message }, ui.text("Error", { size: 11, color: "status-danger" })),
+        ])
+      } catch {
+        try {
+          return ui.text(`${fallbackLabel}: ${message}`, { size: 12, color: "status-danger", wrap: true })
+        } catch {
+          return null
+        }
+      }
+    }
   }
 
+  const render = (view: View, sessionId: string | undefined, inSettings: boolean) =>
+    safeNode("Providers+", () => {
+      let sid: string | undefined
+      try {
+        sid = resolveSessionId(sessionId)
+      } catch {
+        sid = sessionId
+      }
+      return view.Memo(
+        inSettings ? "providers-plus-settings" : "providers-plus",
+        `${changed.Version()}:${inSettings ? 1 : 0}:${loading}:${selected ?? ""}:${[...busyKeys].sort().join(",")}:${error}:${sid ?? ""}:${providers
+          .map((provider) => `${provider.id}:${provider.models}:${provider.autoRefresh === true}:${provider.pending === true}:${provider.lastError ?? ""}:${(provider.accounts ?? []).map((account) => `${account.id}:${account.label}:${account.active ? 1 : 0}`).join(",")}`)
+          .join("|")}`,
+        () => buildPanel(view, sid, inSettings),
+      )
+    })
+
   const renderSettings = (view: View) =>
-    view.Memo(
-      "settings-plus",
-      `${changed.Version()}:${requestTimeoutSeconds}:${[...busyKeys].sort().join(",")}`,
-      () => settingsPlusPage(view),
+    safeNode("Settings+", () =>
+      view.Memo(
+        "settings-plus",
+        `${changed.Version()}:${requestTimeoutSeconds}:${[...busyKeys].sort().join(",")}`,
+        () => settingsPlusPage(view),
+      ),
     )
 
-  ctx.AddPanel({
-    id: "providers",
-    title: "Providers+",
-    description: "Manage dynamic providers and models",
-    icon: "providers",
-    order: 20,
-    mobile: { title: "Providers+", order: 20, kind: "tab", icon: "providers" },
-    render: (view, props) => render(view, typeof props?.sessionId === "string" ? props.sessionId : undefined),
-  })
+  const register = (label: string, add: () => void): void => {
+    try {
+      add()
+    } catch (cause) {
+      console.error(`opencode_fc_additionals GUI: ${label} failed:`, cause)
+    }
+  }
 
-  ctx.AddSettingsPage({
-    id: "providers",
-    title: "Providers+",
-    description: "opencode_fc_additionals: dynamic providers, models, thinking levels and refreshes",
-    icon: "providers",
-    render: (view) => render(view),
-  })
+  register("panel", () =>
+    ctx.AddPanel({
+      id: "providers",
+      title: "Providers+",
+      description: "Manage dynamic providers and models",
+      icon: "providers",
+      order: 20,
+      mobile: { title: "Providers+", order: 20, kind: "tab", icon: "providers" },
+      render: (view, props) => render(view, typeof props?.sessionId === "string" ? props.sessionId : undefined, false),
+    }),
+  )
 
-  ctx.AddSettingsPage({
-    id: "settings-plus",
-    title: "Settings+",
-    description: "opencode_fc_additionals settings",
-    entries: [
-      { id: "request-timeout", title: "Provider request timeout", description: "Whole-request timeout for managed providers", keywords: "timeout request provider" },
-    ],
-    render: (view) => renderSettings(view),
-  })
+  register("settings page providers", () =>
+    ctx.AddSettingsPage({
+      id: "providers",
+      title: "Providers+",
+      description: "opencode_fc_additionals: dynamic providers, models and refreshes",
+      icon: "providers",
+      render: (view) => render(view, undefined, true),
+    }),
+  )
 
-  // Session context limit & auto-compact belong to OpenCode's own Context panel, at its end,
-  // not to the chat composer or Providers+.
+  register("settings page settings-plus", () =>
+    ctx.AddSettingsPage({
+      id: "settings-plus",
+      title: "Settings+",
+      description: "opencode_fc_additionals settings",
+      entries: [
+        { id: "request-timeout", title: "Provider request timeout", description: "Whole-request timeout for managed providers", keywords: "timeout request provider" },
+      ],
+      render: (view) => renderSettings(view),
+    }),
+  )
+
+  // Auto-compact lives in OpenCode's own Context panel, at its end, using native settings rows.
   try {
     if (typeof ctx.AddSlot === "function") {
       ctx.AddSlot({
-        id: "context-limit",
+        id: "session-auto-compact",
         at: "session.panel.end",
         order: 90,
         render: (view: View, props: { sessionId?: string }) => {
@@ -1691,10 +1661,12 @@ export default plugin.defineWindow((ctx) => {
           if (!visible) return null
           ensureSessionContext(sid)
           const contextState = sessionContexts.get(sid)
-          return view.Memo(
-            "context-panel-settings",
-            `${changed.Version()}:${sid}:${contextState?.loading === true ? 1 : 0}:${contextState?.context ?? ""}:${contextState?.defaultContext ?? ""}:${contextState?.autoCompactAt ?? ""}:${contextState?.usedTokens ?? ""}`,
-            () => sessionContextMenu(view, sid),
+          return safeNode("Auto-compact", () =>
+            view.Memo(
+              "context-panel-auto-compact",
+              `${changed.Version()}:${sid}:${contextState?.loading === true ? 1 : 0}:${contextState?.autoCompactAt ?? ""}:${contextState?.usedTokens ?? ""}`,
+              () => sessionContextMenu(view, sid),
+            ),
           )
         },
       })
@@ -1703,33 +1675,39 @@ export default plugin.defineWindow((ctx) => {
     // Slots are optional on older hosts; the /session-context flow still works.
   }
 
-  ctx.AddCommand({
-    id: "open",
-    title: "Providers+: providers & models",
-    description:
-      "opencode_fc_additionals: manage providers and models, add model IDs, pick session thinking level, refresh",
-    keywords: "opencode_fc_additionals providers models thinking refresh",
-    group: "opencode_fc_additionals",
-    slash: { name: "providers" },
-    run: () => openProviders(),
-  })
+  register("command open", () =>
+    ctx.AddCommand({
+      id: "open",
+      title: "Providers+: providers & models",
+      description:
+        "opencode_fc_additionals: manage providers and models, add model IDs, refresh",
+      keywords: "opencode_fc_additionals providers models refresh",
+      group: "opencode_fc_additionals",
+      slash: { name: "providers" },
+      run: () => openProviders(),
+    }),
+  )
 
-  ctx.AddCommand({
-    id: "open-settings",
-    title: "Settings+ - opencode_fc_additionals settings",
-    description: "opencode_fc_additionals: provider request timeout and shared settings",
-    keywords: "opencode_fc_additionals settings timeout",
-    group: "opencode_fc_additionals",
-    slash: { name: "settings-plus" },
-    run: () => Layout.OpenSettings("settings-plus"),
-  })
+  register("command open-settings", () =>
+    ctx.AddCommand({
+      id: "open-settings",
+      title: "Settings+ - opencode_fc_additionals settings",
+      description: "opencode_fc_additionals: provider request timeout and shared settings",
+      keywords: "opencode_fc_additionals settings timeout",
+      group: "opencode_fc_additionals",
+      slash: { name: "settings-plus" },
+      run: () => Layout.OpenSettings("settings-plus"),
+    }),
+  )
 
-  ctx.AddTitlebarItem({
-    id: "open-providers",
-    alwaysInTitlebar: true,
-    show: () => ({ icon: "providers", label: "Providers+", busy: busyKeys.size > 0 }),
-    run: () => openProviders(),
-  })
+  register("titlebar", () =>
+    ctx.AddTitlebarItem({
+      id: "open-providers",
+      alwaysInTitlebar: true,
+      show: () => ({ icon: "providers", label: "Providers+", busy: busyKeys.size > 0 }),
+      run: () => openProviders(),
+    }),
+  )
 
   try {
     Server.OnEvent("config.updated", { allServers: true }).Connect(() => {
