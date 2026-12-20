@@ -154,8 +154,10 @@ let lookup: Promise<CatalogLookup> | null = null
 let catalogFetch: Promise<ModelsDevCatalog | null> | null = null
 let catalogFetchToken: object | undefined
 let catalogFailedAt = 0
+let cacheEpoch = 0
 
 export function clearModelsDevCache(): void {
+  cacheEpoch++
   lookup = null
   catalogFetch = null
   catalogFetchToken = undefined
@@ -219,15 +221,22 @@ function readCache(): { timestamp: number; data: ModelsDevCatalog } | null {
 function writeCache(data: ModelsDevCatalog): void {
   // Asynchronous best-effort write (temp file + rename): a ~7 MB catalog never blocks
   // discovery or the event loop, and a crash cannot leave a half-written cache.
+  const epoch = cacheEpoch
   try {
     const file = cacheFiles()[0]
     const dir = path.dirname(file)
     fs.mkdirSync(dir, { recursive: true, mode: 0o700 })
     const temp = `${file}.${process.pid}.${Math.random().toString(36).slice(2)}.tmp`
+    const discard = () => fs.promises.rm(temp, { force: true }).catch(() => undefined)
     void fs.promises
       .writeFile(temp, JSON.stringify({ timestamp: Date.now(), data }), { mode: 0o600 })
-      .then(() => fs.promises.rename(temp, file))
-      .catch(() => fs.promises.rm(temp, { force: true }).catch(() => undefined))
+      .then(() => {
+        // A cache clear can happen while the catalog is still downloading/writing; never
+        // resurrect files from the cleared generation (or tests see stale catalogs).
+        if (epoch !== cacheEpoch) return discard()
+        return fs.promises.rename(temp, file)
+      })
+      .catch(discard)
   } catch {
     // ignore
   }
