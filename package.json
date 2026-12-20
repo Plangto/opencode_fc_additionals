@@ -45,7 +45,6 @@
   },
   "dependencies": {
     "@opencode-ai/plugin": "^1.14.0",
-    "@opencode/plugin": "^2.6.4",
     "jsonc-parser": "3.3.1"
   },
   "devDependencies": {
