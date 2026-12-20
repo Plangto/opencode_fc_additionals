@@ -616,6 +616,27 @@ test("fc_additionals auto refresh toggle calls setAutoRefresh and updates the st
   assert.equal(model.providers()[0].autoRefresh, undefined, "off is represented as absent")
 })
 
+test("fc_additionals auto refresh flips immediately before the RPC resolves", async () => {
+  let resolveToggle
+  const deferred = new Promise((resolve) => {
+    resolveToggle = resolve
+  })
+  const { model } = await createModel({
+    responses: {
+      status: { providers: [{ id: "proxy", baseURL: "https://api.example.com/v1", models: 1, modelIDs: ["a"] }] },
+      setAutoRefresh: deferred,
+    },
+  })
+  model.activate(2)
+  const pending = model.toggleAutoRefresh()
+  assert.equal(model.providers()[0].autoRefresh, true, "state updates on the same tick")
+  assert.equal(model.isBusy("auto:proxy"), true)
+  resolveToggle({ ok: true, message: "enabled", providerID: "proxy", enabled: true, persisted: true })
+  await pending
+  assert.equal(model.providers()[0].autoRefresh, true)
+  assert.equal(model.isBusy("auto:proxy"), false)
+})
+
 test("fc_additionals toggle failure surfaces the server message and keeps the state", async () => {
   const { model, toasts } = await createModel({
     responses: {

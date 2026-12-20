@@ -320,15 +320,21 @@ export function createProvidersModel(ctx: Context, options: ProvidersModelOption
     const key = `auto:${provider.id}`
     if (!begin(key)) return
     const enabled = provider.autoRefresh !== true
+    const apply = (value: boolean) =>
+      setProviders((list) => list.map((entry) => (entry.id === provider.id ? { ...entry, autoRefresh: value || undefined } : entry)))
+    // Flip the state immediately so the row responds on the same frame; the RPC only confirms it.
+    apply(enabled)
     try {
       const result = await api.setAutoRefresh({ providerID: provider.id, enabled })
       if (!result.ok) {
+        apply(provider.autoRefresh === true)
         toast({ title: "Auto refresh failed", message: result.message, variant: "error", duration: 8000 })
         return
       }
-      setProviders((list) => list.map((entry) => (entry.id === provider.id ? { ...entry, autoRefresh: enabled || undefined } : entry)))
+      if (result.enabled !== enabled) apply(result.enabled)
       toast({ message: result.message, variant: result.persisted ? "success" : "warning", duration: result.persisted ? 4000 : 8000 })
     } catch (error) {
+      apply(provider.autoRefresh === true)
       toastError("Auto refresh failed", error)
     } finally {
       end(key)

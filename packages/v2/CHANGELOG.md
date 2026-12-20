@@ -5,6 +5,12 @@ All notable changes to `@plangto/opencode_fc_additionals_v2` are documented here
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [1.5.3] - 2026-12-20
+
+### Fixed
+- **Auto refresh toggle no longer bounces the GUI back to the provider list:** toggling the 5-hour auto refresh switch updates the provider in place immediately (optimistic state, no status reload) and no longer clears the open provider when a config-save hot reload briefly returns an empty `/status`. The Desktop panel keeps the selected provider, its models and the last status snapshot in GUI plugin memory across hot reloads, retries transient status failures quietly, and clears the selection only after the provider is genuinely gone.
+- **Smooth settings edits in the Desktop GUI:** saving default thinking, model limits or auto refresh patches the affected row in place instead of rebuilding from a full status fetch; the TUI auto refresh toggle also flips immediately before the RPC resolves and reverts on failure. Other actions keep the opened provider open while the reloaded server plugin settles.
+
 ## [1.5.2] - 2026-12-20
 
 ### Added

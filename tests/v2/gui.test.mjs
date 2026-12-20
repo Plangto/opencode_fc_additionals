@@ -1,0 +1,228 @@
+import assert from "node:assert/strict"
+import fs from "node:fs"
+import { createRequire } from "node:module"
+import path from "node:path"
+import test from "node:test"
+import { fileURLToPath } from "node:url"
+
+const require = createRequire(import.meta.url)
+const ts = require("../../packages/v2/node_modules/typescript")
+const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "../..")
+const source = fs.readFileSync(path.join(root, "packages/v2/gui/init.ts"), "utf8")
+  .replace(/^import plugin from .*$/m, "const plugin = globalThis.__GUI_PLUGIN__;")
+  .replace(/^import ui from .*$/m, "const ui = globalThis.__GUI_UI__;")
+const compiled = ts.transpileModule(source, {
+  compilerOptions: { target: ts.ScriptTarget.ES2022, module: ts.ModuleKind.CommonJS },
+  fileName: "gui/init.ts",
+}).outputText
+
+function node(kind, props = {}, children = []) {
+  return { kind, props, children }
+}
+
+function makeUi() {
+  return new Proxy(
+    {},
+    {
+      get(_target, name) {
+        return (...args) => {
+          if (name === "divider") return node("divider")
+          if (name === "text") return node("text", { text: args[0], ...(args[1] ?? {}) })
+          if (name === "badge") return node("badge", args[0] ?? {})
+          if (name === "button") return node("button", args[0] ?? {})
+          if (name === "switch") return node("switch", args[0] ?? {})
+          if (name === "iconButton") return node("iconButton", args[0] ?? {})
+          if (name === "col" || name === "row" || name === "frame") {
+            return node(String(name), args[0] ?? {}, Array.isArray(args[1]) ? args[1] : [])
+          }
+          throw new Error(`unknown ui.${String(name)}`)
+        }
+      },
+    },
+  )
+}
+
+function walk(value, predicate, out = []) {
+  if (!value || typeof value !== "object") return out
+  if (predicate(value)) out.push(value)
+  for (const child of value.children ?? []) walk(child, predicate, out)
+  return out
+}
+
+async function createGui({ selected = "", providers = [] } = {}) {
+  const memories = new Map([
+    ["providers.selected", selected],
+    ["providers.cache", { list: providers }],
+  ])
+  const calls = []
+  const toasts = []
+  const handlers = {}
+  const services = {}
+  let panelRender
+  let defineWindow
+  let currentStatus = providers
+  let pendingAuto
+  let resolveAuto
+
+  const ctx = {
+    GetService(name) {
+      if (name === "Store") {
+        return {
+          Memory(memoryName, initial) {
+            if (!memories.has(memoryName)) memories.set(memoryName, initial)
+            return {
+              Get: () => memories.get(memoryName),
+              Set: (value) => memories.set(memoryName, value),
+              Version: () => 0,
+              Changed: { Connect: () => ({ Disconnect() {} }) },
+            }
+          },
+        }
+      }
+      return services[name]
+    },
+    CreateSignal() {
+      let version = 0
+      return {
+        Fire() {
+          version++
+        },
+        Version() {
+          return version
+        },
+        Connect: () => ({ Disconnect() {} }),
+      }
+    },
+    AddPanel(definition) {
+      panelRender = definition.render
+      return { Withdraw() {} }
+    },
+    AddSettingsPage: () => ({ Withdraw() {} }),
+    AddCommand: () => ({ Withdraw() {} }),
+    AddTitlebarItem: () => ({ Withdraw() {} }),
+  }
+
+  services.Server = {
+    async RpcAsync(_id, method, input) {
+      calls.push({ method, input })
+      if (method === "status") return { ok: true, json: { output: { providers: currentStatus } } }
+      if (method === "setAutoRefresh") {
+        const result = await pendingAuto
+        return { ok: true, json: { output: result } }
+      }
+      throw new Error(`unexpected RPC ${method}`)
+    },
+    OnEvent(name) {
+      return {
+        Connect(callback) {
+          handlers[name] = callback
+          return { Disconnect() {} }
+        },
+      }
+    },
+    Connected: {
+      Connect(callback) {
+        handlers.connected = callback
+        return { Disconnect() {} }
+      },
+    },
+  }
+  services.Layout = { OpenPanel() {}, OpenSettings() {} }
+  services.Dialog = { PromptAsync: async () => null, SelectAsync: async () => null, ConfirmAsync: async () => false }
+  services.Toast = {
+    Success: (title, description) => toasts.push({ type: "success", title, description }),
+    Error: (title, description) => toasts.push({ type: "error", title, description }),
+    Info: (title, description) => toasts.push({ type: "info", title, description }),
+  }
+  services.App = { Route: () => ({ kind: "session" }) }
+
+  globalThis.__GUI_UI__ = makeUi()
+  globalThis.__GUI_PLUGIN__ = {
+    defineWindow(callback) {
+      defineWindow = callback
+      return callback
+    },
+  }
+  const task = {
+    spawn(fn) {
+      const promise = typeof fn === "function" ? fn() : fn
+      Promise.resolve(promise).catch(() => undefined)
+      return promise
+    },
+  }
+  const mod = { exports: {} }
+  new Function("require", "module", "exports", "task", compiled)(() => ({}), mod, mod.exports, task)
+  defineWindow(ctx)
+  await new Promise((resolve) => setTimeout(resolve, 15))
+
+  const view = { Memo: (_key, _version, build) => build(), Handler: (callback) => callback }
+  const tree = () => panelRender(view, {})
+  const switches = () => walk(tree(), (entry) => entry.kind === "switch")
+  const hasLabel = (label) =>
+    walk(tree(), (entry) => (entry.kind === "text" || entry.kind === "button") && String(entry.props.text ?? "") === label).length > 0
+
+  return {
+    calls,
+    toasts,
+    handlers,
+    switches,
+    hasLabel,
+    selected: () => memories.get("providers.selected"),
+    setStatus(next) {
+      currentStatus = next
+    },
+    prepareAutoRefresh() {
+      pendingAuto = new Promise((resolve) => {
+        resolveAuto = resolve
+      })
+    },
+    resolveAutoRefresh(result) {
+      resolveAuto(result)
+    },
+  }
+}
+
+test("GUI auto refresh switch flips immediately without reloading status", async () => {
+  const provider = { id: "proxy", baseURL: "https://api.example.com/v1", models: 1, modelIDs: ["a"], modelDetails: [{ id: "a", name: "Model A" }] }
+  const gui = await createGui({ selected: "proxy", providers: [provider] })
+  gui.prepareAutoRefresh()
+  assert.equal(gui.switches().length, 1)
+  assert.equal(gui.switches()[0].props.checked, false)
+  const statusCalls = gui.calls.filter((call) => call.method === "status").length
+
+  gui.switches()[0].props.onChange({ checked: true })
+  assert.equal(gui.switches()[0].props.checked, true, "switch flips on the same tick")
+  assert.equal(gui.switches()[0].props.disabled, true)
+  assert.equal(gui.calls.filter((call) => call.method === "status").length, statusCalls, "no status reload")
+
+  gui.resolveAutoRefresh({ ok: true, message: "Auto refresh enabled for 'proxy' (every 5 hours).", providerID: "proxy", enabled: true, persisted: true })
+  await new Promise((resolve) => setTimeout(resolve, 15))
+  assert.equal(gui.switches().length, 1, "detail view stays open")
+  assert.equal(gui.switches()[0].props.checked, true)
+  assert.equal(gui.switches()[0].props.disabled, false)
+  assert.equal(gui.toasts.at(-1).type, "success")
+  assert.equal(gui.hasLabel("Back"), true)
+  assert.equal(gui.hasLabel("Open"), false)
+  assert.equal(gui.selected(), "proxy")
+})
+
+test("GUI keeps the opened provider when status briefly drops it during a config hot reload", async () => {
+  const provider = { id: "proxy", baseURL: "https://api.example.com/v1", models: 1, modelIDs: ["a"], modelDetails: [{ id: "a", name: "Model A" }] }
+  const gui = await createGui({ selected: "proxy", providers: [provider] })
+  assert.equal(gui.switches().length, 1)
+
+  gui.setStatus([])
+  gui.handlers["config.updated"]()
+  await new Promise((resolve) => setTimeout(resolve, 20))
+  assert.equal(gui.selected(), "proxy", "selection is not cleared by a transient empty status")
+  assert.equal(gui.switches().length, 1, "remain on the provider detail view")
+  assert.equal(gui.hasLabel("Back"), true)
+  assert.equal(gui.hasLabel("Open"), false)
+
+  gui.setStatus([{ ...provider, autoRefresh: true }])
+  await new Promise((resolve) => setTimeout(resolve, 380))
+  assert.equal(gui.switches().length, 1)
+  assert.equal(gui.switches()[0].props.checked, true, "picks up the reloaded status once it settles")
+  assert.equal(gui.selected(), "proxy")
+  assert.equal(gui.hasLabel("Back"), true)
+})

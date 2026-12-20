@@ -107,16 +107,56 @@ export default plugin.defineWindow((ctx) => {
 
   let providers: ProviderStatus[] = []
   const selectedMemory = Store.Memory<string>("providers.selected", "")
+  // Last status snapshot, shared across GUI plugin hot reloads (e.g. after a config save).
+  // It keeps the open provider and its models painted while the reloaded plugin settles.
+  const providersCache = Store.Memory<{ list: ProviderStatus[] }>("providers.cache", { list: [] })
+  const cached = providersCache.Get()
+  providers = Array.isArray(cached?.list) ? cached.list : []
   let selected: string | null = selectedMemory.Get() || null
-  let loading = true
+  let loading = providers.length === 0
   let error = ""
   const busyKeys = new Set<string>()
   const sessionContexts = new Map<string, SessionContextState>()
   const sessionContextLoading = new Set<string>()
   const changed = ctx.CreateSignal()
+  let statusSeq = 0
+  let statusRetry: ReturnType<typeof setTimeout> | undefined
+  let missingStatusRetries = 0
+  let errorStatusRetries = 0
 
   function touch(): void {
     changed.Fire()
+  }
+
+  function cacheProviders(): void {
+    try {
+      providersCache.Set({ list: providers })
+    } catch {
+      // Memory cache is best effort; the panel still works without it.
+    }
+  }
+
+  function patchProvider(providerID: string, patch: (entry: ProviderStatus) => ProviderStatus): void {
+    providers = providers.map((entry) => (entry.id === providerID ? patch(entry) : entry))
+    cacheProviders()
+    touch()
+  }
+
+  function patchModel(providerID: string, modelID: string, patch: (model: ModelDetail) => ModelDetail): void {
+    patchProvider(providerID, (entry) => ({
+      ...entry,
+      modelDetails: (entry.modelDetails ?? []).map((model) => (model.id === modelID ? patch(model) : model)),
+    }))
+  }
+
+  function scheduleStatusRetry(delay: number): void {
+    if (statusRetry) return
+    statusRetry = setTimeout(() => {
+      statusRetry = undefined
+      task.spawn(async () => {
+        await loadStatus(true)
+      })
+    }, delay)
   }
 
   function isBusy(key: string): boolean {
@@ -170,16 +210,48 @@ export default plugin.defineWindow((ctx) => {
   }
 
   async function loadStatus(wait = true): Promise<void> {
+    const seq = ++statusSeq
     try {
       const data = await callRpc<StatusResult>("status", wait ? {} : { wait: false })
-      providers = Array.isArray(data?.providers) ? data.providers : []
-      if (selected && !providers.some((provider) => provider.id === selected)) selectProvider(null)
+      if (seq !== statusSeq) return
+      let next = Array.isArray(data?.providers) ? data.providers : []
+      // A config save hot-reloads the server plugin; while the new instance starts, status can
+      // briefly omit every provider. Keep the open provider's last snapshot until it returns
+      // instead of clearing the selection and bouncing the user back to the provider list.
+      if (selected) {
+        const previous = providers.find((provider) => provider.id === selected)
+        if (previous && !next.some((provider) => provider.id === selected)) {
+          if (missingStatusRetries < 20) {
+            next = [...next, previous]
+            missingStatusRetries++
+            scheduleStatusRetry(300)
+          } else {
+            // Still absent after several seconds: the provider was removed.
+            missingStatusRetries = 0
+            selectProvider(null)
+          }
+        } else {
+          missingStatusRetries = 0
+        }
+      }
+      providers = next
+      cacheProviders()
       error = ""
+      errorStatusRetries = 0
     } catch (cause) {
-      error = errorText(cause)
+      if (seq !== statusSeq) return
+      // Keep showing cached providers during a transient plugin reload; retry quietly.
+      if (providers.length > 0 && errorStatusRetries < 10) {
+        errorStatusRetries++
+        scheduleStatusRetry(500)
+      } else {
+        error = errorText(cause)
+      }
     } finally {
-      loading = false
-      touch()
+      if (seq === statusSeq) {
+        loading = false
+        touch()
+      }
     }
   }
 
@@ -402,8 +474,12 @@ export default plugin.defineWindow((ctx) => {
       try {
         const res = await callRpc<ActionResult>("setModelThinking", input)
         if (res?.ok) {
+          const preference = {
+            enabled: pick !== "off",
+            ...(pick.startsWith("on:") ? { effort: pick.slice(3) } : {}),
+          }
+          patchModel(providerID, modelID, (entry) => ({ ...entry, preference }))
           Toast.Success("Default thinking saved", res.message ?? "")
-          await loadStatus()
         } else {
           Toast.Error("Default thinking not saved", res?.message ?? "Request failed.")
         }
@@ -415,17 +491,51 @@ export default plugin.defineWindow((ctx) => {
 
   function toggleAutoRefresh(provider: ProviderStatus, enabled: boolean): void {
     const key = `auto:${provider.id}`
-    if (!begin(key)) return
+    if (busyKeys.has(key)) return
+    const current = providers.find((entry) => entry.id === provider.id) ?? provider
+    const previous = current.autoRefresh === true
+    if (previous === enabled) return
+    // Flip the switch immediately and skip a full status reload: the setting only changes this
+    // provider's auto-refresh flag, and a config save hot-reloads the plugin in the background.
+    providers = providers.map((entry) => (entry.id === provider.id ? { ...entry, autoRefresh: enabled || undefined } : entry))
+    cacheProviders()
+    busyKeys.add(key)
+    touch()
     task.spawn(async () => {
       try {
-        const res = await callRpc<ActionResult>("setAutoRefresh", { providerID: provider.id, enabled })
-        if (res?.ok) Toast.Success("Auto refresh updated", res.message ?? "")
-        else Toast.Error("Auto refresh not saved", res?.message ?? "Request failed.")
-        await loadStatus()
+        const res = await callRpc<ActionResult & { readonly enabled?: boolean; readonly persisted?: boolean }>("setAutoRefresh", {
+          providerID: provider.id,
+          enabled,
+        })
+        if (res?.ok) {
+          const actual = res.enabled === undefined ? enabled : res.enabled
+          if (actual !== enabled) {
+            patchProvider(provider.id, (entry) => ({ ...entry, autoRefresh: actual || undefined }))
+          }
+          Toast.Success("Auto refresh updated", res.message ?? "")
+        } else {
+          patchProvider(provider.id, (entry) => ({ ...entry, autoRefresh: previous || undefined }))
+          Toast.Error("Auto refresh not saved", res?.message ?? "Request failed.")
+        }
       } catch (cause) {
-        Toast.Error("Auto refresh not saved", errorText(cause))
+        // Re-read the backend state when possible: a config-save hot reload can interrupt the
+        // response after the option was already written.
+        try {
+          const data = await callRpc<StatusResult>("status", { wait: false })
+          const latest = (Array.isArray(data?.providers) ? data.providers : []).find((entry) => entry.id === provider.id)
+          if (latest && latest.autoRefresh === enabled) {
+            patchProvider(provider.id, (entry) => ({ ...entry, autoRefresh: latest.autoRefresh }))
+            Toast.Success("Auto refresh updated", `Auto refresh ${enabled ? "enabled" : "disabled"} for '${provider.id}'.`)
+          } else {
+            patchProvider(provider.id, (entry) => ({ ...entry, autoRefresh: previous || undefined }))
+            Toast.Error("Auto refresh not saved", errorText(cause))
+          }
+        } catch {
+          patchProvider(provider.id, (entry) => ({ ...entry, autoRefresh: previous || undefined }))
+          Toast.Error("Auto refresh not saved", errorText(cause))
+        }
       } finally {
-        end(key)
+        if (busyKeys.delete(key)) touch()
       }
     })
   }
@@ -482,10 +592,14 @@ export default plugin.defineWindow((ctx) => {
         const input: Record<string, unknown> = { providerID: provider.id, modelID: model.id, enabled: pick !== "off" }
         if (pick.startsWith("on:")) input.effort = pick.slice(3)
         if (!begin(key)) return
-        const res = await callRpc<ActionResult>("setModelThinking", input)
+        const res = await callRpc<ActionResult & { readonly enabled?: boolean; readonly effort?: string }>("setModelThinking", input)
         if (res?.ok) {
+          const preference = {
+            enabled: res.enabled === undefined ? pick !== "off" : res.enabled,
+            ...(res.effort !== undefined ? { effort: res.effort } : pick.startsWith("on:") ? { effort: pick.slice(3) } : {}),
+          }
+          patchModel(provider.id, model.id, (entry) => ({ ...entry, preference }))
           Toast.Success("Default thinking saved", res.message ?? "")
-          await loadStatus()
         } else {
           Toast.Error("Default thinking not saved", res?.message ?? "Request failed.")
         }
@@ -517,14 +631,27 @@ export default plugin.defineWindow((ctx) => {
     const key = `limit:${provider.id}:${model.id}`
     if (!begin(key)) return
     try {
-      const res = await callRpc<ActionResult>("setModelLimit", {
+      const res = await callRpc<
+        ActionResult & { readonly limit?: { readonly context?: number; readonly input?: number; readonly output?: number } }
+      >("setModelLimit", {
         providerID: provider.id,
         modelID: model.id,
         [field]: value,
       })
-      if (res?.ok) Toast.Success("Model settings saved", res.message ?? "")
-      else Toast.Error("Setting not saved", res?.message ?? "Request failed.")
-      await loadStatus()
+      if (res?.ok) {
+        const modelField = field === "input" ? "inputLimit" : field
+        if (value > 0) {
+          patchModel(provider.id, model.id, (entry) => ({ ...entry, [modelField]: value }))
+        } else if (res.limit?.[field] !== undefined) {
+          patchModel(provider.id, model.id, (entry) => ({ ...entry, [modelField]: res.limit?.[field] }))
+        } else {
+          // Reset to the model's default: reload effective limits without leaving the provider.
+          await loadStatus()
+        }
+        Toast.Success("Model settings saved", res.message ?? "")
+      } else {
+        Toast.Error("Setting not saved", res?.message ?? "Request failed.")
+      }
     } catch (cause) {
       Toast.Error("Setting not saved", errorText(cause))
     } finally {

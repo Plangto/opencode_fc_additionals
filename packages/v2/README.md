@@ -227,7 +227,9 @@ Opening a provider shows every model with metadata, named accounts (**Add accoun
 API key, **Use** to switch, **Delete** to remove), **Add model IDs** with a type, **Settings**
 on every model row (default thinking level for new chats, max context, max input, max output), **Refresh models**,
 the 5-hour auto refresh toggle, and **Delete provider**. The opened provider stays open after
-a setting changes.
+a setting changes: the auto refresh switch flips immediately in place, and status updates
+during the config-save plugin hot reload keep the selected provider and its models painted
+instead of returning to the provider list.
 Provider and model changes are saved to the global config. Deleting an active account first
 switches to another account; OpenCode 2.6.4 cannot remove the last active credential from a plugin,
 and removed keys remain in OpenCode's `/connect` credential store until removed there.
