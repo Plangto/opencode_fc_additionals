@@ -49,7 +49,7 @@ function walk(value, predicate, out = []) {
   return out
 }
 
-async function createGui({ selected = "", providers = [], props = {}, statusExtra = {}, rpcResults = {}, prompt = null } = {}) {
+async function createGui({ selected = "", providers = [], props = {}, statusExtra = {}, rpcResults = {}, prompt = null, confirm = false, select = null } = {}) {
   const memories = new Map([
     ["providers.selected", selected],
     ["providers.cache", { list: providers }],
@@ -58,11 +58,15 @@ async function createGui({ selected = "", providers = [], props = {}, statusExtr
   const toasts = []
   const handlers = {}
   const services = {}
+  const settingsPages = {}
+  const composerPills = []
+  const commands = []
   let panelRender
   let defineWindow
   let currentStatus = providers
   let pendingAuto
   let resolveAuto
+  let autoQueue = []
   let autoFailures = 0
 
   const ctx = {
@@ -98,8 +102,18 @@ async function createGui({ selected = "", providers = [], props = {}, statusExtr
       panelRender = definition.render
       return { Withdraw() {} }
     },
-    AddSettingsPage: () => ({ Withdraw() {} }),
-    AddCommand: () => ({ Withdraw() {} }),
+    AddSettingsPage(definition) {
+      settingsPages[definition.id] = definition
+      return { Withdraw() {} }
+    },
+    AddComposerPill(definition) {
+      composerPills.push(definition)
+      return { Withdraw() {} }
+    },
+    AddCommand(definition) {
+      commands.push(definition)
+      return { Withdraw() {} }
+    },
     AddTitlebarItem: () => ({ Withdraw() {} }),
   }
 
@@ -112,7 +126,7 @@ async function createGui({ selected = "", providers = [], props = {}, statusExtr
           autoFailures--
           return { ok: false, status: 503, error: "plugin reloading", text: "" }
         }
-        const result = await pendingAuto
+        const result = autoQueue.length > 0 ? await autoQueue[0].promise : await pendingAuto
         return { ok: true, json: { output: result } }
       }
       if (method in rpcResults) return { ok: true, json: { output: rpcResults[method] } }
@@ -136,8 +150,11 @@ async function createGui({ selected = "", providers = [], props = {}, statusExtr
   services.Layout = { OpenPanel() {}, OpenSettings() {} }
   services.Dialog = {
     PromptAsync: async () => (typeof prompt === "function" ? prompt() : prompt),
-    SelectAsync: async () => null,
-    ConfirmAsync: async () => false,
+    SelectAsync: async () => {
+      if (Array.isArray(select)) return select.shift() ?? null
+      return typeof select === "function" ? select() : select
+    },
+    ConfirmAsync: async () => confirm,
   }
   services.Toast = {
     Success: (title, description) => toasts.push({ type: "success", title, description }),
@@ -167,9 +184,12 @@ async function createGui({ selected = "", providers = [], props = {}, statusExtr
 
   const view = { Memo: (_key, _version, build) => build(), Handler: (callback) => callback }
   const tree = () => panelRender(view, props)
+  const settingsTree = (id = "settings-plus") => settingsPages[id].render(view, {})
   const switches = () => walk(tree(), (entry) => entry.kind === "switch")
   const hasLabel = (label) =>
     walk(tree(), (entry) => (entry.kind === "text" || entry.kind === "button") && String(entry.props.text ?? "") === label).length > 0
+  const hasSettingsLabel = (label, id = "settings-plus") =>
+    walk(settingsTree(id), (entry) => (entry.kind === "text" || entry.kind === "button") && String(entry.props.text ?? "") === label).length > 0
 
   return {
     calls,
@@ -177,6 +197,13 @@ async function createGui({ selected = "", providers = [], props = {}, statusExtr
     handlers,
     switches,
     hasLabel,
+    hasSettingsLabel,
+    settingsTree,
+    settingsPages,
+    composerPills,
+    commands,
+    walk,
+    view,
     tree,
     buttons: () => walk(tree(), (entry) => entry.kind === "button"),
     texts: () => walk(tree(), (entry) => entry.kind === "text").map((entry) => String(entry.props.text ?? "")),
@@ -191,6 +218,18 @@ async function createGui({ selected = "", providers = [], props = {}, statusExtr
     },
     resolveAutoRefresh(result) {
       resolveAuto(result)
+    },
+    prepareAutoRefreshQueue(count = 1) {
+      autoQueue = Array.from({ length: count }, () => {
+        let resolve
+        const promise = new Promise((done) => {
+          resolve = done
+        })
+        return { promise, resolve }
+      })
+    },
+    resolveNextAutoRefresh(result) {
+      autoQueue.shift()?.resolve(result)
     },
     failNextAutoRefresh(count = 1) {
       autoFailures = count
@@ -208,14 +247,14 @@ test("GUI auto refresh switch flips immediately without reloading status", async
 
   gui.switches()[0].props.onChange({ checked: true })
   assert.equal(gui.switches()[0].props.checked, true, "switch flips on the same tick")
-  assert.equal(gui.switches()[0].props.disabled, true)
+  assert.equal(gui.switches()[0].props.disabled, undefined, "switch stays interactive while saving")
   assert.equal(gui.calls.filter((call) => call.method === "status").length, statusCalls, "no status reload")
 
   gui.resolveAutoRefresh({ ok: true, message: "Auto refresh enabled for 'proxy' (every 5 hours).", providerID: "proxy", enabled: true, persisted: true })
   await new Promise((resolve) => setTimeout(resolve, 15))
   assert.equal(gui.switches().length, 1, "detail view stays open")
   assert.equal(gui.switches()[0].props.checked, true)
-  assert.equal(gui.switches()[0].props.disabled, false)
+  assert.equal(gui.hasLabel("Auto refresh (5h)"), true)
   assert.equal(gui.toasts.at(-1).type, "success")
   assert.equal(gui.hasLabel("Back"), true)
   assert.equal(gui.hasLabel("Open"), false)
@@ -232,11 +271,12 @@ test("GUI retries an auto refresh save interrupted by a config hot reload", asyn
   await new Promise((resolve) => setTimeout(resolve, 360))
   assert.equal(gui.calls.filter((call) => call.method === "setAutoRefresh").length, 2, "save was retried once")
   assert.equal(gui.switches()[0].props.checked, true)
-  assert.equal(gui.switches()[0].props.disabled, true, "still busy until the retry resolves")
+  assert.equal(gui.switches()[0].props.disabled, undefined, "still interactive until the retry resolves")
+  assert.equal(gui.hasLabel("Auto refresh (5h) saving..."), true)
   gui.resolveAutoRefresh({ ok: true, message: "Auto refresh enabled for 'proxy' (every 5 hours).", providerID: "proxy", enabled: true, persisted: true })
   await new Promise((resolve) => setTimeout(resolve, 20))
   assert.equal(gui.switches()[0].props.checked, true)
-  assert.equal(gui.switches()[0].props.disabled, false)
+  assert.equal(gui.hasLabel("Auto refresh (5h)"), true)
   assert.equal(gui.toasts.at(-1).type, "success")
 })
 
@@ -261,7 +301,91 @@ test("GUI keeps the opened provider when status briefly drops it during a config
   assert.equal(gui.hasLabel("Back"), true)
 })
 
-test("GUI shows the provider request timeout from status and saves a new value", async () => {
+test("GUI auto refresh confirms an interrupted save from status without rewriting config", async () => {
+  const provider = { id: "proxy", baseURL: "https://api.example.com/v1", models: 1, modelIDs: ["a"], modelDetails: [{ id: "a", name: "Model A" }] }
+  const gui = await createGui({ selected: "proxy", providers: [provider] })
+  // The save wrote config and reloaded the plugin, but its RPC response was interrupted.
+  gui.setStatus([{ ...provider, autoRefresh: true }])
+  gui.failNextAutoRefresh(1)
+  gui.switches()[0].props.onChange({ checked: true })
+  await new Promise((resolve) => setTimeout(resolve, 20))
+  assert.equal(gui.calls.filter((call) => call.method === "setAutoRefresh").length, 1, "no second config write")
+  assert.equal(gui.switches()[0].props.checked, true)
+  assert.equal(gui.toasts.at(-1).type, "success")
+})
+
+test("GUI queues rapid auto refresh toggles and saves only the latest state", async () => {
+  const provider = { id: "proxy", baseURL: "https://api.example.com/v1", models: 1, modelIDs: ["a"], modelDetails: [{ id: "a", name: "Model A" }] }
+  const gui = await createGui({ selected: "proxy", providers: [provider] })
+  gui.prepareAutoRefreshQueue(2)
+  gui.switches()[0].props.onChange({ checked: true })
+  gui.switches()[0].props.onChange({ checked: false })
+  assert.equal(gui.switches()[0].props.checked, false)
+  await new Promise((resolve) => setTimeout(resolve, 10))
+  assert.equal(gui.calls.filter((call) => call.method === "setAutoRefresh").length, 1, "second toggle waits for the in-flight save")
+  gui.resolveNextAutoRefresh({ ok: true, message: "enabled", providerID: "proxy", enabled: true, persisted: true })
+  await new Promise((resolve) => setTimeout(resolve, 10))
+  const saves = gui.calls.filter((call) => call.method === "setAutoRefresh")
+  assert.equal(saves.length, 2)
+  assert.deepEqual(saves[1].input, { providerID: "proxy", enabled: false })
+  assert.equal(gui.switches()[0].props.checked, false, "latest requested state stays visible while queued")
+  gui.resolveNextAutoRefresh({ ok: true, message: "disabled", providerID: "proxy", enabled: false, persisted: true })
+  await new Promise((resolve) => setTimeout(resolve, 15))
+  assert.equal(gui.switches()[0].props.checked, false)
+  assert.equal(gui.hasLabel("Auto refresh (5h)"), true)
+})
+
+test("GUI keeps a stale status reload from resurrecting an auto refresh save", async () => {
+  const provider = { id: "proxy", baseURL: "https://api.example.com/v1", models: 1, modelIDs: ["a"], modelDetails: [{ id: "a", name: "Model A" }] }
+  const gui = await createGui({ selected: "proxy", providers: [provider] })
+  gui.prepareAutoRefresh()
+  gui.switches()[0].props.onChange({ checked: true })
+  // config.updated fires during the hot reload and returns the pre-save status.
+  gui.setStatus([provider])
+  gui.handlers["config.updated"]()
+  await new Promise((resolve) => setTimeout(resolve, 20))
+  assert.equal(gui.switches()[0].props.checked, true, "optimistic state survives the reload status")
+  gui.resolveAutoRefresh({ ok: true, message: "enabled", providerID: "proxy", enabled: true, persisted: true })
+  await new Promise((resolve) => setTimeout(resolve, 15))
+  assert.equal(gui.switches()[0].props.checked, true)
+})
+
+test("GUI removes a deleted provider immediately and hides it from stale status reloads", async () => {
+  const provider = { id: "proxy", baseURL: "https://api.example.com/v1", models: 1, modelIDs: ["a"], modelDetails: [{ id: "a", name: "Model A" }] }
+  const other = { id: "other", baseURL: "https://other.example/v1", models: 1, modelIDs: ["b"], modelDetails: [{ id: "b", name: "Model B" }] }
+  const gui = await createGui({
+    selected: "proxy",
+    providers: [provider, other],
+    confirm: true,
+    rpcResults: {
+      removeProvider: { ok: true, providerID: "proxy", message: "Provider 'proxy' removed." },
+    },
+  })
+  const statusCalls = gui.calls.filter((call) => call.method === "status").length
+  gui.buttons().find((entry) => entry.props.text === "Delete provider").props.onPress()
+  await new Promise((resolve) => setTimeout(resolve, 20))
+  assert.equal(gui.selected(), "")
+  assert.equal(gui.hasLabel("proxy"), false, "deleted provider leaves the list immediately")
+  assert.equal(gui.hasLabel("other"), true)
+  assert.equal(gui.calls.filter((call) => call.method === "status").length, statusCalls, "no racing status refresh after delete")
+
+  // A stale config.updated status still containing the deleted provider must not bring it back.
+  gui.setStatus([provider, other])
+  gui.handlers["config.updated"]()
+  await new Promise((resolve) => setTimeout(resolve, 20))
+  assert.equal(gui.hasLabel("proxy"), false)
+
+  // Once status confirms it is gone, a later re-add with the same ID is shown again.
+  gui.setStatus([other])
+  gui.handlers["config.updated"]()
+  await new Promise((resolve) => setTimeout(resolve, 20))
+  gui.setStatus([provider, other])
+  gui.handlers["config.updated"]()
+  await new Promise((resolve) => setTimeout(resolve, 20))
+  assert.equal(gui.hasLabel("proxy"), true)
+})
+
+test("GUI Settings+ page holds the provider request timeout and Providers+ no longer shows session/timeout rows", async () => {
   const gui = await createGui({
     statusExtra: { requestTimeoutSeconds: 180 },
     prompt: "60",
@@ -269,22 +393,27 @@ test("GUI shows the provider request timeout from status and saves a new value",
       setRequestTimeout: { ok: true, message: "Provider request timeout set to 60s.", requestTimeoutSeconds: 60, persisted: true },
     },
   })
-  assert.equal(gui.hasLabel("Provider request timeout"), true)
-  assert.equal(gui.hasLabel("Change (180s)"), true)
-  gui.buttons().find((entry) => entry.props.text === "Change (180s)").props.onPress()
+  assert.equal(gui.hasLabel("Provider request timeout"), false, "timeout is not buried in Providers+")
+  assert.equal(gui.hasLabel("Session context"), false, "session context is not in Providers+")
+  assert.ok(gui.settingsPages["settings-plus"], "Settings+ settings page is registered")
+  assert.equal(gui.settingsPages["settings-plus"].title, "Settings+")
+  assert.equal(Array.isArray(gui.settingsPages["settings-plus"].entries), true)
+  assert.equal(gui.commands.some((entry) => entry.slash?.name === "settings-plus"), true)
+  assert.equal(gui.hasSettingsLabel("Provider request timeout"), true)
+  assert.equal(gui.hasSettingsLabel("Change (180s)"), true)
+  const changeButton = gui
+    .walk(gui.settingsTree(), (entry) => entry.kind === "button" && entry.props.text === "Change (180s)")
+    .at(0)
+  changeButton.props.onPress()
   await new Promise((resolve) => setTimeout(resolve, 15))
   const call = gui.calls.find((entry) => entry.method === "setRequestTimeout")
   assert.deepEqual(call.input, { seconds: 60 })
-  assert.equal(gui.hasLabel("Change (60s)"), true)
+  assert.equal(gui.hasSettingsLabel("Change (60s)"), true)
   assert.equal(gui.toasts.at(-1).type, "success")
 })
 
-test("GUI session context card shows used and auto-compact tokens and can change the threshold", async () => {
-  const provider = { id: "proxy", baseURL: "https://api.example.com/v1", models: 1, modelIDs: ["a"], modelDetails: [{ id: "a", name: "Model A" }] }
+test("GUI session context lives in the composer pill and its menu can change auto-compact", async () => {
   const gui = await createGui({
-    selected: "proxy",
-    providers: [provider],
-    props: { sessionId: "ses_1" },
     prompt: "50000",
     rpcResults: {
       getSessionContext: {
@@ -303,15 +432,96 @@ test("GUI session context card shows used and auto-compact tokens and can change
       },
     },
   })
-  assert.equal(gui.hasLabel("Session context"), true)
+  assert.equal(gui.composerPills.length, 1)
+  const pill = gui.composerPills[0]
+  assert.equal(pill.id, "session-context")
+  const shown = pill.show({ sessionId: "ses_1" })
   await new Promise((resolve) => setTimeout(resolve, 15))
-  assert.equal(gui.texts().some((text) => text.includes("Used: 25k tokens")), true)
-  assert.equal(gui.hasLabel("Auto-compact: queues at 100k tokens (does not interrupt the AI)."), true)
-  assert.equal(gui.hasLabel("Off"), true)
-  gui.buttons().find((entry) => entry.props.text === "Change auto-compact").props.onPress()
+  assert.match(pill.show({ sessionId: "ses_1" }).label, /^Context 25k\/128k/)
+  assert.match(pill.show({ sessionId: "ses_1" }).label, /auto 100k/)
+  const menu = pill.renderMenu(gui.view, { sessionId: "ses_1" })
+  const menuTexts = gui.walk(menu, (entry) => entry.kind === "text").map((entry) => String(entry.props.text ?? ""))
+  assert.equal(menuTexts.includes("Session context"), true)
+  assert.equal(menuTexts.some((text) => text.includes("Used: 25k tokens")), true)
+  assert.equal(menuTexts.includes("Auto-compact: queues at 100k tokens (does not interrupt the AI)."), true)
+  const changeButton = gui
+    .walk(menu, (entry) => entry.kind === "button" && entry.props.text === "Change auto-compact")
+    .at(0)
+  assert.ok(changeButton)
+  changeButton.props.onPress()
   await new Promise((resolve) => setTimeout(resolve, 15))
   const call = gui.calls.find((entry) => entry.method === "setSessionAutoCompact")
   assert.deepEqual(call.input, { sessionID: "ses_1", tokens: 50000 })
-  assert.equal(gui.hasLabel("Auto-compact: queues at 50k tokens (does not interrupt the AI)."), true)
+  const updated = pill.show({ sessionId: "ses_1" })
+  await new Promise((resolve) => setTimeout(resolve, 15))
+  assert.match(updated.label, /auto 50k/)
   assert.equal(gui.toasts.at(-1).type, "success")
+})
+
+test("GUI thinking picker saves per-session thinking and never writes the global default", async () => {
+  const provider = {
+    id: "proxy",
+    baseURL: "https://api.example.com/v1",
+    models: 1,
+    modelIDs: ["a"],
+    modelDetails: [{ id: "a", name: "Model A", thinking: { toggle: true, efforts: ["low", "high"] } }],
+  }
+  const gui = await createGui({
+    selected: "proxy",
+    providers: [provider],
+    props: { sessionId: "ses_think" },
+    select: ["thinking", "on:high"],
+    rpcResults: {
+      getSessionContext: { sessionID: "ses_think", providerID: "proxy", modelID: "a" },
+      setSessionThinking: {
+        ok: true,
+        message: "Session thinking set to high for 'proxy/a'.",
+        sessionID: "ses_think",
+        providerID: "proxy",
+        modelID: "a",
+        enabled: true,
+        effort: "high",
+        applied: true,
+        persisted: true,
+      },
+    },
+  })
+  const hasBadge = (text) => gui.walk(gui.tree(), (entry) => entry.kind === "badge" && entry.props.text === text).length > 0
+  await new Promise((resolve) => setTimeout(resolve, 15))
+  assert.equal(hasBadge("chat think: unset"), true)
+  const settingsButton = gui.buttons().find((entry) => entry.props.text === "Settings")
+  settingsButton.props.onPress()
+  await new Promise((resolve) => setTimeout(resolve, 30))
+  const call = gui.calls.find((entry) => entry.method === "setSessionThinking")
+  assert.ok(call, "uses the session-scoped thinking RPC")
+  assert.equal(call.input.sessionID, "ses_think")
+  assert.equal(call.input.providerID, "proxy")
+  assert.equal(call.input.modelID, "a")
+  assert.equal(call.input.enabled, true)
+  assert.equal(call.input.effort, "high")
+  assert.equal(gui.calls.some((entry) => entry.method === "setModelThinking"), false, "global default thinking is untouched")
+  assert.equal(gui.toasts.at(-1).type, "success")
+  assert.equal(hasBadge("chat think: high"), true)
+})
+
+test("GUI thinking picker without an open chat explains that thinking is per chat", async () => {
+  const provider = {
+    id: "proxy",
+    baseURL: "https://api.example.com/v1",
+    models: 1,
+    modelIDs: ["a"],
+    modelDetails: [{ id: "a", name: "Model A", thinking: { toggle: true, efforts: ["low", "high"] } }],
+  }
+  const gui = await createGui({
+    selected: "proxy",
+    providers: [provider],
+    select: "thinking",
+    rpcResults: { getSessionContext: { sessionID: "" } },
+  })
+  gui.buttons().find((entry) => entry.props.text === "Settings").props.onPress()
+  await new Promise((resolve) => setTimeout(resolve, 20))
+  assert.equal(gui.calls.some((entry) => entry.method === "setSessionThinking"), false)
+  assert.equal(gui.calls.some((entry) => entry.method === "setModelThinking"), false)
+  assert.equal(gui.toasts.at(-1).type, "info")
+  assert.match(gui.toasts.at(-1).description, /per chat/i)
 })

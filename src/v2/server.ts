@@ -1,12 +1,12 @@
 ﻿import type { Plugin } from "@opencode/plugin"
 import { parseOptions } from "./options.js"
 import { DynamicProvidersRpc, MODEL_TYPES, isModelType } from "./rpc.js"
-import { createService, legacyEnvName, type AddAccountInput, type AddModelInput, type AddProviderInput, type RefreshResult, type RemoveAccountInput, type RemoveProviderInput, type SetAutoRefreshInput, type SetAutoRefreshResult, type SetModelLimitInput, type SetModelLimitResult, type SetModelThinkingInput, type SetModelThinkingResult, type SwitchAccountInput } from "./service.js"
+import { createService, legacyEnvName, type AddAccountInput, type AddModelInput, type AddProviderInput, type RefreshResult, type RemoveAccountInput, type RemoveProviderInput, type SetAutoRefreshInput, type SetAutoRefreshResult, type SetModelLimitInput, type SetModelLimitResult, type SetModelThinkingInput, type SetModelThinkingResult, type SetSessionThinkingInput, type SwitchAccountInput } from "./service.js"
 
 export const id = "opencode-fc-additionals-v2"
 
 export { DynamicProvidersRpc, RPC_ID } from "./rpc.js"
-export type { AddAccountInput, AddModelResult, AddProviderResult, ManageResult, ProviderAccount, ProviderStatus, RefreshResult, RemoveAccountInput, RemoveProviderInput, SetAutoRefreshResult, SetModelLimitResult, SetModelThinkingResult, SwitchAccountInput } from "./rpc.js"
+export type { AddAccountInput, AddModelResult, AddProviderResult, ManageResult, ProviderAccount, ProviderStatus, RefreshResult, RemoveAccountInput, RemoveProviderInput, SetAutoRefreshResult, SetModelLimitResult, SetModelThinkingResult, SetSessionThinkingResult, SwitchAccountInput } from "./rpc.js"
 
 function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === "object" && value !== null && !Array.isArray(value)
@@ -126,6 +126,15 @@ export function parseSetModelThinkingInput(raw: unknown): SetModelThinkingInput 
   const effort = optionalString(raw.effort)?.trim()
   if (raw.effort !== undefined && (!effort || effort.length > 64)) return "Invalid input: effort must be a non-empty string (max 64 characters)."
   return { providerID, modelID, enabled: raw.enabled, ...(effort ? { effort } : {}) }
+}
+
+export function parseSetSessionThinkingInput(raw: unknown): SetSessionThinkingInput | string {
+  if (!isRecord(raw)) return "Invalid input: expected an object."
+  const sessionID = optionalString(raw.sessionID)?.trim()
+  if (!sessionID || sessionID.length > 256) return "Invalid input: sessionID is required (max 256 characters)."
+  const parsed = parseSetModelThinkingInput(raw)
+  if (typeof parsed === "string") return parsed
+  return { sessionID, ...parsed }
 }
 
 export function parseSetSessionAutoCompactInput(
@@ -314,6 +323,11 @@ const setup: Plugin.Plugin["setup"] = async (ctx) => {
       const parsed = parseSetSessionAutoCompactInput(input)
       if (typeof parsed === "string") return { ok: false, code: "invalid", message: parsed }
       return service.setSessionAutoCompact(parsed, { signal: context?.signal })
+    },
+    setSessionThinking: async (input, context) => {
+      const parsed = parseSetSessionThinkingInput(input)
+      if (typeof parsed === "string") return { ok: false, code: "invalid", message: parsed }
+      return service.setSessionThinking(parsed, { signal: context?.signal })
     },
     getSettings: async () => ({ requestTimeoutSeconds: service.requestTimeoutSeconds() }),
     setRequestTimeout: async (input, context) => {

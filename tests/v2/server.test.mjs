@@ -3,7 +3,7 @@ import assert from "node:assert/strict"
 import fs from "node:fs/promises"
 import path from "node:path"
 import plugin, { id as pluginID, parseAddModelInput } from "../../packages/v2/dist/v2/server.js"
-import { DynamicProvidersRpc, MODEL_TYPES, RPC_ID, isAddModelResult, isAddProviderResult, isModelDetail, isRefreshResult, isSetAutoRefreshResult, isSetModelLimitResult, isSetModelThinkingResult, isStatusResult } from "../../packages/v2/dist/v2/rpc.js"
+import { DynamicProvidersRpc, MODEL_TYPES, RPC_ID, isAddModelResult, isAddProviderResult, isModelDetail, isRefreshResult, isSetAutoRefreshResult, isSetModelLimitResult, isSetModelThinkingResult, isSetSessionThinkingResult, isStatusResult } from "../../packages/v2/dist/v2/rpc.js"
 import { clearModelsDevCache } from "../../packages/v2/dist/v2/discover.js"
 import { createService } from "../../packages/v2/dist/v2/service.js"
 import { parseOptions } from "../../packages/v2/dist/v2/options.js"
@@ -91,6 +91,7 @@ test("default export matches the V2 loader contract { id, setup } and is not a V
     "setRequestTimeout",
     "setSessionAutoCompact",
     "setSessionContext",
+    "setSessionThinking",
     "status",
     "switchAccount",
   ])
@@ -670,6 +671,34 @@ test("setAutoRefresh persists per provider under the plugin's options and status
     assert.equal(JSON.parse(await fs.readFile(configPath, "utf8")).plugins[0].options.providers.proxy.autoRefresh, false)
     const statusAfter = await rpc(host).status({})
     assert.equal(statusAfter.providers.find((p) => p.id === "proxy").autoRefresh, undefined)
+  } finally {
+    await cleanup()
+  }
+})
+
+test("idempotent settings saves leave the config file untouched (no extra hot reload)", async () => {
+  const directory = await tempDir()
+  const configPath = configFile(directory)
+  await fs.writeFile(
+    configPath,
+    JSON.stringify(
+      { plugins: [{ package: "@plangto/opencode_fc_additionals_v2" }], providers: { proxy: { settings: { baseURL: fixture.baseURL } } } },
+      null,
+      2,
+    ),
+  )
+  const { host, cleanup } = await boot({ directory, configFromFile: true })
+  try {
+    const first = await rpc(host).setAutoRefresh({ providerID: "proxy", enabled: true })
+    assert.equal(first.ok, true, first.message)
+    assert.equal(first.persisted, true)
+    const before = await fs.stat(configPath, { bigint: true })
+    await new Promise((resolve) => setTimeout(resolve, 25))
+    const second = await rpc(host).setAutoRefresh({ providerID: "proxy", enabled: true })
+    assert.equal(second.ok, true, second.message)
+    assert.equal(second.persisted, true)
+    const after = await fs.stat(configPath, { bigint: true })
+    assert.equal(after.mtimeNs, before.mtimeNs, "same value is not rewritten")
   } finally {
     await cleanup()
   }
@@ -1438,6 +1467,128 @@ test("session auto-compact queues a non-interrupting compaction at the token thr
     assert.equal("autoCompactAt" in off, false)
     assert.equal(host.pluginStorage.has("sessionAutoCompact/ses_auto"), false)
     assert.equal((await handlers.getSessionContext({ sessionID: "ses_auto" })).autoCompactAt, undefined)
+  } finally {
+    await cleanup()
+  }
+})
+
+test("setSessionThinking applies the native session variant per chat, persists per session and never writes the global model default", async () => {
+  const directory = await tempDir()
+  const configPath = configFile(directory)
+  await fs.writeFile(
+    configPath,
+    JSON.stringify(
+      { plugins: [{ package: "@plangto/opencode_fc_additionals_v2" }], providers: { proxy: { settings: { baseURL: fixture.baseURL } } } },
+      null,
+      2,
+    ),
+  )
+  const host = createHost({ directory, configFromFile: true })
+  const cleanup = await plugin.setup(host)
+  await settle()
+  try {
+    const handlers = rpc(host)
+    const methods = DynamicProvidersRpc.methods
+    const beforeConfig = await fs.readFile(configPath, "utf8")
+    host.session.current = { providerID: "proxy", id: "vendor/gpt-4o" }
+
+    const high = await handlers.setSessionThinking({
+      sessionID: "ses_think_a",
+      providerID: "proxy",
+      modelID: "vendor/gpt-4o",
+      enabled: true,
+      effort: "high",
+    })
+    assert.equal(high.ok, true, high.message)
+    assert.equal(high.applied, true)
+    assert.equal(high.persisted, true)
+    assert.equal(high.sessionID, "ses_think_a")
+    assert.deepEqual(jsonSchemaErrors(methods.setSessionThinking.output, high), [])
+    assert.equal(isSetSessionThinkingResult(high), true)
+    assert.equal(host.session.current.variant, "high")
+    assert.deepEqual(host.session.switched.at(-1), {
+      sessionID: "ses_think_a",
+      model: { providerID: "proxy", id: "vendor/gpt-4o", variant: "high" },
+    })
+    // Global config and the model's default variant are untouched.
+    assert.equal(await fs.readFile(configPath, "utf8"), beforeConfig)
+    assert.equal(host.models().get("proxy/vendor/gpt-4o").experimental?.defaultVariant, undefined)
+    const proxyStatus = (await handlers.status({})).providers.find((p) => p.id === "proxy")
+    assert.equal(proxyStatus.modelDetails.find((d) => d.id === "vendor/gpt-4o").preference, undefined)
+
+    // A second chat picks a different effort independently.
+    host.session.current = { providerID: "proxy", id: "vendor/gpt-4o" }
+    const low = await handlers.setSessionThinking({
+      sessionID: "ses_think_b",
+      providerID: "proxy",
+      modelID: "vendor/gpt-4o",
+      enabled: true,
+      effort: "low",
+    })
+    assert.equal(low.ok, true, low.message)
+    assert.equal(host.session.current.variant, "low")
+    assert.deepEqual(host.pluginStorage.get("sessionThinking/ses_think_a").models, [
+      { providerID: "proxy", modelID: "vendor/gpt-4o", enabled: true, effort: "high" },
+    ])
+    assert.deepEqual(host.pluginStorage.get("sessionThinking/ses_think_b").models, [
+      { providerID: "proxy", modelID: "vendor/gpt-4o", enabled: true, effort: "low" },
+    ])
+
+    let info = await handlers.getSessionContext({ sessionID: "ses_think_a" })
+    assert.deepEqual(info.thinkingPreferences, [{ providerID: "proxy", modelID: "vendor/gpt-4o", enabled: true, effort: "high" }])
+    assert.deepEqual(jsonSchemaErrors(methods.getSessionContext.output, info), [])
+
+    // Native variant changes made in OpenCode's own model picker update that chat's stored choice.
+    host.session.current = { providerID: "proxy", id: "vendor/gpt-4o", variant: "max" }
+    await host.session.hooks.prompt({ sessionID: "ses_think_a" })
+    info = await handlers.getSessionContext({ sessionID: "ses_think_a" })
+    assert.deepEqual(info.thinkingPreferences, [{ providerID: "proxy", modelID: "vendor/gpt-4o", enabled: true, effort: "max" }])
+
+    // A prompt that re-sends the base model without a variant restores the chat's stored choice.
+    host.session.current = { providerID: "proxy", id: "vendor/gpt-4o" }
+    await host.session.hooks.prompt({ sessionID: "ses_think_a" })
+    assert.equal(host.session.current.variant, "max")
+
+    // Disabling reasoning for this chat selects the off variant, still without touching config.
+    host.session.current = { providerID: "proxy", id: "vendor/gpt-4o", variant: "high" }
+    const off = await handlers.setSessionThinking({
+      sessionID: "ses_think_a",
+      providerID: "proxy",
+      modelID: "vendor/gpt-4o",
+      enabled: false,
+    })
+    assert.equal(off.ok, true, off.message)
+    assert.equal(off.enabled, false)
+    assert.equal("effort" in off, false)
+    assert.equal(host.session.current.variant, "off")
+    assert.equal(await fs.readFile(configPath, "utf8"), beforeConfig)
+
+    // Choosing thinking for a model this chat is not using stores it for later, not applied now.
+    host.session.current = { providerID: "proxy", id: "fixture-a" }
+    const other = await handlers.setSessionThinking({
+      sessionID: "ses_think_a",
+      providerID: "proxy",
+      modelID: "vendor/gpt-4o",
+      enabled: true,
+      effort: "high",
+    })
+    assert.equal(other.ok, true, other.message)
+    assert.equal(other.applied, false)
+    assert.equal(host.session.current.id, "fixture-a")
+
+    const badEffort = await handlers.setSessionThinking({
+      sessionID: "ses_think_a",
+      providerID: "proxy",
+      modelID: "vendor/gpt-4o",
+      enabled: true,
+      effort: "extreme",
+    })
+    assert.equal(badEffort.ok, false)
+    assert.deepEqual(jsonSchemaErrors(methods.setSessionThinking.output, badEffort), [])
+    assert.equal(isSetSessionThinkingResult(badEffort), true)
+    const missingSession = await handlers.setSessionThinking({ providerID: "proxy", modelID: "vendor/gpt-4o", enabled: false })
+    assert.equal(missingSession.ok, false)
+    assert.match(missingSession.message, /sessionID/)
   } finally {
     await cleanup()
   }

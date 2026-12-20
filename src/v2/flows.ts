@@ -235,17 +235,20 @@ export async function runAddModel(ctx: Context, providerID?: string): Promise<bo
     ctx.ui.toast.show({ title: "Add model failed", message: result.message, variant: "error", duration: 8000 })
     return false
   }
+  const route = ctx.ui.router?.current?.()
+  const sessionID = route?.type === "session" ? route.sessionID : undefined
   ctx.ui.toast.show({ message: result.message, variant: result.discoveryKept ? "success" : "warning", duration: 8000 })
-  await askAddedModelThinking(ctx, client, selected, result.added)
+  await askAddedModelThinking(ctx, client, selected, result.added, sessionID)
   return true
 }
 
-/** Asks for the default thinking level of each newly added model that supports thinking. */
+/** Asks for the thinking level of each newly added model for the current chat only. */
 async function askAddedModelThinking(
   ctx: Context,
   client: ProvidersApi,
   providerID: string,
   added: readonly string[],
+  sessionID?: string,
 ): Promise<void> {
   if (added.length === 0) return
   let providers: Awaited<ReturnType<ProvidersApi["status"]>>
@@ -256,36 +259,93 @@ async function askAddedModelThinking(
   }
   const provider = providers.find((entry) => entry.id === providerID)
   if (!provider) return
+  let informed = false
   for (const modelID of added) {
     const detail = (provider.modelDetails ?? []).find((entry): entry is ModelDetail => entry.id === modelID)
     const support = detail?.thinking
     if (!support) continue
+    if (!sessionID) {
+      if (!informed) {
+        ctx.ui.toast.show({
+          title: "Thinking per chat",
+          message: "Models added. Open a chat to choose its thinking level; each chat keeps its own choice.",
+          variant: "info",
+          duration: 6000,
+        })
+        informed = true
+      }
+      continue
+    }
     const options: Array<{ readonly title: string; readonly value: string; readonly description: string }> = []
     const canDisable = support.toggle || support.efforts.includes("none") || support.efforts.length === 0
-    if (canDisable) options.push({ title: "Default thinking: off (none, default)", value: "off", description: "New chats disable reasoning for this model" })
+    if (canDisable) options.push({ title: "Session thinking: off", value: "off", description: "This chat disables reasoning for this model" })
     const levels = support.efforts.filter((effort) => effort !== "none")
     for (const effort of levels) {
-      options.push({ title: `Default thinking: ${effort}`, value: `on:${effort}`, description: `New chats use reasoning effort ${effort}` })
+      options.push({ title: `Session thinking: ${effort}`, value: `on:${effort}`, description: `This chat uses reasoning effort ${effort}` })
     }
-    if (levels.length === 0 && support.toggle) options.push({ title: "Default thinking: on", value: "on", description: "New chats enable reasoning for this model" })
-    options.push({ title: "Use model default (leave unset)", value: "", description: "Keep the model's normal thinking behavior" })
-    if (options.length <= 1) continue
+    if (levels.length === 0 && support.toggle) options.push({ title: "Session thinking: on", value: "on", description: "This chat enables reasoning for this model" })
+    if (options.length === 0) continue
     const pick = await ctx.ui.dialog.select<string>({
-      title: `Default thinking - ${providerID}/${modelID}`,
+      title: `Session thinking - ${providerID}/${modelID}`,
       options,
     })
-    if (pick === undefined || pick === "") continue
+    if (pick === undefined) continue
     try {
-      const res = await client.setModelThinking({
+      const res = await client.setSessionThinking({
+        sessionID,
         providerID,
         modelID,
         enabled: pick !== "off",
         ...(pick.startsWith("on:") ? { effort: pick.slice(3) } : {}),
       })
-      if (!res.ok) ctx.ui.toast.show({ title: "Thinking not saved", message: res.message, variant: "warning", duration: 6000 })
+      if (!res.ok) ctx.ui.toast.show({ title: "Session thinking not saved", message: res.message, variant: "warning", duration: 6000 })
     } catch (error) {
-      ctx.ui.toast.show({ title: "Thinking not saved", message: errorMessage(error), variant: "warning", duration: 6000 })
+      ctx.ui.toast.show({ title: "Session thinking not saved", message: errorMessage(error), variant: "warning", duration: 6000 })
     }
+  }
+}
+
+/** Settings+ flow: shared plugin settings outside Providers+ (currently the provider request timeout). */
+export async function runSettingsPlus(ctx: Context): Promise<boolean> {
+  const client = api(ctx)
+  let current = 180
+  try {
+    current = (await client.getSettings()).requestTimeoutSeconds
+  } catch (error) {
+    ctx.ui.toast.show({ title: "Settings+ failed", message: errorMessage(error), variant: "error" })
+    return false
+  }
+  const raw = await ctx.ui.dialog.prompt({
+    title: "Provider request timeout (seconds)",
+    description: `Whole-request timeout for managed providers (OpenCode settings.timeout). Default: 180 seconds. Current: ${current}s. Providers with their own settings.timeout keep it. Range: 5-86400.`,
+    placeholder: "180",
+    value: String(current),
+  })
+  if (raw === undefined) {
+    ctx.ui.toast.show({ message: "Settings unchanged.", variant: "info" })
+    return false
+  }
+  const trimmed = raw.trim()
+  const seconds = trimmed === "" ? 180 : Number(trimmed)
+  if (!Number.isInteger(seconds) || seconds < 5 || seconds > 86400) {
+    ctx.ui.toast.show({ message: "Enter a whole number of seconds between 5 and 86400.", variant: "error", duration: 6000 })
+    return false
+  }
+  try {
+    const result = await client.setRequestTimeout({ seconds })
+    if (!result.ok) {
+      ctx.ui.toast.show({ title: "Request timeout not saved", message: result.message, variant: "error", duration: 8000 })
+      return false
+    }
+    ctx.ui.toast.show({
+      message: result.message,
+      variant: result.persisted ? "success" : "warning",
+      duration: result.persisted ? 4000 : 8000,
+    })
+    return true
+  } catch (error) {
+    ctx.ui.toast.show({ title: "Request timeout failed", message: errorMessage(error), variant: "error" })
+    return false
   }
 }
 

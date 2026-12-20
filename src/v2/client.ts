@@ -10,6 +10,7 @@ import {
   isSetRequestTimeoutResult,
   isSetSessionAutoCompactResult,
   isSetSessionContextResult,
+  isSetSessionThinkingResult,
   isSettingsInfo,
   isStatusResult,
   type AddModelLimit,
@@ -26,6 +27,8 @@ import {
   type SetSessionAutoCompactResult,
   type SetSessionContextInput,
   type SetSessionContextResult,
+  type SetSessionThinkingInput,
+  type SetSessionThinkingResult,
   type SettingsInfo,
   type StatusResult,
 } from "./rpc.js"
@@ -85,6 +88,11 @@ export function rpcApi(ctx: Context) {
     setSessionAutoCompact: async (input: { sessionID: string; tokens: number }): Promise<SetSessionAutoCompactResult> => {
       const result: unknown = await client.setSessionAutoCompact(input, options)
       if (!isSetSessionAutoCompactResult(result)) throw new UnexpectedResult()
+      return result
+    },
+    setSessionThinking: async (input: SetSessionThinkingInput): Promise<SetSessionThinkingResult> => {
+      const result: unknown = await client.setSessionThinking(input, options)
+      if (!isSetSessionThinkingResult(result)) throw new UnexpectedResult()
       return result
     },
     getSettings: async (): Promise<SettingsInfo> => {

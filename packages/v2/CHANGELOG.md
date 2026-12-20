@@ -5,6 +5,18 @@ All notable changes to `@plangto/opencode_fc_additionals_v2` are documented here
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [1.7.0] - 2026-12-21
+
+### Added
+- **Per-session thinking level/effort:** the Providers+ thinking picker (TUI and Desktop GUI) and the add-model thinking prompt now save choices for the current chat through new RPC `setSessionThinking({ sessionID, providerID, modelID, enabled, effort? })` instead of writing a global model default. Choices are stored under `sessionThinking/<sessionID>` and applied as OpenCode's native session variant via `host.session.switchModel({ sessionID, model: { providerID, id, variant } })`; `getSessionContext` reports `thinkingPreferences`, and a prompt hook syncs native variant changes back into the session preference and restores it when a prompt re-sends the base model without a variant. Other sessions using the same provider/model keep their own effort; with no open chat the UI explains that thinking is per chat. `setModelThinking` remains for compatibility/model defaults.
+- **Settings+ surface:** shared `opencode_fc_additionals` settings moved out of Providers+ into a dedicated **Settings+** page in the Desktop GUI (id `settings-plus`, command `/settings-plus`, alias `/fc-settings`) and a `/settings-plus` TUI flow. It currently holds the **Provider request timeout** (default 180s, 5-86400s); the timeout row and `o` binding were removed from Providers+.
+- **Session context in OpenCode's own UI:** the per-session context limit and auto-compact menu now appears as a **Context** composer pill (`AddComposerPill`) in the Desktop GUI and a `session.composer.top` button in the TUI; the Session context & auto-compact row and `c` binding were removed from Providers+.
+
+### Fixed
+- **Delete provider disappeared immediately:** deleting a provider removes it from the Providers+ list and shared GUI cache at once without a racing status refresh, stale `config.updated` status reloads cannot resurrect it until the server confirms it is gone, and `removeProviderLocked` clears stale candidates/facts/custom models/overrides after the post-delete reload.
+- **Auto refresh toggle stability:** rapid toggles are queued and only the latest state is saved, the switch stays optimistic across stale status reloads and reverts only on a genuine save failure, an interrupted save is confirmed from authoritative status before retrying, and idempotent plugin-option saves no longer rewrite an unchanged config file (preventing extra hot reloads).
+- README wording now says the project used Freebuff for development.
+
 ## [1.6.0] - 2026-12-21
 
 ### Added

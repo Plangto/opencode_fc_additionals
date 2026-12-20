@@ -4,11 +4,11 @@ import fs from "node:fs/promises"
 import tui, { id as tuiID } from "../../packages/v2/dist/v2/tui.js"
 import { rpcApi } from "../../packages/v2/dist/v2/client.js"
 import { createProvidersModel, metadataLine, modelTypeBadge } from "../../packages/v2/dist/v2/providers-ui.js"
-import { runAddModel, runAddProvider, runSessionContext } from "../../packages/v2/dist/v2/flows.js"
+import { runAddModel, runAddProvider, runSessionContext, runSettingsPlus } from "../../packages/v2/dist/v2/flows.js"
 import { RPC_ID } from "../../packages/v2/dist/v2/rpc.js"
 import { assertNoSecret, until } from "./helpers.mjs"
 
-function createContext({ prompts = [], confirms = [], selects = [], responses = {}, location = { directory: "/remote/project" }, noLocation = false } = {}) {
+function createContext({ prompts = [], confirms = [], selects = [], responses = {}, location = { directory: "/remote/project" }, noLocation = false, sessionID = undefined } = {}) {
   const layers = []
   const toasts = []
   const calls = []
@@ -29,6 +29,7 @@ function createContext({ prompts = [], confirms = [], selects = [], responses = 
       },
     },
     ui: {
+      router: { current: () => (sessionID ? { type: "session", sessionID } : { type: "home" }) },
       slot: (claim) => {
         claims.push(claim)
         // Only the app claim renders nothing; button claims return JSX that needs the
@@ -91,6 +92,7 @@ function createContext({ prompts = [], confirms = [], selects = [], responses = 
           getSessionContext: method("getSessionContext"),
           setSessionContext: method("setSessionContext"),
           setSessionAutoCompact: method("setSessionAutoCompact"),
+          setSessionThinking: method("setSessionThinking"),
           getSettings: method("getSettings"),
           setRequestTimeout: method("setRequestTimeout"),
         }
@@ -107,32 +109,35 @@ function command(layers, slash) {
   return found
 }
 
-test("default export registers only /providers in one keymap layer plus Providers+ status entries", async () => {
+test("default export registers /providers, /settings-plus and /session-context in one keymap layer plus status and composer entries", async () => {
   assert.equal(tui.id, tuiID)
   assert.equal(typeof tui.setup, "function")
   const { ctx, layers, claims, released } = createContext()
   const cleanup = await tui.setup(ctx)
-  assert.equal(claims.length, 3)
-  assert.deepEqual(claims.map((c) => c.append), ["app", "prompt.footer.status", "home.footer.status"])
+  assert.equal(claims.length, 4)
+  assert.deepEqual(claims.map((c) => c.append), ["app", "prompt.footer.status", "home.footer.status", "session.composer.top"])
   assert.equal(typeof claims[0].render, "function")
   for (const claim of claims.slice(1)) assert.equal(typeof claim.render, "function")
   assert.equal(layers.length, 1)
   assert.equal(layers[0].mode, "global")
   const commands = layers[0].commands
-  assert.deepEqual(commands.map((c) => c.id), ["dynamic-providers.providers", "dynamic-providers.session-context"])
-  assert.deepEqual(commands.map((c) => c.slash?.name), ["providers", "session-context"])
+  assert.deepEqual(commands.map((c) => c.id), ["dynamic-providers.providers", "dynamic-providers.settings-plus", "dynamic-providers.session-context"])
+  assert.deepEqual(commands.map((c) => c.slash?.name), ["providers", "settings-plus", "session-context"])
   assert.equal(commands[0].palette, true)
   assert.equal(typeof commands[0].run, "function")
   assert.match(commands[0].title, /Providers\+/)
   assert.match(commands[0].description, /^opencode_fc_additionals:/)
   assert.equal(commands[0].group, "opencode_fc_additionals", "the umbrella group is opencode_fc_additionals for future additions")
+  assert.match(commands[1].title, /Settings\+/)
+  assert.deepEqual(commands[1].slash?.aliases, ["fc-settings"])
+  assert.equal(commands[1].group, "opencode_fc_additionals")
   // Legacy TUI slash commands are gone: everything lives inside /providers (opencode_fc_additionals).
   const slashNames = commands.map((c) => c.slash?.name)
   for (const removed of ["add-provider", "add-model", "add-models", "reload-models", "refresh-models"]) {
     assert.equal(slashNames.includes(removed), false, `legacy /${removed} must not be registered`)
   }
   await cleanup()
-  assert.equal(released.length, 3, "all slot claims released on cleanup")
+  assert.equal(released.length, 4, "all slot claims released on cleanup")
 })
 
 test("/providers opens the Providers+ dialog under the opencode_fc_additionals header", async () => {
@@ -306,8 +311,9 @@ test("add-model flow lists providers from status, calls addModel with explicit l
   assert.match(toasts.at(-1).message, /Added 2 model\(s\)/)
 })
 
-test("add-model asks for max input/output tokens, sends the limit, and asks the default thinking level", async () => {
+test("add-model asks for max input/output tokens, sends the limit, and asks this chat's thinking level", async () => {
   const { ctx, calls } = createContext({
+    sessionID: "ses_1",
     prompts: ["limit-1", "200000", "8192"],
     selects: ["proxy", "chat", "on:high"],
     responses: {
@@ -323,19 +329,36 @@ test("add-model asks for max input/output tokens, sends the limit, and asks the 
         { providers: [{ id: "proxy", baseURL: "https://api.example.com/v1", models: 0, modelIDs: [] }] },
         { providers: [{ id: "proxy", baseURL: "https://api.example.com/v1", models: 1, modelIDs: ["limit-1"], modelDetails: [{ id: "limit-1", name: "Limit 1", thinking: { toggle: true, efforts: ["low", "high"] } }] }] },
       ],
-      setModelThinking: [{ ok: true, message: "Thinking set to high for 'proxy/limit-1'.", providerID: "proxy", modelID: "limit-1", enabled: true, effort: "high", persisted: true }],
+      setSessionThinking: [{ ok: true, message: "Session thinking set to high for 'proxy/limit-1'.", sessionID: "ses_1", providerID: "proxy", modelID: "limit-1", enabled: true, effort: "high", applied: true, persisted: true }],
     },
   })
   await runAddModel(ctx)
   const rpcCalls = calls.filter((c) => c.type === "rpc")
-  assert.deepEqual(rpcCalls.map((c) => c.name), ["status", "addModel", "status", "setModelThinking"])
+  assert.deepEqual(rpcCalls.map((c) => c.name), ["status", "addModel", "status", "setSessionThinking"])
   assert.deepEqual(rpcCalls[1].input, {
     providerID: "proxy",
     modelIDs: ["limit-1"],
     type: "chat",
     limit: { input: 200000, output: 8192 },
   })
-  assert.deepEqual(rpcCalls[3].input, { providerID: "proxy", modelID: "limit-1", enabled: true, effort: "high" })
+  assert.deepEqual(rpcCalls[3].input, { sessionID: "ses_1", providerID: "proxy", modelID: "limit-1", enabled: true, effort: "high" })
+})
+
+test("add-model without an open chat skips the thinking prompt and explains thinking is per chat", async () => {
+  const { ctx, calls, toasts } = createContext({
+    prompts: ["limit-1", "", ""],
+    selects: ["proxy", "chat"],
+    responses: {
+      addModel: { ok: true, message: "Added 1 model(s) to 'proxy'.", added: ["limit-1"], skipped: [], discoveryKept: true },
+      status: [
+        { providers: [{ id: "proxy", baseURL: "https://api.example.com/v1", models: 0, modelIDs: [] }] },
+        { providers: [{ id: "proxy", baseURL: "https://api.example.com/v1", models: 1, modelIDs: ["limit-1"], modelDetails: [{ id: "limit-1", name: "Limit 1", thinking: { toggle: true, efforts: ["low", "high"] } }] }] },
+      ],
+    },
+  })
+  await runAddModel(ctx)
+  assert.deepEqual(calls.filter((c) => c.type === "rpc").map((c) => c.name), ["status", "addModel", "status"])
+  assert.equal(toasts.some((toast) => toast.title === "Thinking per chat"), true)
 })
 
 test("add-model with a known provider skips the picker (fc_additionals detail flow)", async () => {
@@ -453,9 +476,14 @@ const STATUS_PROVIDERS = [
   { id: "other", baseURL: "https://other.example/v1", models: 1, modelIDs: ["c"], lastError: "HTTP 401" },
 ]
 
-async function createModel({ responses = {}, prompts = [], confirms = [], selects = [], onReopen = undefined, select = undefined } = {}) {
-  const env = createContext({ responses, prompts, confirms, selects })
-  const created = createProvidersModel(env.ctx, { api: rpcApi(env.ctx), ...(select ? { select } : {}), ...(onReopen ? { onReopen } : {}) })
+async function createModel({ responses = {}, prompts = [], confirms = [], selects = [], onReopen = undefined, select = undefined, sessionId = undefined } = {}) {
+  const env = createContext({ responses, prompts, confirms, selects, sessionID: sessionId })
+  const created = createProvidersModel(env.ctx, {
+    api: rpcApi(env.ctx),
+    ...(select ? { select } : {}),
+    ...(sessionId ? { sessionId } : {}),
+    ...(onReopen ? { onReopen } : {}),
+  })
   await until(() => created.loaded(), 2000, "initial status load")
   // Re-declare the live getter: spreading env would snapshot `clears` as a plain value.
   return { model: created, ...env, get clears() { return env.clears } }
@@ -475,10 +503,10 @@ test("Providers+ metadata shows the model type and badges non-chat types", () =>
 
 test("fc_additionals lists providers (always with add-provider and refresh-all) and opens a detail view with all model IDs", async () => {
   const { model } = await createModel({ responses: { status: { providers: STATUS_PROVIDERS } } })
-  assert.deepEqual(model.rows().map((row) => row.kind), ["add-provider", "refresh-all", "provider", "provider", "session-context", "request-timeout"])
+  assert.deepEqual(model.rows().map((row) => row.kind), ["add-provider", "refresh-all", "provider", "provider"])
   assert.equal(model.rows()[0].kind, "add-provider", "add-provider is always offered")
   assert.equal(model.rows()[1].kind, "refresh-all", "refresh-all lives in the dialog (legacy slash command removed)")
-  assert.equal(model.requestTimeoutSeconds(), 180, "request timeout defaults to 180s")
+  assert.equal("requestTimeoutSeconds" in model, false, "request timeout moved to Settings+")
   assert.equal(model.providers().find((p) => p.id === "other").lastError, "HTTP 401")
 
   model.activate(2)
@@ -518,13 +546,15 @@ test("fc_additionals detail never truncates model IDs: every model is a selectab
   assert.equal(models[29].id, "vendor/model-29")
 })
 
-test("choosing a model opens the thinking picker, saves the effort, and reopens with it preselected so it can be changed later", async () => {
+test("choosing a model opens the session thinking picker, saves the effort, and reopens with it preselected so it can be changed later", async () => {
   const { model, calls, toasts } = await createModel({
+    sessionId: "ses_1",
     responses: {
       status: { providers: STATUS_PROVIDERS },
-      setModelThinking: [
-        { ok: true, message: "Thinking set to high for 'proxy/a'.", providerID: "proxy", modelID: "a", enabled: true, effort: "high", persisted: true, configPath: "/remote/project/opencode.jsonc" },
-        { ok: true, message: "Thinking disabled for 'proxy/a'.", providerID: "proxy", modelID: "a", enabled: false, persisted: true },
+      getSessionContext: { sessionID: "ses_1", providerID: "proxy", modelID: "a" },
+      setSessionThinking: [
+        { ok: true, message: "Session thinking set to high for 'proxy/a'.", sessionID: "ses_1", providerID: "proxy", modelID: "a", enabled: true, effort: "high", applied: true, persisted: true },
+        { ok: true, message: "Session thinking disabled for 'proxy/a'.", sessionID: "ses_1", providerID: "proxy", modelID: "a", enabled: false, applied: true, persisted: true },
       ],
     },
   })
@@ -543,9 +573,10 @@ test("choosing a model opens the thinking picker, saves the effort, and reopens 
 
   model.activate(2) // high
   await until(() => model.view() === "detail", 2000, "thinking saved")
-  const first = calls.find((c) => c.type === "rpc" && c.name === "setModelThinking")
-  assert.deepEqual(first.input, { providerID: "proxy", modelID: "a", enabled: true, effort: "high" })
+  const first = calls.find((c) => c.type === "rpc" && c.name === "setSessionThinking")
+  assert.deepEqual(first.input, { sessionID: "ses_1", providerID: "proxy", modelID: "a", enabled: true, effort: "high" })
   assert.deepEqual(first.options, { location: { directory: "/remote/project" } })
+  assert.equal(calls.some((c) => c.name === "setModelThinking"), false, "global default thinking is never written")
   assert.deepEqual(model.selectedProvider().modelDetails[0].preference, { enabled: true, effort: "high" })
   assert.equal(model.cursor(), 4, "cursor returns to the chosen model row")
   assert.equal(toasts.at(-1).variant, "success")
@@ -555,16 +586,18 @@ test("choosing a model opens the thinking picker, saves the effort, and reopens 
   assert.equal(model.cursor(), 2, "current effort is preselected on later edits")
   model.activate(0) // switch to off
   await until(() => model.view() === "detail", 2000, "thinking disabled")
-  const second = calls.filter((c) => c.type === "rpc" && c.name === "setModelThinking")[1]
-  assert.deepEqual(second.input, { providerID: "proxy", modelID: "a", enabled: false })
+  const second = calls.filter((c) => c.type === "rpc" && c.name === "setSessionThinking")[1]
+  assert.deepEqual(second.input, { sessionID: "ses_1", providerID: "proxy", modelID: "a", enabled: false })
   assert.deepEqual(model.selectedProvider().modelDetails[0].preference, { enabled: false })
 })
 
 test("fc_additionals thinking save failure surfaces the server error and keeps the picker open", async () => {
   const { model, toasts } = await createModel({
+    sessionId: "ses_1",
     responses: {
       status: { providers: STATUS_PROVIDERS },
-      setModelThinking: { ok: false, code: "invalid", message: "Unsupported effort 'extreme'." },
+      getSessionContext: { sessionID: "ses_1", providerID: "proxy", modelID: "a" },
+      setSessionThinking: { ok: false, code: "invalid", message: "Unsupported effort 'extreme'." },
     },
     select: "proxy",
   })
@@ -575,6 +608,18 @@ test("fc_additionals thinking save failure surfaces the server error and keeps t
   assert.equal(toasts.at(-1).variant, "error")
   assert.match(toasts.at(-1).message, /Unsupported effort/)
   assert.equal(model.busy(), undefined, "busy flag cleared")
+})
+
+test("thinking without an open chat is refused with a per-chat explanation", async () => {
+  const { model, calls, toasts } = await createModel({
+    responses: { status: { providers: STATUS_PROVIDERS } },
+    select: "proxy",
+  })
+  model.activate(4) // choose model a
+  assert.equal(model.view(), "detail")
+  assert.equal(calls.some((c) => c.type === "rpc" && c.name === "setSessionThinking"), false)
+  assert.equal(toasts.at(-1).variant, "info")
+  assert.match(toasts.at(-1).message, /per chat/i)
 })
 
 test("choosing a model without thinking options explains that and stays on the detail view", async () => {
@@ -755,21 +800,33 @@ test("fc_additionals list refresh re-reads status without closing the dialog", a
   assert.equal(created.providers()[0].models, 3)
 })
 
-test("fc_additionals request timeout row reads the setting and saves a new value", async () => {
-  const { model, calls, toasts } = await createModel({
+test("Settings+ flow reads the request timeout and saves a new value", async () => {
+  const env = createContext({
     prompts: ["60"],
     responses: {
-      status: { providers: STATUS_PROVIDERS },
       getSettings: { requestTimeoutSeconds: 120 },
       setRequestTimeout: { ok: true, message: "Provider request timeout set to 60s.", requestTimeoutSeconds: 60, persisted: true },
     },
   })
-  assert.equal(model.requestTimeoutSeconds(), 120)
-  await model.changeRequestTimeout()
-  const call = calls.find((c) => c.type === "rpc" && c.name === "setRequestTimeout")
-  assert.deepEqual(call.input, { seconds: 60 })
-  assert.equal(model.requestTimeoutSeconds(), 60)
-  assert.equal(toasts.at(-1).variant, "success")
+  const ok = await runSettingsPlus(env.ctx)
+  assert.equal(ok, true)
+  const rpcCalls = env.calls.filter((c) => c.type === "rpc")
+  assert.deepEqual(rpcCalls.map((c) => c.name), ["getSettings", "setRequestTimeout"])
+  assert.deepEqual(rpcCalls[1].input, { seconds: 60 })
+  const prompt = env.calls.find((c) => c.type === "prompt")
+  assert.match(prompt.title, /Provider request timeout/)
+  assert.equal(env.toasts.at(-1).variant, "success")
+})
+
+test("Settings+ flow rejects out-of-range timeouts without calling setRequestTimeout", async () => {
+  const env = createContext({
+    prompts: ["2"],
+    responses: { getSettings: { requestTimeoutSeconds: 180 } },
+  })
+  const ok = await runSettingsPlus(env.ctx)
+  assert.equal(ok, false)
+  assert.deepEqual(env.calls.filter((c) => c.type === "rpc").map((c) => c.name), ["getSettings"])
+  assert.equal(env.toasts.at(-1).variant, "error")
 })
 
 test("session context flow asks for both the context limit and the auto-compact threshold", async () => {

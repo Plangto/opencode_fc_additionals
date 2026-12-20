@@ -7,6 +7,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+- **V2 package 1.7.0**: per-session thinking level/effort via `setSessionThinking` (stored under `sessionThinking/<sessionID>` and applied as the session's native variant, never a global default), a shared **Settings+** surface (`/settings-plus`; GUI settings page + TUI flow) holding the provider request timeout, and session context/auto-compact moved into OpenCode's own composer UI (Desktop composer pill and TUI `session.composer.top` button) instead of Providers+. Also fixes immediate provider deletion in the GUI, queues rapid auto refresh toggles with optimistic state and genuine-failure-only rollback, avoids rewriting unchanged config on idempotent saves, and updates the README Freebuff wording. See `packages/v2/CHANGELOG.md`.
+
 ### Changed
 - **V2 package 1.6.0**: configurable provider request timeout (default 180s via `requestTimeoutSeconds` / `settings.timeout`), per-session auto-compact token threshold alongside the session context limit (queued without interrupting the active turn), failed refreshes keep previous model IDs until a successful refresh, custom models are protected from discovery refresh, add-model requires max input/output tokens with 128000/4096 defaults, and new custom models default to thinking off. See `packages/v2/CHANGELOG.md`.
 - **V2 package 1.5.5**: setting saves (auto refresh, default thinking, model limits) no longer queue behind discovery or waiting status calls during config-save plugin hot reloads; the next plugin generation reuses matching cached inventories instead of re-fetching endpoints, and the GUI retries saves interrupted by the reload. See `packages/v2/CHANGELOG.md`.

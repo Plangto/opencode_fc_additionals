@@ -9,6 +9,9 @@ export const SESSION_CONTEXT_STORAGE_PREFIX = "sessionContext/"
 /** Storage key prefix for per-session automatic compaction token thresholds. */
 export const SESSION_AUTO_COMPACT_STORAGE_PREFIX = "sessionAutoCompact/"
 
+/** Storage key prefix for per-session per-model thinking choices. */
+export const SESSION_THINKING_STORAGE_PREFIX = "sessionThinking/"
+
 /** Smallest and largest accepted per-session auto-compact threshold (tokens). */
 export const SESSION_AUTO_COMPACT_MIN = 1_000
 export const SESSION_AUTO_COMPACT_MAX = 100_000_000

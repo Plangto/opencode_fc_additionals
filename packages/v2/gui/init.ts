@@ -59,6 +59,13 @@ interface ActionResult {
   readonly code?: string
 }
 
+interface SessionThinkingPreference {
+  readonly providerID: string
+  readonly modelID: string
+  readonly enabled: boolean
+  readonly effort?: string
+}
+
 interface SessionContextInfo {
   readonly sessionID: string
   readonly providerID?: string
@@ -67,6 +74,7 @@ interface SessionContextInfo {
   readonly defaultContext?: number
   readonly autoCompactAt?: number
   readonly usedTokens?: number
+  readonly thinkingPreferences?: readonly SessionThinkingPreference[]
 }
 
 interface SessionContextState {
@@ -76,6 +84,7 @@ interface SessionContextState {
   readonly autoCompactAt?: number
   readonly usedTokens?: number
   readonly modelID?: string
+  readonly thinkingPreferences?: readonly SessionThinkingPreference[]
 }
 
 function parseContextInput(raw: string): number | null {
@@ -125,7 +134,14 @@ export default plugin.defineWindow((ctx) => {
   const busyKeys = new Set<string>()
   const sessionContexts = new Map<string, SessionContextState>()
   const sessionContextLoading = new Set<string>()
+  let activeSessionId: string | undefined
   const changed = ctx.CreateSignal()
+  const removedProviderIDs = new Set<string>()
+  // Latest requested auto-refresh state per provider while a save is in flight; optimistic UI
+  // state survives status reloads triggered by the config-save plugin hot reload.
+  const autoRefreshDesired = new Map<string, boolean>()
+  const autoRefreshConfirmed = new Map<string, boolean>()
+  const autoRefreshSaving = new Set<string>()
   let statusSeq = 0
   let statusRetry: ReturnType<typeof setTimeout> | undefined
   let missingStatusRetries = 0
@@ -242,6 +258,20 @@ export default plugin.defineWindow((ctx) => {
       if (seq !== statusSeq) return
       if (typeof data?.requestTimeoutSeconds === "number") requestTimeoutSeconds = data.requestTimeoutSeconds
       let next = Array.isArray(data?.providers) ? data.providers : []
+      // A deleted provider can briefly reappear in a stale status while the config-save hot
+      // reload settles; hide it until the server confirms it is gone.
+      for (const id of [...removedProviderIDs]) {
+        if (next.some((provider) => provider.id === id)) next = next.filter((provider) => provider.id !== id)
+        else removedProviderIDs.delete(id)
+      }
+      next = next.map((provider) => {
+        const desired = autoRefreshDesired.get(provider.id)
+        if (desired === undefined) {
+          autoRefreshConfirmed.set(provider.id, provider.autoRefresh === true)
+          return provider
+        }
+        return { ...provider, autoRefresh: desired || undefined }
+      })
       // A config save hot-reloads the server plugin; while the new instance starts, status can
       // briefly omit every provider. Keep the open provider's last snapshot until it returns
       // instead of clearing the selection and bouncing the user back to the provider list.
@@ -372,6 +402,7 @@ export default plugin.defineWindow((ctx) => {
         const res = await callRpc<ActionResult>("addProvider", input)
         if (res?.ok) {
           Toast.Success("Provider added", res.message ?? `Provider '${providerID}' added.`)
+          removedProviderIDs.delete(providerID)
           selectProvider(providerID)
           await loadStatus()
         } else {
@@ -385,7 +416,7 @@ export default plugin.defineWindow((ctx) => {
     })
   }
 
-  function addModelsFlow(provider: ProviderStatus): void {
+  function addModelsFlow(provider: ProviderStatus, sessionId?: string): void {
     const key = `add-model:${provider.id}`
     if (isBusy(key)) return
     task.spawn(async () => {
@@ -452,7 +483,7 @@ export default plugin.defineWindow((ctx) => {
         if (res?.ok) {
           Toast.Success("Models added", res.message ?? `Added ${modelIDs.length} model(s).`)
           await loadStatus()
-          await askAddedModelThinking(provider.id, res.added ?? [])
+          await askAddedModelThinking(provider.id, res.added ?? [], resolveSessionId(sessionId))
         } else {
           Toast.Error("Models not added", res?.message ?? "Request failed.")
         }
@@ -464,8 +495,13 @@ export default plugin.defineWindow((ctx) => {
     })
   }
 
-  async function askAddedModelThinking(providerID: string, added: readonly string[]): Promise<void> {
+  async function askAddedModelThinking(providerID: string, added: readonly string[], sessionId?: string): Promise<void> {
     if (added.length === 0) return
+    const sid = resolveSessionId(sessionId)
+    if (!sid) {
+      Toast.Info("Thinking per chat", "Models added. Open a chat to choose its thinking level; each chat keeps its own choice.")
+      return
+    }
     const provider = providers.find((entry) => entry.id === providerID)
     if (!provider) return
     for (const modelID of added) {
@@ -476,91 +512,148 @@ export default plugin.defineWindow((ctx) => {
       const allEfforts = support.efforts ?? []
       const efforts = allEfforts.filter((effort) => effort !== "none")
       if (support.toggle || allEfforts.includes("none") || efforts.length === 0) {
-        options.push({ value: "off", label: "Default thinking: off (none, default)", description: "New chats turn thinking off" })
+        options.push({ value: "off", label: "Session thinking: off", description: "This chat turns thinking off" })
       }
       for (const effort of efforts) {
-        options.push({ value: `on:${effort}`, label: `Default thinking: ${effort}`, description: `New chats use reasoning effort ${effort}` })
+        options.push({ value: `on:${effort}`, label: `Session thinking: ${effort}`, description: `This chat uses reasoning effort ${effort}` })
       }
       if (efforts.length === 0 && support.toggle) {
-        options.push({ value: "on", label: "Default thinking: on", description: "New chats turn thinking on" })
+        options.push({ value: "on", label: "Session thinking: on", description: "This chat turns thinking on" })
       }
-      options.push({ value: "", label: "Use model default (leave unset)", description: "Keep the model's normal thinking behavior" })
-      if (options.length <= 1) continue
+      if (options.length === 0) continue
       const pick = await Dialog.SelectAsync({
-        title: `Default thinking - ${providerID}/${modelID}`,
-        body: "Choose the default thinking level for new chats. 'off' is the default for custom models.",
+        title: `Session thinking - ${providerID}/${modelID}`,
+        body: "Choose the thinking level for this chat only. Other chats keep their own level.",
         options,
       })
-      if (pick === null || pick === undefined || pick === "") continue
-      const input: Record<string, unknown> = { providerID, modelID, enabled: pick !== "off" }
+      if (pick === null || pick === undefined) continue
+      const input: Record<string, unknown> = { sessionID: sid, providerID, modelID, enabled: pick !== "off" }
       if (pick.startsWith("on:")) input.effort = pick.slice(3)
       try {
-        const res = await callRpc<ActionResult>("setModelThinking", input)
+        const res = await callRpc<ActionResult & { readonly enabled?: boolean; readonly effort?: string; readonly persisted?: boolean }>(
+          "setSessionThinking",
+          input,
+        )
         if (res?.ok) {
           const preference = {
-            enabled: pick !== "off",
-            ...(pick.startsWith("on:") ? { effort: pick.slice(3) } : {}),
+            providerID,
+            modelID,
+            enabled: res.enabled === undefined ? pick !== "off" : res.enabled,
+            ...(res.effort !== undefined ? { effort: res.effort } : pick.startsWith("on:") ? { effort: pick.slice(3) } : {}),
           }
-          patchModel(providerID, modelID, (entry) => ({ ...entry, preference }))
-          Toast.Success("Default thinking saved", res.message ?? "")
+          patchModel(providerID, modelID, (entry) => ({
+            ...entry,
+            preference: { enabled: preference.enabled, ...(preference.effort ? { effort: preference.effort } : {}) },
+          }))
+          rememberSessionThinking(sid, preference)
+          Toast.Success("Session thinking saved", res.message ?? "")
         } else {
-          Toast.Error("Default thinking not saved", res?.message ?? "Request failed.")
+          Toast.Error("Session thinking not saved", res?.message ?? "Request failed.")
         }
       } catch (cause) {
-        Toast.Error("Default thinking not saved", errorText(cause))
+        Toast.Error("Session thinking not saved", errorText(cause))
       }
     }
   }
 
-  function toggleAutoRefresh(provider: ProviderStatus, enabled: boolean): void {
-    const key = `auto:${provider.id}`
-    if (busyKeys.has(key)) return
-    const current = providers.find((entry) => entry.id === provider.id) ?? provider
-    const previous = current.autoRefresh === true
-    if (previous === enabled) return
-    // Flip the switch immediately and skip a full status reload: the setting only changes this
-    // provider's auto-refresh flag, and a config save hot-reloads the plugin in the background.
-    providers = providers.map((entry) => (entry.id === provider.id ? { ...entry, autoRefresh: enabled || undefined } : entry))
-    cacheProviders()
+  async function saveAutoRefreshPreference(
+    providerID: string,
+    enabled: boolean,
+  ): Promise<ActionResult & { readonly enabled?: boolean; readonly persisted?: boolean }> {
+    const input = { providerID, enabled }
+    let last: unknown
+    for (let attempt = 0; attempt < 3; attempt++) {
+      let result: (ActionResult & { readonly enabled?: boolean; readonly persisted?: boolean }) | undefined
+      try {
+        result = await callRpc<ActionResult & { readonly enabled?: boolean; readonly persisted?: boolean }>("setAutoRefresh", input)
+      } catch (cause) {
+        last = cause
+      }
+      if (result?.ok) return result
+      // Only an interrupted/cancelled transport is ambiguous. A definitive failure result is
+      // returned to the caller so the switch reverts with the server's message.
+      if (result?.ok === false && result.code !== "cancelled") return result
+      // A config save hot-reloads the plugin and may interrupt the response. Check the
+      // authoritative status first so an already-applied save confirms immediately instead of
+      // rewriting the config again.
+      try {
+        const data = await callRpc<StatusResult>("status", { wait: false })
+        const latest = (Array.isArray(data?.providers) ? data.providers : []).find((entry) => entry.id === providerID)
+        if (latest && (latest.autoRefresh === true) === enabled) {
+          return {
+            ok: true,
+            message: `Auto refresh ${enabled ? "enabled" : "disabled"} for '${providerID}'.`,
+            providerID,
+            enabled,
+            persisted: true,
+          }
+        }
+      } catch {
+        // Status may also be transiently unavailable during the reload; try the idempotent save.
+      }
+      if (result?.ok === false) return result
+      if (attempt < 2) await new Promise((resolve) => setTimeout(resolve, attempt === 0 ? 100 : 250))
+    }
+    throw last instanceof Error ? last : new Error("Auto refresh save failed.")
+  }
+
+  function drainAutoRefresh(providerID: string): void {
+    if (autoRefreshSaving.has(providerID)) return
+    autoRefreshSaving.add(providerID)
+    const key = `auto:${providerID}`
     busyKeys.add(key)
     touch()
     task.spawn(async () => {
       try {
-        const res = await callSettingsRpc<ActionResult & { readonly enabled?: boolean; readonly persisted?: boolean }>("setAutoRefresh", {
-          providerID: provider.id,
-          enabled,
-        })
-        if (res?.ok) {
-          const actual = res.enabled === undefined ? enabled : res.enabled
-          if (actual !== enabled) {
-            patchProvider(provider.id, (entry) => ({ ...entry, autoRefresh: actual || undefined }))
-          }
-          Toast.Success("Auto refresh updated", res.message ?? "")
-        } else {
-          patchProvider(provider.id, (entry) => ({ ...entry, autoRefresh: previous || undefined }))
-          Toast.Error("Auto refresh not saved", res?.message ?? "Request failed.")
-        }
-      } catch (cause) {
-        // Re-read the backend state when possible: a config-save hot reload can interrupt the
-        // response after the option was already written.
-        try {
-          const data = await callRpc<StatusResult>("status", { wait: false })
-          const latest = (Array.isArray(data?.providers) ? data.providers : []).find((entry) => entry.id === provider.id)
-          if (latest && latest.autoRefresh === enabled) {
-            patchProvider(provider.id, (entry) => ({ ...entry, autoRefresh: latest.autoRefresh }))
-            Toast.Success("Auto refresh updated", `Auto refresh ${enabled ? "enabled" : "disabled"} for '${provider.id}'.`)
-          } else {
-            patchProvider(provider.id, (entry) => ({ ...entry, autoRefresh: previous || undefined }))
+        while (autoRefreshDesired.has(providerID)) {
+          const target = autoRefreshDesired.get(providerID)!
+          let result: ActionResult & { readonly enabled?: boolean; readonly persisted?: boolean }
+          try {
+            result = await saveAutoRefreshPreference(providerID, target)
+          } catch (cause) {
+            if (autoRefreshDesired.get(providerID) !== target) continue
+            autoRefreshDesired.delete(providerID)
+            const restored = autoRefreshConfirmed.get(providerID) ?? false
+            patchProvider(providerID, (entry) => ({ ...entry, autoRefresh: restored || undefined }))
             Toast.Error("Auto refresh not saved", errorText(cause))
+            continue
           }
-        } catch {
-          patchProvider(provider.id, (entry) => ({ ...entry, autoRefresh: previous || undefined }))
-          Toast.Error("Auto refresh not saved", errorText(cause))
+          if (autoRefreshDesired.get(providerID) !== target) continue
+          autoRefreshDesired.delete(providerID)
+          if (result?.ok) {
+            const actual = result.enabled === undefined ? target : result.enabled
+            autoRefreshConfirmed.set(providerID, actual)
+            const current = providers.find((entry) => entry.id === providerID)
+            if (current && (current.autoRefresh === true) !== actual) {
+              patchProvider(providerID, (entry) => ({ ...entry, autoRefresh: actual || undefined }))
+            }
+            Toast.Success("Auto refresh updated", result.message ?? "")
+          } else {
+            const restored = autoRefreshConfirmed.get(providerID) ?? false
+            patchProvider(providerID, (entry) => ({ ...entry, autoRefresh: restored || undefined }))
+            Toast.Error("Auto refresh not saved", result?.message ?? "Request failed.")
+          }
         }
       } finally {
+        autoRefreshSaving.delete(providerID)
         if (busyKeys.delete(key)) touch()
       }
     })
+  }
+
+  function toggleAutoRefresh(provider: ProviderStatus, enabled: boolean): void {
+    const providerID = provider.id
+    const current = providers.find((entry) => entry.id === providerID) ?? provider
+    const previous = current.autoRefresh === true
+    if (previous === enabled) return
+    if (!autoRefreshDesired.has(providerID) && !autoRefreshSaving.has(providerID)) {
+      autoRefreshConfirmed.set(providerID, previous)
+    }
+    // Flip the switch immediately and coalesce rapid toggles: the drain loop always saves the
+    // latest requested state, and status reloads keep this optimistic value while it runs.
+    autoRefreshDesired.set(providerID, enabled)
+    patchProvider(providerID, (entry) => ({ ...entry, autoRefresh: enabled || undefined }))
+    drainAutoRefresh(providerID)
   }
 
   function thinkingText(model: ModelDetail): string {
@@ -570,12 +663,17 @@ export default plugin.defineWindow((ctx) => {
     return preference.effort ?? "on"
   }
 
-  function pickThinking(provider: ProviderStatus, model: ModelDetail): void {
+  function pickThinking(provider: ProviderStatus, model: ModelDetail, sessionId?: string): void {
     const key = `thinking:${provider.id}:${model.id}`
     if (isBusy(key)) return
+    const sid = resolveSessionId(sessionId)
+    if (!sid) {
+      Toast.Info("Session thinking", "Open a chat first; thinking levels are saved per chat, not globally.")
+      return
+    }
     const support = model.thinking
     if (!support) {
-      Toast.Info("Default thinking", `Model '${model.id}' has no thinking levels.`)
+      Toast.Info("Session thinking", `Model '${model.id}' has no thinking levels.`)
       return
     }
     task.spawn(async () => {
@@ -586,48 +684,63 @@ export default plugin.defineWindow((ctx) => {
         for (const effort of efforts) {
           options.push({
             value: `on:${effort}`,
-            label: `Default think: ${effort}`,
-            description: `New chats use reasoning effort ${effort}`,
+            label: `Session think: ${effort}`,
+            description: `This chat uses reasoning effort ${effort}`,
           })
         }
         if (efforts.length === 0 && support.toggle) {
-          options.push({ value: "on", label: "Default think: on", description: "New chats turn thinking on" })
+          options.push({ value: "on", label: "Session think: on", description: "This chat turns thinking on" })
         }
         if (support.toggle || allEfforts.includes("none")) {
-          options.push({ value: "off", label: "Default think: off", description: "New chats turn thinking off" })
+          options.push({ value: "off", label: "Session think: off", description: "This chat turns thinking off" })
         }
         if (options.length === 0) return
 
+        let stored = sessionThinkingFor(sid, provider.id, model.id)
+        try {
+          const info = await callRpc<SessionContextInfo>("getSessionContext", { sessionID: sid })
+          stored = info.thinkingPreferences?.find((entry) => entry.providerID === provider.id && entry.modelID === model.id) ?? stored
+        } catch {
+          // Use the cached session preference when the lookup is unavailable.
+        }
         let current: string | undefined
-        if (model.preference) {
-          if (!model.preference.enabled || model.preference.effort === "none") current = "off"
-          else if (model.preference.effort) current = `on:${model.preference.effort}`
+        if (stored) {
+          if (!stored.enabled || stored.effort === "none") current = "off"
+          else if (stored.effort) current = `on:${stored.effort}`
           else current = "on"
         }
         const pick = await Dialog.SelectAsync({
-          title: `Default thinking - ${provider.id}/${model.id}`,
-          body: "Choose the default thinking level for new chats. You can still switch levels per chat in OpenCode's model picker.",
+          title: `Session thinking - ${provider.id}/${model.id}`,
+          body: "Choose the thinking level for this chat only. Other chats keep their own level.",
           options,
           ...(current && options.some((option) => option.value === current) ? { value: current } : {}),
         })
         if (!pick) return
 
-        const input: Record<string, unknown> = { providerID: provider.id, modelID: model.id, enabled: pick !== "off" }
+        const input: Record<string, unknown> = { sessionID: sid, providerID: provider.id, modelID: model.id, enabled: pick !== "off" }
         if (pick.startsWith("on:")) input.effort = pick.slice(3)
         if (!begin(key)) return
-        const res = await callSettingsRpc<ActionResult & { readonly enabled?: boolean; readonly effort?: string }>("setModelThinking", input)
+        const res = await callSettingsRpc<
+          ActionResult & { readonly enabled?: boolean; readonly effort?: string; readonly persisted?: boolean }
+        >("setSessionThinking", input)
         if (res?.ok) {
           const preference = {
+            providerID: provider.id,
+            modelID: model.id,
             enabled: res.enabled === undefined ? pick !== "off" : res.enabled,
             ...(res.effort !== undefined ? { effort: res.effort } : pick.startsWith("on:") ? { effort: pick.slice(3) } : {}),
           }
-          patchModel(provider.id, model.id, (entry) => ({ ...entry, preference }))
-          Toast.Success("Default thinking saved", res.message ?? "")
+          patchModel(provider.id, model.id, (entry) => ({
+            ...entry,
+            preference: { enabled: preference.enabled, ...(preference.effort ? { effort: preference.effort } : {}) },
+          }))
+          rememberSessionThinking(sid, preference)
+          Toast.Success("Session thinking saved", res.message ?? "")
         } else {
-          Toast.Error("Default thinking not saved", res?.message ?? "Request failed.")
+          Toast.Error("Session thinking not saved", res?.message ?? "Request failed.")
         }
       } catch (cause) {
-        Toast.Error("Default thinking not saved", errorText(cause))
+        Toast.Error("Session thinking not saved", errorText(cause))
       } finally {
         end(key)
       }
@@ -682,14 +795,16 @@ export default plugin.defineWindow((ctx) => {
     }
   }
 
-  function openModelSettings(provider: ProviderStatus, model: ModelDetail): void {
+  function openModelSettings(provider: ProviderStatus, model: ModelDetail, sessionId?: string): void {
+    const sid = resolveSessionId(sessionId)
+    const sessionPreference = sessionThinkingFor(sid, provider.id, model.id)
     task.spawn(async () => {
       try {
         const options: DialogSelectOption[] = [
           {
             value: "thinking",
-            label: `Default think: ${thinkingText(model)}`,
-            description: model.thinking ? "Default thinking level for new chats" : "This model has no thinking levels",
+            label: `Session thinking: ${sid ? thinkingText({ ...model, preference: sessionPreference }) : "open a chat"}`,
+            description: model.thinking ? "Thinking level for this chat only (not global)" : "This model has no thinking levels",
           },
           {
             value: "context",
@@ -714,7 +829,7 @@ export default plugin.defineWindow((ctx) => {
         })
         if (!field) return
         if (field === "thinking") {
-          pickThinking(provider, model)
+          pickThinking(provider, model, sid)
           return
         }
         if (field === "context" || field === "input" || field === "output") {
@@ -823,16 +938,54 @@ export default plugin.defineWindow((ctx) => {
         const res = await callRpc<ActionResult>("removeProvider", { providerID: provider.id })
         if (res?.ok) {
           Toast.Success("Provider deleted", res.message ?? `Provider '${provider.id}' deleted.`)
+          removedProviderIDs.add(provider.id)
+          autoRefreshDesired.delete(provider.id)
+          autoRefreshConfirmed.delete(provider.id)
           selectProvider(null)
+          // Remove it locally and update the shared cache immediately: the config save
+          // hot-reloads the plugin, and a status roundtrip here could race that reload and
+          // briefly show the deleted provider again (or restore it from the old snapshot).
+          providers = providers.filter((entry) => entry.id !== provider.id)
+          cacheProviders()
+          touch()
         } else {
           Toast.Error("Provider not deleted", res?.message ?? "Request failed.")
         }
-        await loadStatus()
       } catch (cause) {
         Toast.Error("Provider not deleted", errorText(cause))
       } finally {
         end(key)
       }
+    })
+  }
+
+  function resolveSessionId(explicit?: string): string | undefined {
+    if (explicit) {
+      activeSessionId = explicit
+      return explicit
+    }
+    const route = App.Route()
+    if (route && typeof route.sessionId === "string" && route.sessionId.length > 0) {
+      activeSessionId = route.sessionId
+      return route.sessionId
+    }
+    return activeSessionId
+  }
+
+  function sessionThinkingFor(sessionId: string | undefined, providerID: string, modelID: string): SessionThinkingPreference | undefined {
+    if (!sessionId) return undefined
+    return sessionContexts.get(sessionId)?.thinkingPreferences?.find((entry) => entry.providerID === providerID && entry.modelID === modelID)
+  }
+
+  function rememberSessionThinking(sessionId: string, preference: SessionThinkingPreference): void {
+    const state = sessionContexts.get(sessionId)
+    const rest = (state?.thinkingPreferences ?? []).filter(
+      (entry) => !(entry.providerID === preference.providerID && entry.modelID === preference.modelID),
+    )
+    sessionContexts.set(sessionId, {
+      ...(state ?? { loading: false }),
+      loading: state?.loading === true,
+      thinkingPreferences: [...rest, preference],
     })
   }
 
@@ -850,6 +1003,7 @@ export default plugin.defineWindow((ctx) => {
           ...(info.autoCompactAt !== undefined ? { autoCompactAt: info.autoCompactAt } : {}),
           ...(info.usedTokens !== undefined ? { usedTokens: info.usedTokens } : {}),
           ...(info.modelID !== undefined ? { modelID: info.modelID } : {}),
+          ...(info.thinkingPreferences !== undefined ? { thinkingPreferences: info.thinkingPreferences } : {}),
         })
       } catch {
         sessionContexts.set(sessionId, { loading: false })
@@ -889,7 +1043,7 @@ export default plugin.defineWindow((ctx) => {
           Toast.Success("Session context updated", res.message ?? "")
           sessionContexts.delete(sessionId)
           ensureSessionContext(sessionId)
-          await loadStatus()
+          touch()
         } else {
           Toast.Error("Session context not changed", res?.message ?? "Request failed.")
         }
@@ -932,11 +1086,9 @@ export default plugin.defineWindow((ctx) => {
         if (res?.ok) {
           const state = sessionContexts.get(sessionId)
           sessionContexts.set(sessionId, {
+            ...(state ?? { loading: false }),
             loading: state?.loading === true,
-            ...(state?.context !== undefined ? { context: state.context } : {}),
-            ...(state?.defaultContext !== undefined ? { defaultContext: state.defaultContext } : {}),
-            ...(state?.usedTokens !== undefined ? { usedTokens: state.usedTokens } : {}),
-            ...(state?.modelID !== undefined ? { modelID: state.modelID } : {}),
+            ...(state?.thinkingPreferences !== undefined ? { thinkingPreferences: state.thinkingPreferences } : {}),
             ...(res.autoCompactAt !== undefined ? { autoCompactAt: res.autoCompactAt } : {}),
           })
           Toast.Success("Auto-compact updated", res.message ?? "")
@@ -1105,7 +1257,7 @@ export default plugin.defineWindow((ctx) => {
     })
   }
 
-  function modelRow(view: View, provider: ProviderStatus, model: ModelDetail): UiNode {
+  function modelRow(view: View, provider: ProviderStatus, model: ModelDetail, sessionId?: string): UiNode {
     const meta: string[] = []
     if (model.context !== undefined) meta.push(`max context ${model.context}`)
     if (model.inputLimit !== undefined) meta.push(`max input ${model.inputLimit}`)
@@ -1118,7 +1270,13 @@ export default plugin.defineWindow((ctx) => {
     if (model.source === "custom") badges.push(ui.badge({ text: "custom", variant: "neutral" }))
     if (type !== "chat") badges.push(ui.badge({ text: type, variant: "neutral" }))
     if (model.thinking) {
-      badges.push(ui.badge({ text: `default think: ${thinkingText(model)}`, variant: "accent" }))
+      const sessionPreference = sessionThinkingFor(sessionId, provider.id, model.id)
+      badges.push(
+        ui.badge({
+          text: sessionId ? `chat think: ${thinkingText({ ...model, preference: sessionPreference })}` : "think: per chat",
+          variant: "accent",
+        }),
+      )
     }
     return ui.frame(
       {
@@ -1150,13 +1308,13 @@ export default plugin.defineWindow((ctx) => {
           size: "small",
           variant: "outline",
           disabled: isBusy(`thinking:${provider.id}:${model.id}`) || isBusy(`limit:${provider.id}:${model.id}`),
-          onPress: view.Handler(() => openModelSettings(provider, model)),
+          onPress: view.Handler(() => openModelSettings(provider, model, sessionId)),
         }),
       ],
     )
   }
 
-  function detailView(view: View, provider: ProviderStatus): UiNode {
+  function detailView(view: View, provider: ProviderStatus, sessionId?: string): UiNode {
     const back = view.Handler(() => {
       selectProvider(null)
       touch()
@@ -1203,13 +1361,12 @@ export default plugin.defineWindow((ctx) => {
           variant: "outline",
           icon: "plus",
           disabled: addingModel,
-          onPress: view.Handler(() => addModelsFlow(provider)),
+          onPress: view.Handler(() => addModelsFlow(provider, sessionId)),
         }),
         ui.row({ align: "center", gap: 6 }, [
-          ui.text("Auto refresh (5h)", { size: 12, color: "text-base" }),
+          ui.text(togglingAuto ? "Auto refresh (5h) saving..." : "Auto refresh (5h)", { size: 12, color: "text-base" }),
           ui.switch({
             checked: provider.autoRefresh === true,
-            disabled: togglingAuto,
             onChange: view.Handler((event) =>
               toggleAutoRefresh(
                 provider,
@@ -1252,7 +1409,7 @@ export default plugin.defineWindow((ctx) => {
       ]),
       ...(models.length === 0
         ? [ui.text("No models discovered yet. Refresh models or add model IDs.", { size: 12, color: "text-weak", wrap: true })]
-        : [ui.col({ w: "full", gap: 6 }, models.map((model) => modelRow(view, provider, model)))]),
+        : [ui.col({ w: "full", gap: 6 }, models.map((model) => modelRow(view, provider, model, sessionId)))]),
       ui.divider(),
       ui.row({ w: "full", align: "center", justify: "end", gap: 8, wrap: true }, [
         ui.button({
@@ -1267,7 +1424,7 @@ export default plugin.defineWindow((ctx) => {
     ])
   }
 
-  function sessionContextCard(view: View, sessionId: string): UiNode {
+  function sessionContextMenu(view: View, sessionId: string): UiNode {
     const state = sessionContexts.get(sessionId)
     const key = `session-context:${sessionId}`
     const saving = isBusy(key)
@@ -1290,22 +1447,8 @@ export default plugin.defineWindow((ctx) => {
           ? `Auto-compacts near ${formatTokenCount(Math.max(0, state.context - Math.max(Math.floor(state.context * 0.15), state.context >= 32000 ? 16000 : 0)))} tokens.`
           : "OpenCode auto-compacts near the model's context limit."
     const savingAuto = isBusy(`session-auto-compact:${sessionId}`)
-    return ui.frame(
-      {
-        key: `session-context-${sessionId}`,
-        direction: "row",
-        w: "full",
-        align: "center",
-        gap: 10,
-        px: 12,
-        py: 10,
-        fill: "surface-1",
-        border: "border-weak",
-        borderWidth: 1,
-        radius: 8,
-      },
-      [
-        ui.col({ grow: 1, gap: 2 }, [
+    return ui.col({ w: "full", gap: 8 }, [
+        ui.col({ w: "full", gap: 2 }, [
           ui.text("Session context", { size: 12, weight: "semibold", color: "text-strong" }),
           ui.text(`Current: ${current}`, { size: 11, color: "text-weak", wrap: true }),
           ui.text(used, { size: 11, color: "text-weaker", wrap: true }),
@@ -1349,8 +1492,42 @@ export default plugin.defineWindow((ctx) => {
               ]
             : []),
         ]),
-      ],
-    )
+    ])
+  }
+
+  function composerContextPill(sessionId: string): { label: string; title: string; tone?: "warning" | "accent" } {
+    ensureSessionContext(sessionId)
+    const state = sessionContexts.get(sessionId)
+    const used = state?.usedTokens
+    const limit = state?.context ?? state?.defaultContext
+    const auto = state?.autoCompactAt
+    const parts: string[] = []
+    if (used !== undefined && limit !== undefined) parts.push(`Context ${formatTokenCount(used)}/${formatTokenCount(limit)}`)
+    else if (limit !== undefined) parts.push(`Context ${formatTokenCount(limit)}`)
+    else parts.push("Context")
+    if (auto !== undefined) parts.push(`auto ${formatTokenCount(auto)}`)
+    const over = auto !== undefined && used !== undefined && used >= auto
+    return {
+      label: parts.join(" · "),
+      title: "Session context limit & auto-compact",
+      ...(over ? { tone: "warning" } : {}),
+    }
+  }
+
+  function settingsPlusPage(view: View): UiNode {
+    const header = ui.col({ w: "full", gap: 4 }, [
+      ui.text("opencode_fc_additionals", { size: 11, color: "text-weak" }),
+      ui.text("Settings+", { size: 20, weight: "semibold", color: "text-strong" }),
+      ui.text("Settings shared by every project for OpenCode FC Additionals features.", {
+        size: 12,
+        color: "text-weak",
+        wrap: true,
+      }),
+    ])
+    return ui.col({ w: "full", grow: 1, minH: 0, gap: 10, pad: 14, fill: "bg-base", scrollY: true }, [
+      header,
+      requestTimeoutCard(view),
+    ])
   }
 
   function requestTimeoutCard(view: View): UiNode {
@@ -1389,7 +1566,9 @@ export default plugin.defineWindow((ctx) => {
     )
   }
 
-  function buildPanel(view: View, sessionId?: string): UiNode {
+  function buildPanel(view: View, explicitSessionId?: string): UiNode {
+    const sessionId = resolveSessionId(explicitSessionId)
+    if (sessionId) ensureSessionContext(sessionId)
     const header = ui.col({ w: "full", gap: 4 }, [
       ui.text("opencode_fc_additionals", { size: 11, color: "text-weak" }),
       ui.row({ w: "full", align: "center", justify: "between", gap: 8, wrap: true }, [
@@ -1425,13 +1604,11 @@ export default plugin.defineWindow((ctx) => {
       )
     }
 
-    const sessionCard = sessionId ? [sessionContextCard(view, sessionId)] : []
-    const timeoutCard = !sessionId ? [requestTimeoutCard(view)] : []
     const current = selected ? providers.find((provider) => provider.id === selected) : undefined
     if (loading) {
       body.push(ui.text("Loading providers...", { size: 12, color: "text-weak" }))
     } else if (current) {
-      body.push(detailView(view, current))
+      body.push(detailView(view, current, sessionId))
     } else if (providers.length === 0) {
       body.push(
         ui.col({ w: "full", gap: 6, pad: 12, fill: "surface-1", border: "border-weak", borderWidth: 1, radius: 8 }, [
@@ -1458,24 +1635,28 @@ export default plugin.defineWindow((ctx) => {
     // actually scrolls the provider/model list instead of expanding to content height.
     return ui.col({ w: "full", grow: 1, minH: 0, gap: 10, pad: 14, fill: "bg-base", scrollY: true }, [
       header,
-      ...sessionCard,
-      ...timeoutCard,
       ui.divider(),
       ...body,
     ])
   }
 
   const render = (view: View, sessionId?: string) => {
-    if (sessionId) ensureSessionContext(sessionId)
-    const contextState = sessionId ? sessionContexts.get(sessionId) : undefined
+    const sid = resolveSessionId(sessionId)
     return view.Memo(
       "providers-plus",
-      `${changed.Version()}:${loading}:${selected ?? ""}:${[...busyKeys].sort().join(",")}:${error}:${requestTimeoutSeconds}:${sessionId ?? ""}:${contextState?.loading === true ? 1 : 0}:${contextState?.context ?? ""}:${contextState?.defaultContext ?? ""}:${contextState?.autoCompactAt ?? ""}:${contextState?.usedTokens ?? ""}:${providers
+      `${changed.Version()}:${loading}:${selected ?? ""}:${[...busyKeys].sort().join(",")}:${error}:${sid ?? ""}:${providers
         .map((provider) => `${provider.id}:${provider.models}:${provider.autoRefresh === true}:${provider.pending === true}:${provider.lastError ?? ""}:${(provider.accounts ?? []).map((account) => `${account.id}:${account.label}:${account.active ? 1 : 0}`).join(",")}`)
         .join("|")}`,
-      () => buildPanel(view, sessionId),
+      () => buildPanel(view, sid),
     )
   }
+
+  const renderSettings = (view: View) =>
+    view.Memo(
+      "settings-plus",
+      `${changed.Version()}:${requestTimeoutSeconds}:${[...busyKeys].sort().join(",")}`,
+      () => settingsPlusPage(view),
+    )
 
   ctx.AddPanel({
     id: "providers",
@@ -1490,20 +1671,60 @@ export default plugin.defineWindow((ctx) => {
   ctx.AddSettingsPage({
     id: "providers",
     title: "Providers+",
-    description: "opencode_fc_additionals: dynamic providers, models, default thinking levels and refreshes",
+    description: "opencode_fc_additionals: dynamic providers, models, thinking levels and refreshes",
     icon: "providers",
     render: (view) => render(view),
   })
+
+  ctx.AddSettingsPage({
+    id: "settings-plus",
+    title: "Settings+",
+    description: "opencode_fc_additionals: shared settings for Providers+ and future features",
+    entries: [
+      { id: "request-timeout", title: "Provider request timeout", description: "Whole-request timeout for managed providers", keywords: "timeout request provider" },
+    ],
+    render: (view) => renderSettings(view),
+  })
+
+  // Session context limit & auto-compact belong to OpenCode's own session context UI
+  // (the composer pill / popover), not the Providers+ panel.
+  try {
+    if (typeof ctx.AddComposerPill === "function") {
+      ctx.AddComposerPill({
+        id: "session-context",
+        order: 40,
+        show: (props: { sessionId?: string }) => (props?.sessionId ? (activeSessionId = props.sessionId, composerContextPill(props.sessionId)) : null),
+        renderMenu: (view: View, props: { sessionId?: string }) => {
+          if (!props?.sessionId) return null
+          activeSessionId = props.sessionId
+          ensureSessionContext(props.sessionId)
+          return sessionContextMenu(view, props.sessionId)
+        },
+      })
+    }
+  } catch {
+    // Composer pills are optional on older hosts; the /providers flow still works.
+  }
 
   ctx.AddCommand({
     id: "open",
     title: "Providers+: providers & models",
     description:
-      "opencode_fc_additionals: manage providers and models, add model IDs, pick default thinking level, refresh",
+      "opencode_fc_additionals: manage providers and models, add model IDs, pick session thinking level, refresh",
     keywords: "opencode_fc_additionals providers models thinking refresh",
     group: "opencode_fc_additionals",
     slash: { name: "providers" },
     run: () => openProviders(),
+  })
+
+  ctx.AddCommand({
+    id: "open-settings",
+    title: "Settings+: opencode_fc_additionals settings",
+    description: "opencode_fc_additionals: provider request timeout and shared settings",
+    keywords: "opencode_fc_additionals settings timeout",
+    group: "opencode_fc_additionals",
+    slash: { name: "settings-plus", aliases: ["fc-settings"] },
+    run: () => Layout.OpenSettings("settings-plus"),
   })
 
   ctx.AddTitlebarItem({

@@ -804,6 +804,10 @@ async function persistPluginOptionIn(
           persisted = written
         })
         if (!persisted) return { path: target.path, persisted }
+        // An idempotent retry (for example a settings RPC replayed after a config-save hot
+        // reload interrupted its response) must not rewrite the file: touching it would
+        // trigger another full plugin reload and make the toggle feel stuck.
+        if (next === original) return { path: target.path, persisted }
         const precommit = async () => {
           await held.verify()
           if (!(await sameTarget())) throw new Conflict()

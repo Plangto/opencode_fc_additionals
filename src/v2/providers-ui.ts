@@ -26,8 +26,6 @@ type ActionID = "add-model" | "auto" | "reload" | "back"
 export type Row =
   | { readonly kind: "add-provider" }
   | { readonly kind: "refresh-all" }
-  | { readonly kind: "session-context" }
-  | { readonly kind: "request-timeout" }
   | { readonly kind: "provider"; readonly id: string }
   | { readonly kind: "action"; readonly id: ActionID }
   | { readonly kind: "model"; readonly id: string }
@@ -41,6 +39,8 @@ export interface ProvidersModelOptions {
   readonly onReopen?: (select?: string) => void
   readonly select?: string
   readonly api?: ProvidersApi
+  /** Current chat session; thinking choices are saved per session for this ID. */
+  readonly sessionId?: string
 }
 
 export interface ProvidersModel {
@@ -55,7 +55,6 @@ export interface ProvidersModel {
   /** Whether one specific action/button key is currently running. */
   readonly isBusy: (key: string) => boolean
   readonly loaded: () => boolean
-  readonly requestTimeoutSeconds: () => number
   readonly selectedProvider: () => ProviderStatus | undefined
   readonly selectedModelDetail: () => ModelDetail | undefined
   readonly reload: (select?: string) => Promise<void>
@@ -69,8 +68,6 @@ export interface ProvidersModel {
   readonly refreshAll: () => Promise<void>
   readonly addProvider: () => Promise<void>
   readonly addModels: () => Promise<void>
-  readonly changeSessionContext: () => Promise<void>
-  readonly changeRequestTimeout: () => Promise<void>
   readonly openThinking: (modelID: string) => void
   readonly setThinking: (enabled: boolean, effort?: string) => Promise<void>
   readonly bindKeys: () => void
@@ -96,7 +93,6 @@ export function createProvidersModel(ctx: Context, options: ProvidersModelOption
   const [cursor, setCursor] = createSignal(0)
   const [busyKeys, setBusyKeys] = createSignal<ReadonlySet<string>>(new Set())
   const [loaded, setLoaded] = createSignal(false)
-  const [requestTimeoutSeconds, setRequestTimeoutSeconds] = createSignal(180)
   const isBusy = (key: string): boolean => busyKeys().has(key)
   const busy = (): string | undefined => {
     const first = busyKeys().values().next()
@@ -142,8 +138,6 @@ export function createProvidersModel(ctx: Context, options: ProvidersModelOption
         { kind: "add-provider" },
         { kind: "refresh-all" },
         ...providers().map((provider) => ({ kind: "provider" as const, id: provider.id })),
-        { kind: "session-context" },
-        { kind: "request-timeout" },
       ]
     }
     if (view() === "detail") {
@@ -178,15 +172,44 @@ export function createProvidersModel(ctx: Context, options: ProvidersModelOption
 
   async function reload(select?: string): Promise<void> {
     try {
-      const list = await api.status()
+      let list = await api.status()
+      if (options.sessionId) {
+        try {
+          const info = await api.getSessionContext({ sessionID: options.sessionId })
+          const prefs = info.thinkingPreferences ?? []
+          list = list.map((provider) => ({
+            ...provider,
+            ...(provider.modelDetails
+              ? {
+                  modelDetails: provider.modelDetails.map((detail) => {
+                    const pref = prefs.find((entry) => entry.providerID === provider.id && entry.modelID === detail.id)
+                    const { preference: _previous, ...rest } = detail
+                    return pref
+                      ? { ...rest, preference: { enabled: pref.enabled, ...(pref.effort !== undefined ? { effort: pref.effort } : {}) } }
+                      : rest
+                  }),
+                }
+              : {}),
+          }))
+        } catch {
+          // Without the session lookup, keep the provider snapshot as-is.
+        }
+      } else {
+        // Thinking is per session, never a global default shown as if it applied to this chat.
+        list = list.map((provider) => ({
+          ...provider,
+          ...(provider.modelDetails
+            ? {
+                modelDetails: provider.modelDetails.map((detail) => {
+                  const { preference: _previous, ...rest } = detail
+                  return rest
+                }),
+              }
+            : {}),
+        }))
+      }
       setProviders(list)
       setLoaded(true)
-      try {
-        const settings = await api.getSettings()
-        setRequestTimeoutSeconds(settings.requestTimeoutSeconds)
-      } catch {
-        // Older server generation: keep the documented 180s default display.
-      }
       if (select !== undefined) {
         setSelected(select)
         setView("detail")
@@ -250,6 +273,15 @@ export function createProvidersModel(ctx: Context, options: ProvidersModelOption
       })
       return
     }
+    if (!options.sessionId) {
+      toast({
+        title: "Session thinking",
+        message: "Open a chat first; thinking levels are saved per chat, not globally.",
+        variant: "info",
+        duration: 6000,
+      })
+      return
+    }
     setSelectedModel(modelID)
     setView("thinking")
     setCursor(currentThinkingIndex())
@@ -276,14 +308,6 @@ export function createProvidersModel(ctx: Context, options: ProvidersModelOption
     }
     if (row.kind === "refresh-all") {
       if (!isBusy("refresh-all")) void refreshAll()
-      return
-    }
-    if (row.kind === "session-context") {
-      if (!isBusy("session-context")) void changeSessionContext()
-      return
-    }
-    if (row.kind === "request-timeout") {
-      if (!isBusy("request-timeout")) void changeRequestTimeout()
       return
     }
     if (row.kind === "thinking") {
@@ -319,49 +343,6 @@ export function createProvidersModel(ctx: Context, options: ProvidersModelOption
     close()
     await runAddModel(ctx, id)
     options.onReopen?.(id)
-  }
-
-  async function changeSessionContext(): Promise<void> {
-    const route = ctx.ui.router?.current?.()
-    const sessionID = route?.type === "session" ? route.sessionID : undefined
-    close()
-    await runSessionContext(ctx, sessionID)
-    options.onReopen?.()
-  }
-
-  async function changeRequestTimeout(): Promise<void> {
-    if (!begin("request-timeout")) return
-    try {
-      const current = requestTimeoutSeconds()
-      const raw = await ctx.ui.dialog.prompt({
-        title: "Provider request timeout (seconds)",
-        description: `Whole-request timeout for managed providers. Default: 180 seconds. Current: ${current}s. Providers with their own settings.timeout keep it.`,
-        placeholder: "180",
-        value: String(current),
-      })
-      if (raw === undefined) return
-      const trimmed = raw.trim()
-      const seconds = trimmed === "" ? 180 : Number(trimmed)
-      if (!Number.isInteger(seconds) || seconds < 5 || seconds > 86400) {
-        toast({ message: "Enter a whole number of seconds between 5 and 86400.", variant: "error", duration: 6000 })
-        return
-      }
-      const result = await api.setRequestTimeout({ seconds })
-      if (!result.ok) {
-        toast({ title: "Request timeout not saved", message: result.message, variant: "error", duration: 8000 })
-        return
-      }
-      setRequestTimeoutSeconds(result.requestTimeoutSeconds)
-      toast({
-        message: result.message,
-        variant: result.persisted ? "success" : "warning",
-        duration: result.persisted ? 4000 : 8000,
-      })
-    } catch (error) {
-      toastError("Request timeout failed", error)
-    } finally {
-      end("request-timeout")
-    }
   }
 
   async function toggleAutoRefresh(): Promise<void> {
@@ -451,10 +432,16 @@ export function createProvidersModel(ctx: Context, options: ProvidersModelOption
     const provider = selectedProvider()
     const detail = selectedModelDetail()
     if (provider === undefined || detail === undefined) return
+    const sessionID = options.sessionId
+    if (!sessionID) {
+      toast({ title: "Session thinking", message: "Open a chat first; thinking levels are saved per chat.", variant: "warning", duration: 6000 })
+      return
+    }
     const key = `thinking:${provider.id}:${detail.id}`
     if (!begin(key)) return
     try {
-      const result = await api.setModelThinking({
+      const result = await api.setSessionThinking({
+        sessionID,
         providerID: provider.id,
         modelID: detail.id,
         enabled,
@@ -497,8 +484,6 @@ export function createProvidersModel(ctx: Context, options: ProvidersModelOption
           { bind: "a", title: "Add provider", group: "opencode_fc_additionals", enabled: () => view() !== "thinking", run: () => void addProvider() },
           { bind: "m", title: "Add model IDs", group: "opencode_fc_additionals", enabled: () => view() === "detail", run: () => void addModels() },
           { bind: "t", title: "Toggle 5h auto refresh", group: "opencode_fc_additionals", enabled: () => view() === "detail", run: () => void toggleAutoRefresh() },
-          { bind: "c", title: "Session context & auto-compact", group: "opencode_fc_additionals", enabled: () => view() === "list", run: () => void changeSessionContext() },
-          { bind: "o", title: "Provider request timeout", group: "opencode_fc_additionals", enabled: () => view() === "list", run: () => void changeRequestTimeout() },
           {
             bind: "r",
             title: "Refresh",
@@ -531,7 +516,6 @@ export function createProvidersModel(ctx: Context, options: ProvidersModelOption
     busy,
     isBusy,
     loaded,
-    requestTimeoutSeconds,
     selectedProvider,
     selectedModelDetail,
     reload,
@@ -545,8 +529,6 @@ export function createProvidersModel(ctx: Context, options: ProvidersModelOption
     refreshAll,
     addProvider,
     addModels,
-    changeSessionContext,
-    changeRequestTimeout,
     openThinking,
     setThinking,
     bindKeys,
@@ -702,18 +684,6 @@ function listRowView(ctx: Context, model: ProvidersModel, row: Row): RowView {
       detail: "Re-discover models from every configured provider",
     }
   }
-  if (row.kind === "session-context") {
-    return {
-      label: `Session context & auto-compact…${model.isBusy("session-context") ? " …" : ""}`,
-      detail: "Per-session context limit and auto-compact token threshold",
-    }
-  }
-  if (row.kind === "request-timeout") {
-    return {
-      label: `Provider request timeout: ${model.requestTimeoutSeconds()}s${model.isBusy("request-timeout") ? " …" : ""}`,
-      detail: "Whole-request timeout for managed providers (default 180s)",
-    }
-  }
   if (row.kind === "provider") {
     const provider = model.providers().find((entry) => entry.id === row.id)
     return {
@@ -762,16 +732,16 @@ function thinkingRowView(ctx: Context, model: ProvidersModel, row: Row): RowView
         : preference.enabled && row.effort === preference.effort)
     const label =
       row.id === "off"
-        ? "Default thinking: off"
+        ? "Session thinking: off"
         : row.effort !== undefined
-          ? `Default thinking: ${row.effort}`
-          : "Default thinking: on"
+          ? `Session thinking: ${row.effort}`
+          : "Session thinking: on"
     const detailText =
       row.id === "off"
-        ? "New chats disable reasoning for this model"
+        ? "This chat disables reasoning for this model"
         : row.effort !== undefined
-          ? `New chats use reasoning effort ${row.effort}`
-          : "New chats enable model reasoning"
+          ? `This chat uses reasoning effort ${row.effort}`
+          : "This chat enables model reasoning"
     return {
       label,
       detail: detailText,
@@ -879,7 +849,7 @@ function thinkingEl(ctx: Context, model: ProvidersModel): JSX.Element {
         if (support.toggle) headerBits.push("on/off toggle")
       }
       const children: JSX.Element[] = [
-        textEl({ fg: col(c.hue.interactive[300]), children: `Default thinking · ${providerID}/${detail?.id ?? ""}` }),
+        textEl({ fg: col(c.hue.interactive[300]), children: `Session thinking · ${providerID}/${detail?.id ?? ""}` }),
         textEl({ fg: col(c.text.muted), children: headerBits.join(" · ") }),
       ]
       if (detail?.preference === undefined) {
@@ -887,7 +857,7 @@ function thinkingEl(ctx: Context, model: ProvidersModel): JSX.Element {
           textEl({
             fg: col(c.text.feedback.warning.base),
             children:
-              "No saved default for this provider/model. Choose a default for new chats; switch levels per chat in OpenCode's model picker.",
+              "No thinking level saved for this chat/model. Choose one for this chat; other chats keep their own level.",
           }),
         )
       }
@@ -912,14 +882,18 @@ function thinkingEl(ctx: Context, model: ProvidersModel): JSX.Element {
 }
 
 function footerHint(view: ProvidersView): string {
-  if (view === "thinking") return "enter save default · ← back · esc close"
+  if (view === "thinking") return "enter save for this chat · ← back · esc close"
   if (view === "detail") return "enter select model · m add model IDs · t auto refresh (5h) · r reload provider · ← back · esc close"
-  return "enter open · a add provider · r refresh all · c session context · esc close"
+  return "enter open · a add provider · r refresh all · esc close"
 }
 
-function providersApp(ctx: Context, select?: string): JSX.Element {
+function providersApp(ctx: Context, select?: string, sessionId?: string): JSX.Element {
   const c = ctx.theme
-  const model = createProvidersModel(ctx, { select, onReopen: (next) => openProviders(ctx, { select: next }) })
+  const model = createProvidersModel(ctx, {
+    select,
+    ...(sessionId !== undefined ? { sessionId } : {}),
+    onReopen: (next) => openProviders(ctx, { select: next }),
+  })
   model.bindKeys()
   return jsx("box", {
     flexDirection: "column",
@@ -955,11 +929,24 @@ function providersApp(ctx: Context, select?: string): JSX.Element {
 /** Opens the Providers+ dialog (fresh status is fetched on open and after wizard flows). */
 export function openProviders(ctx: Context, options: { select?: string } = {}): void {
   try {
-    ctx.ui.dialog.show(() => providersApp(ctx, options.select))
+    const route = ctx.ui.router?.current?.()
+    const sessionId = route?.type === "session" ? route.sessionID : undefined
+    ctx.ui.dialog.show(() => providersApp(ctx, options.select, sessionId))
     ctx.ui.dialog.set({ size: "large", centered: true })
   } catch (error) {
     ctx.ui.toast.show({ title: "Providers+", message: errorMessage(error), variant: "error" })
   }
+}
+
+/** Clickable session context entry rendered in the host's composer-top slot. */
+export function renderSessionContextButton(ctx: Context, sessionID?: string): JSX.Element {
+  return jsx("box", {
+    flexShrink: 0,
+    onMouseUp: () => {
+      void runSessionContext(ctx, sessionID)
+    },
+    children: textEl({ fg: col(ctx.theme.hue.interactive[200]), children: "Context & auto-compact" }),
+  })
 }
 
 /** Small clickable status-bar entry that opens Providers+ (appended to host status slots). */

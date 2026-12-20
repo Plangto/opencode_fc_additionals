@@ -3,16 +3,16 @@ import type { ProviderEditor, ProviderRecord } from "@opencode/plugin/promise/pr
 import type { IntegrationEditor } from "@opencode/plugin/promise/integration"
 import type { ModelEditor } from "@opencode/plugin/promise/model"
 import { discoverAndEnrich, enrichManualModel, refreshModelsDevCatalog, warmModelsDevCatalog, type ApiStyle, type DisplayStyle, type EnrichedModel } from "./discover.js"
-import { applyLimitOverrides, applyNativeModel, applyThinkingPreference, toNativeModel, toNativeModels, type ModelLimitOverride, type NativeModel, type ThinkingPreference } from "./model.js"
+import { applyLimitOverrides, applyNativeModel, applyThinkingPreference, thinkingVariant, toNativeModel, toNativeModels, type ModelLimitOverride, type NativeModel, type ThinkingPreference } from "./model.js"
 import type { PluginOptions, ModelOptions, ProviderOptions } from "./options.js"
 import { DEFAULT_REQUEST_TIMEOUT_SECONDS, MAX_REQUEST_TIMEOUT_SECONDS, MIN_REQUEST_TIMEOUT_SECONDS } from "./options.js"
 import { ConfigError, persistAutoRefresh, persistManualModels, persistModelLimit, persistModelThinking, persistProvider, persistRequestTimeout, readConfiguredModelsSync, readProviders, removeProvider as removeProviderFromConfig, resolveGlobalConfigDir, type PersistedModel } from "./persist.js"
 import { markSettingsSaved, readCachedInventories, recentSettingsSaveSources, removeCachedInventory, writeCachedInventory, type CachedInventory } from "./inventory-cache.js"
-import { MODEL_TYPES, isModelType, type AddAccountInput, type AddModelLimit, type AddModelResult, type AddProviderResult, type ManageResult, type ModelDetail, type ModelType, type ProviderAccount, type ProviderStatus, type RefreshResult, type RemoveAccountInput, type RemoveProviderInput, type SessionContextInfo, type SetAutoRefreshResult, type SetModelLimitInput, type SetModelLimitResult, type SetModelThinkingInput, type SetModelThinkingResult, type SetRequestTimeoutResult, type SetSessionAutoCompactInput, type SetSessionAutoCompactResult, type SetSessionContextInput, type SetSessionContextResult, type SettingsInfo, type SwitchAccountInput } from "./rpc.js"
-import { SESSION_AUTO_COMPACT_MAX, SESSION_AUTO_COMPACT_MIN, SESSION_AUTO_COMPACT_STORAGE_PREFIX, SESSION_CONTEXT_MAX, SESSION_CONTEXT_MIN, SESSION_CONTEXT_STORAGE_PREFIX, autoCompactThreshold, contextOverrideLimit, derivedContextModelID, formatTokens, parseDerivedContextModelID } from "./session-context.js"
+import { MODEL_TYPES, isModelType, type AddAccountInput, type AddModelLimit, type AddModelResult, type AddProviderResult, type ManageResult, type ModelDetail, type ModelType, type ProviderAccount, type ProviderStatus, type RefreshResult, type RemoveAccountInput, type RemoveProviderInput, type SessionContextInfo, type SessionThinkingEntry, type SetAutoRefreshResult, type SetModelLimitInput, type SetModelLimitResult, type SetModelThinkingInput, type SetModelThinkingResult, type SetRequestTimeoutResult, type SetSessionAutoCompactInput, type SetSessionAutoCompactResult, type SetSessionContextInput, type SetSessionContextResult, type SetSessionThinkingInput, type SetSessionThinkingResult, type SettingsInfo, type SwitchAccountInput } from "./rpc.js"
+import { SESSION_AUTO_COMPACT_MAX, SESSION_AUTO_COMPACT_MIN, SESSION_AUTO_COMPACT_STORAGE_PREFIX, SESSION_CONTEXT_MAX, SESSION_CONTEXT_MIN, SESSION_CONTEXT_STORAGE_PREFIX, SESSION_THINKING_STORAGE_PREFIX, autoCompactThreshold, contextOverrideLimit, derivedContextModelID, formatTokens, parseDerivedContextModelID } from "./session-context.js"
 import { CancelledError, SafeError, checkBaseURL, displayURL, fingerprint, isHttpUrl, safeMessage, urlSecrets } from "./secure.js"
 
-export type { AddAccountInput, AddModelResult, AddProviderResult, ManageResult, ProviderAccount, ProviderStatus, RefreshResult, RemoveAccountInput, RemoveProviderInput, SetAutoRefreshInput, SetAutoRefreshResult, SetModelLimitInput, SetModelLimitResult, SetModelThinkingInput, SetModelThinkingResult, SetRequestTimeoutResult, SetSessionAutoCompactInput, SetSessionAutoCompactResult, SettingsInfo, SwitchAccountInput } from "./rpc.js"
+export type { AddAccountInput, AddModelResult, AddProviderResult, ManageResult, ProviderAccount, ProviderStatus, RefreshResult, RemoveAccountInput, RemoveProviderInput, SetAutoRefreshInput, SetAutoRefreshResult, SetModelLimitInput, SetModelLimitResult, SetModelThinkingInput, SetModelThinkingResult, SetRequestTimeoutResult, SetSessionAutoCompactInput, SetSessionAutoCompactResult, SetSessionThinkingInput, SetSessionThinkingResult, SettingsInfo, SwitchAccountInput } from "./rpc.js"
 
 export const NATIVE_PACKAGE = "@opencode/ai/providers/openai-compatible"
 /** Native Anthropic Messages-style package: same discovery, different wire protocol. */
@@ -132,6 +132,12 @@ interface SessionOverride {
   /** Base catalog model ID the derived model copies. */
   readonly baseID: string
   readonly context: number
+}
+
+interface SessionThinkingChoice {
+  readonly providerID: string
+  readonly modelID: string
+  readonly preference: ThinkingPreference
 }
 
 interface CatalogModel {
@@ -288,6 +294,8 @@ export function createService(host: Host, options: PluginOptions, runtime: Servi
   const sessionOverrides = new Map<string, SessionOverride>()
   // Per-session auto-compaction token thresholds (0/absent = off).
   const sessionAutoCompact = new Map<string, number>()
+  // Per-session per-model thinking choices, applied as OpenCode's native session variant.
+  const sessionThinking = new Map<string, Map<string, SessionThinkingChoice>>()
   // Latest measured context size per session, from step/idle events or session.context.
   const latestContextTokens = new Map<string, number>()
   // Sessions with an automatic compaction queued/being applied, to avoid duplicates.
@@ -1022,6 +1030,17 @@ export function createService(host: Host, options: PluginOptions, runtime: Servi
     await ensureObserved(signal)
     await ensureOwnership(signal)
     if (providerKnown(id)) return true
+    if (configFallback) {
+      // A config-save hot reload creates a fresh plugin generation whose host fold may still be
+      // settling. The provider is already present in the global config, so accept it right
+      // away instead of stalling the RPC behind the startup wait.
+      try {
+        const file = await readProviders(resolveGlobalConfigDir())
+        if (Object.prototype.hasOwnProperty.call(file, id)) return true
+      } catch {
+        // Treat unreadable config as unknown.
+      }
+    }
     // A completed fold with other known providers proves this provider is genuinely unknown.
     if (facts.size > 0 || candidates.size > 0 || inventory.size > 0) return false
     for (let attempt = 0; attempt < 12 && !signal.aborted; attempt++) {
@@ -1049,15 +1068,6 @@ export function createService(host: Host, options: PluginOptions, runtime: Servi
     if (providerKnown(id)) {
       await ensureOwnership(signal)
       return true
-    }
-    if (configFallback) {
-      // The config may already contain the provider while the host reload is still settling.
-      try {
-        const file = await readProviders(resolveGlobalConfigDir())
-        if (Object.prototype.hasOwnProperty.call(file, id)) return true
-      } catch {
-        // Treat unreadable config as unknown.
-      }
     }
     return false
   }
@@ -2133,6 +2143,14 @@ export function createService(host: Host, options: PluginOptions, runtime: Servi
       if (error instanceof CancelledError) throw error
       reloadWarning = ` OpenCode reload failed: ${safeMessage(error)}`
     }
+    // The host may not have folded the config write yet when reloadHost runs; never let a
+    // stale fold re-expose the provider in status before its config reload catches up.
+    drop(id)
+    prepared.delete(id)
+    optionOverrides.delete(id)
+    customModels.delete(id)
+    candidates.delete(id)
+    facts.delete(id)
     await refreshAccountCache()
     return {
       ok: true,
@@ -2792,6 +2810,8 @@ export function createService(host: Host, options: PluginOptions, runtime: Servi
       sessionAutoCompact.delete(sessionID)
       latestContextTokens.delete(sessionID)
       autoCompactPending.delete(sessionID)
+      sessionThinking.delete(sessionID)
+      void host.storage?.remove(`${SESSION_THINKING_STORAGE_PREFIX}${sessionID}`).catch(() => undefined)
     }
   }
 
@@ -2823,6 +2843,34 @@ export function createService(host: Host, options: PluginOptions, runtime: Servi
         if (!sessionID || sessionID.length > 256) continue
         if (typeof tokens !== "number" || !Number.isInteger(tokens) || tokens < SESSION_AUTO_COMPACT_MIN || tokens > SESSION_AUTO_COMPACT_MAX) continue
         sessionAutoCompact.set(sessionID, tokens)
+      }
+      const thinkingScanned = (await storage.scan({ prefix: SESSION_THINKING_STORAGE_PREFIX, limit: 10_000 })) as unknown
+      const thinkingEntries = isRecord(thinkingScanned) && Array.isArray(thinkingScanned.entries) ? thinkingScanned.entries : []
+      for (const item of thinkingEntries) {
+        const value = isRecord(item) ? item.value : undefined
+        const key = isRecord(item) && typeof item.key === "string" ? item.key : undefined
+        if (!isRecord(value)) continue
+        const sessionID =
+          typeof value.sessionID === "string" && value.sessionID.length > 0 && value.sessionID.length <= 256
+            ? value.sessionID
+            : key?.startsWith(SESSION_THINKING_STORAGE_PREFIX)
+              ? key.slice(SESSION_THINKING_STORAGE_PREFIX.length)
+              : undefined
+        if (!sessionID) continue
+        const models = Array.isArray(value.models) ? value.models : []
+        for (const raw of models) {
+          if (!isRecord(raw)) continue
+          const providerID = typeof raw.providerID === "string" ? raw.providerID : ""
+          const modelID = typeof raw.modelID === "string" ? raw.modelID : ""
+          if (validateProviderId(providerID) !== null || !modelID || modelID.length > 1024 || modelID.includes("#")) continue
+          if (typeof raw.enabled !== "boolean") continue
+          const effort = typeof raw.effort === "string" && raw.effort.length > 0 && raw.effort.length <= 64 ? raw.effort : undefined
+          if (raw.effort !== undefined && effort === undefined) continue
+          rememberSessionThinking(sessionID, providerID, modelID, {
+            enabled: raw.enabled,
+            ...(raw.enabled && effort !== undefined ? { effort } : {}),
+          })
+        }
       }
     } catch {
       // Storage is optional; overrides still work for this run.
@@ -2867,6 +2915,109 @@ export function createService(host: Host, options: PluginOptions, runtime: Servi
     }
   }
 
+  const thinkingKey = (providerID: string, modelID: string) => `${providerID}\u0000${modelID}`
+
+  function thinkingSupportFor(providerID: string, modelID: string) {
+    const details = statusModelDetails(providerID)
+    const direct = details?.find((entry) => entry.id === modelID)
+    if (direct) return direct.thinking
+    return details?.find((entry) => parseDerivedContextModelID(entry.id)?.baseID === modelID)?.thinking
+  }
+
+  /** Resolves a thinking choice to the variant ID created by the model transform. */
+  function variantForThinking(preference: ThinkingPreference, support: ModelDetail["thinking"]): string | undefined {
+    if (!support) return undefined
+    const ids = new Set<string>(support.efforts)
+    if (support.toggle && !ids.has("none") && !ids.has("off")) ids.add("off")
+    if (support.efforts.length === 0 && support.toggle) ids.add("on")
+    return thinkingVariant(preference, [...ids].map((id) => ({ id })))
+  }
+
+  function preferenceFromVariant(variant: string | undefined, support: ModelDetail["thinking"]): ThinkingPreference | undefined {
+    if (!variant) return undefined
+    if (variant === "off" || variant === "none") return { enabled: false }
+    if (variant === "on") return { enabled: true }
+    if (support?.efforts.includes(variant)) return { enabled: true, effort: variant }
+    return undefined
+  }
+
+  function sessionThinkingFor(sessionID: string, providerID: string, modelID: string): SessionThinkingChoice | undefined {
+    return sessionThinking.get(sessionID)?.get(thinkingKey(providerID, modelID))
+  }
+
+  function rememberSessionThinking(sessionID: string, providerID: string, modelID: string, preference: ThinkingPreference): void {
+    let choices = sessionThinking.get(sessionID)
+    if (!choices) {
+      choices = new Map()
+      sessionThinking.set(sessionID, choices)
+    }
+    choices.set(thinkingKey(providerID, modelID), { providerID, modelID, preference })
+  }
+
+  function sessionThinkingList(sessionID: string): SessionThinkingEntry[] {
+    const choices = sessionThinking.get(sessionID)
+    if (!choices || choices.size === 0) return []
+    return [...choices.values()]
+      .map((choice) => ({
+        providerID: choice.providerID,
+        modelID: choice.modelID,
+        enabled: choice.preference.enabled,
+        ...(choice.preference.effort !== undefined ? { effort: choice.preference.effort } : {}),
+      }))
+      .sort((a, b) => `${a.providerID}\u0000${a.modelID}`.localeCompare(`${b.providerID}\u0000${b.modelID}`))
+  }
+
+  async function persistSessionThinking(sessionID: string): Promise<boolean> {
+    const storage = host.storage
+    if (!storage) return false
+    const models = sessionThinkingList(sessionID).map((entry) => ({ ...entry }))
+    try {
+      if (models.length === 0) await storage.remove(`${SESSION_THINKING_STORAGE_PREFIX}${sessionID}`)
+      else await storage.set(`${SESSION_THINKING_STORAGE_PREFIX}${sessionID}`, { sessionID, models })
+      return true
+    } catch {
+      return false
+    }
+  }
+
+  /** Applies the stored thinking choice for the session's current model through its native variant. */
+  async function syncSessionThinking(sessionID: string, options: { readonly syncNativeVariant: boolean }): Promise<{ readonly applied: boolean; readonly matched: boolean; readonly message?: string }> {
+    const session = host.session
+    if (!session?.get || !session.switchModel) return { applied: false, matched: false }
+    const model = await readSessionModel(sessionID)
+    if (!model) return { applied: false, matched: false }
+    const baseID = parseDerivedContextModelID(model.id)?.baseID ?? model.id
+    const support = thinkingSupportFor(model.providerID, baseID)
+    const existing = sessionThinkingFor(sessionID, model.providerID, baseID)
+    if (options.syncNativeVariant && model.variant !== undefined) {
+      const nativePreference = preferenceFromVariant(model.variant, support)
+      if (nativePreference) {
+        if (
+          existing === undefined ||
+          existing.preference.enabled !== nativePreference.enabled ||
+          existing.preference.effort !== nativePreference.effort
+        ) {
+          rememberSessionThinking(sessionID, model.providerID, baseID, nativePreference)
+          await persistSessionThinking(sessionID)
+        }
+        return { applied: true, matched: true }
+      }
+    }
+    if (!existing) return { applied: false, matched: true }
+    const variant = variantForThinking(existing.preference, support)
+    if (!variant) return { applied: false, matched: true }
+    if (variant === model.variant) return { applied: true, matched: true }
+    try {
+      await session.switchModel({
+        sessionID,
+        model: { providerID: model.providerID, id: model.id, variant },
+      })
+      return { applied: true, matched: true }
+    } catch (error) {
+      return { applied: false, matched: true, message: safeMessage(error) }
+    }
+  }
+
   async function getSessionContextLocked(input: { readonly sessionID: string }, signal: AbortSignal): Promise<SessionContextInfo> {
     const sessionID = typeof input.sessionID === "string" ? input.sessionID.trim() : ""
     if (!sessionID) return { sessionID: "" }
@@ -2879,6 +3030,7 @@ export function createService(host: Host, options: PluginOptions, runtime: Servi
     const defaultContext = model && baseID ? defaultContextOf(model.providerID, baseID) : undefined
     const autoCompactAt = sessionAutoCompact.get(sessionID)
     const usedTokens = await readSessionTokens(sessionID)
+    const thinkingPreferences = sessionThinkingList(sessionID)
     return {
       sessionID,
       ...(model ? { providerID: model.providerID } : {}),
@@ -2887,6 +3039,7 @@ export function createService(host: Host, options: PluginOptions, runtime: Servi
       ...(defaultContext !== undefined ? { defaultContext } : {}),
       ...(autoCompactAt !== undefined ? { autoCompactAt } : {}),
       ...(usedTokens !== undefined ? { usedTokens } : {}),
+      ...(thinkingPreferences.length > 0 ? { thinkingPreferences } : {}),
     }
   }
 
@@ -2940,6 +3093,96 @@ export function createService(host: Host, options: PluginOptions, runtime: Servi
     return serialize(
       signal,
       () => setSessionAutoCompactLocked(input, signal),
+      () => ({ ok: false, code: "cancelled", message: "Cancelled: the request was aborted or the plugin was unloaded. Nothing was changed." }),
+    )
+  }
+
+  async function setSessionThinkingLocked(input: SetSessionThinkingInput, signal: AbortSignal): Promise<SetSessionThinkingResult> {
+    const sessionID = typeof input.sessionID === "string" ? input.sessionID.trim() : ""
+    if (!sessionID || sessionID.length > 256) return { ok: false, code: "invalid", message: "Invalid session ID." }
+    const idError = validateProviderId(input.providerID)
+    if (idError) return { ok: false, code: "invalid", message: idError }
+    const id = input.providerID
+    const modelID = typeof input.modelID === "string" ? input.modelID.trim() : ""
+    if (!modelID || modelID.includes("#") || modelID.length > 1024) {
+      return { ok: false, code: "invalid", message: "Invalid model ID." }
+    }
+    if (!host.session?.get || !host.session.switchModel) {
+      return { ok: false, code: "config_error", message: "This OpenCode version does not expose the session API needed to set per-session thinking." }
+    }
+    checkpoint(signal)
+    if (!(await waitForProvider(id, signal, false))) {
+      return { ok: false, code: "invalid", message: `Model '${modelID}' was not found on provider '${id}'.` }
+    }
+    const detail = statusModelDetails(id)?.find((entry) => entry.id === modelID)
+    if (!detail) {
+      return { ok: false, code: "invalid", message: `Model '${modelID}' was not found on provider '${id}'.` }
+    }
+    const support = detail.thinking
+    if (!support) {
+      return { ok: false, code: "invalid", message: `Model '${modelID}' does not expose configurable thinking options.` }
+    }
+    const requestedEffort = typeof input.effort === "string" && input.effort.trim().length > 0 ? input.effort.trim() : undefined
+    let preference: ThinkingPreference
+    if (input.enabled) {
+      if (requestedEffort !== undefined && !support.efforts.includes(requestedEffort)) {
+        const allowed = support.efforts.length > 0 ? support.efforts.join(", ") : "none"
+        return { ok: false, code: "invalid", message: `Unsupported effort '${requestedEffort}' for '${modelID}'. Supported levels: ${allowed}.` }
+      }
+      if (requestedEffort === undefined && support.efforts.length > 0) {
+        return { ok: false, code: "invalid", message: `An effort level is required for '${modelID}': ${support.efforts.join(", ")}.` }
+      }
+      preference = { enabled: true, ...(requestedEffort !== undefined ? { effort: requestedEffort } : {}) }
+    } else {
+      if (!support.toggle && !support.efforts.includes("none")) {
+        return { ok: false, code: "invalid", message: `Thinking cannot be disabled for '${modelID}'.` }
+      }
+      preference = { enabled: false }
+    }
+    const variant = variantForThinking(preference, support)
+    if (!variant) {
+      return { ok: false, code: "invalid", message: `Model '${modelID}' does not expose a variant for that thinking choice.` }
+    }
+    await ensureObserved(signal)
+    const model = await readSessionModel(sessionID)
+    const baseID = model ? parseDerivedContextModelID(model.id)?.baseID ?? model.id : undefined
+    const currentMatch = model !== undefined && baseID === modelID && model.providerID === id
+    // Apply first so a failed switch does not leave a misleading stored choice behind.
+    let applied = false
+    if (currentMatch && model) {
+      try {
+        if (model.variant !== variant) {
+          await host.session.switchModel({ sessionID, model: { providerID: model.providerID, id: model.id, variant } })
+        }
+        applied = true
+      } catch (error) {
+        return { ok: false, code: "config_error", message: `Session thinking was not changed: ${safeMessage(error)}` }
+      }
+    }
+    rememberSessionThinking(sessionID, id, modelID, preference)
+    const persisted = await persistSessionThinking(sessionID)
+    const label = preference.enabled ? (preference.effort ? `set to ${preference.effort}` : "enabled") : "disabled"
+    const message = applied
+      ? `Session thinking ${label} for '${id}/${modelID}'. This chat uses it; other sessions keep their own level.${persisted ? "" : " Applies to this OpenCode run."}`
+      : `Session thinking ${label} for '${id}/${modelID}' is saved for this chat and applies when this session uses that model; other sessions are unchanged.${persisted ? "" : " Applies to this OpenCode run."}`
+    return {
+      ok: true,
+      message,
+      sessionID,
+      providerID: id,
+      modelID,
+      enabled: preference.enabled,
+      ...(preference.effort !== undefined ? { effort: preference.effort } : {}),
+      applied,
+      persisted,
+    }
+  }
+
+  function setSessionThinking(input: SetSessionThinkingInput, call: CallOptions = {}): Promise<SetSessionThinkingResult> {
+    const signal = link(call.signal)
+    return serializeSettings(
+      signal,
+      () => setSessionThinkingLocked(input, signal),
       () => ({ ok: false, code: "cancelled", message: "Cancelled: the request was aborted or the plugin was unloaded. Nothing was changed." }),
     )
   }
@@ -3036,22 +3279,26 @@ export function createService(host: Host, options: PluginOptions, runtime: Servi
     return serialize(signal, () => getSessionContextLocked(input, signal), fallback)
   }
 
-  /** Keeps an active per-session override when a prompt re-sends the base model; drops it on a model change. */
+  /** Keeps an active per-session override and thinking choice when a prompt starts. */
   async function handleSessionPrompt(sessionID: string): Promise<void> {
     const override = sessionOverrides.get(sessionID)
-    if (!override || !host.session?.switchModel) return
-    const model = await readSessionModel(sessionID)
-    if (!model) return
-    if (model.providerID === override.providerID && model.id === override.id) return
-    if (model.providerID === override.providerID && model.id === override.baseID) {
-      await host.session.switchModel({
-        sessionID,
-        model: { providerID: override.providerID, id: override.id, ...(model.variant ? { variant: model.variant } : {}) },
-      })
-      return
+    if (override && host.session?.switchModel) {
+      const model = await readSessionModel(sessionID)
+      if (model) {
+        if (model.providerID === override.providerID && model.id === override.baseID) {
+          await host.session.switchModel({
+            sessionID,
+            model: { providerID: override.providerID, id: override.id, ...(model.variant ? { variant: model.variant } : {}) },
+          })
+        } else if (!(model.providerID === override.providerID && model.id === override.id)) {
+          forgetSessionOverride(sessionID)
+          await persistSessionOverride(sessionID, undefined)
+        }
+      }
     }
-    forgetSessionOverride(sessionID)
-    await persistSessionOverride(sessionID, undefined)
+    // Native OpenCode variant changes made in the model picker update the session choice;
+    // a stored choice is re-applied when a prompt re-sends the base model without a variant.
+    await syncSessionThinking(sessionID, { syncNativeVariant: true })
   }
 
   /** Re-checks providers when OpenCode reports a credential being added, switched or removed, or a config change. */
@@ -3083,6 +3330,7 @@ export function createService(host: Host, options: PluginOptions, runtime: Servi
     addModel,
     getSessionContext,
     setSessionContext,
+    setSessionThinking,
     setSessionAutoCompact,
     handleSessionPrompt,
     handleSessionActivity,

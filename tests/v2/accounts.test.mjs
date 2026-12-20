@@ -162,6 +162,10 @@ test("removeProvider deletes providers.<id> globally, reloads the host and drops
     const text = await fs.readFile(configFile, "utf8")
     assert.match(text, /keep this comment/)
     assert.equal(text.includes('"proxy"'), false)
+    // Even before the host finishes folding the config write, status no longer lists the
+    // removed provider (no stale entry until the next refresh).
+    const immediate = await handlers.status({})
+    assert.equal(immediate.providers.some((p) => p.id === "proxy"), false)
     await host.configReload()
     assert.equal(host.records().get("proxy"), undefined)
     const status = await handlers.status({})

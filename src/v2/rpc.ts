@@ -228,7 +228,20 @@ const addModelLimitValues = {
 
 export const SESSION_CONTEXT_ERROR_CODES = ["invalid", "config_error", "cancelled"] as const
 export const SESSION_AUTO_COMPACT_ERROR_CODES = ["invalid", "config_error", "cancelled"] as const
+export const SESSION_THINKING_ERROR_CODES = ["invalid", "config_error", "cancelled"] as const
 export const REQUEST_TIMEOUT_ERROR_CODES = ["invalid", "config_error", "cancelled"] as const
+
+const sessionThinkingEntrySchema = {
+  type: "object",
+  properties: {
+    providerID: { type: "string" },
+    modelID: { type: "string" },
+    enabled: { type: "boolean" },
+    effort: { type: "string" },
+  },
+  required: ["providerID", "modelID", "enabled"],
+  additionalProperties: false,
+} as const
 
 const sessionContextInfoSchema = {
   type: "object",
@@ -242,8 +255,30 @@ const sessionContextInfoSchema = {
     autoCompactAt: { type: "integer", minimum: 1000, maximum: 100000000 },
     /** Latest measured context size for this session, when known. */
     usedTokens: { type: "integer", minimum: 0, maximum: 100000000 },
+    /** Per-model thinking choices stored for this session only. */
+    thinkingPreferences: { type: "array", items: sessionThinkingEntrySchema },
   },
   required: ["sessionID"],
+  additionalProperties: false,
+} as const
+
+const setSessionThinkingOutput = {
+  type: "object",
+  properties: {
+    ok: { type: "boolean" },
+    code: { type: "string", enum: SESSION_THINKING_ERROR_CODES },
+    message: { type: "string" },
+    sessionID: { type: "string" },
+    providerID: { type: "string" },
+    modelID: { type: "string" },
+    enabled: { type: "boolean" },
+    effort: { type: "string" },
+    /** True when the session's current model received the variant now. */
+    applied: { type: "boolean" },
+    /** False when the session storage was unavailable: works for this OpenCode run only. */
+    persisted: { type: "boolean" },
+  },
+  required: ["ok", "message"],
   additionalProperties: false,
 } as const
 
@@ -392,6 +427,21 @@ export const DynamicProvidersRpc = {
         additionalProperties: false,
       },
       output: setSessionContextOutput,
+    },
+    setSessionThinking: {
+      input: {
+        type: "object",
+        properties: {
+          sessionID: { type: "string", minLength: 1, maxLength: 256 },
+          providerID,
+          modelID: { type: "string", minLength: 1, maxLength: 1024 },
+          enabled: { type: "boolean" },
+          effort: { type: "string", minLength: 1, maxLength: 64 },
+        },
+        required: ["sessionID", "providerID", "modelID", "enabled"],
+        additionalProperties: false,
+      },
+      output: setSessionThinkingOutput,
     },
     setSessionAutoCompact: {
       input: {
@@ -629,6 +679,13 @@ export type AddModelLimit = {
 
 export type SessionContextErrorCode = (typeof SESSION_CONTEXT_ERROR_CODES)[number]
 
+export type SessionThinkingEntry = {
+  readonly providerID: string
+  readonly modelID: string
+  readonly enabled: boolean
+  readonly effort?: string
+}
+
 export type SessionContextInfo = {
   readonly sessionID: string
   readonly providerID?: string
@@ -637,7 +694,36 @@ export type SessionContextInfo = {
   readonly defaultContext?: number
   readonly autoCompactAt?: number
   readonly usedTokens?: number
+  readonly thinkingPreferences?: readonly SessionThinkingEntry[]
 }
+
+export type SessionThinkingErrorCode = (typeof SESSION_THINKING_ERROR_CODES)[number]
+
+export type SetSessionThinkingInput = {
+  readonly sessionID: string
+  readonly providerID: string
+  readonly modelID: string
+  readonly enabled: boolean
+  readonly effort?: string
+}
+
+export type SetSessionThinkingResult =
+  | {
+      readonly ok: true
+      readonly message: string
+      readonly sessionID: string
+      readonly providerID: string
+      readonly modelID: string
+      readonly enabled: boolean
+      readonly effort?: string
+      readonly applied: boolean
+      readonly persisted: boolean
+    }
+  | {
+      readonly ok: false
+      readonly code: SessionThinkingErrorCode
+      readonly message: string
+    }
 
 export type SessionAutoCompactErrorCode = (typeof SESSION_AUTO_COMPACT_ERROR_CODES)[number]
 
@@ -1004,8 +1090,37 @@ export function isSessionContextInfo(value: unknown): value is SessionContextInf
     optional(value.context, (v) => typeof v === "number" && Number.isInteger(v) && v >= 1000) &&
     optional(value.defaultContext, (v) => typeof v === "number" && Number.isInteger(v) && v >= 1) &&
     optional(value.autoCompactAt, (v) => typeof v === "number" && Number.isInteger(v) && v >= 1000) &&
-    optional(value.usedTokens, (v) => isCount(v))
+    optional(value.usedTokens, (v) => isCount(v)) &&
+    optional(
+      value.thinkingPreferences,
+      (v) =>
+        Array.isArray(v) &&
+        v.every(
+          (entry) =>
+            isRecord(entry) &&
+            typeof entry.providerID === "string" &&
+            typeof entry.modelID === "string" &&
+            typeof entry.enabled === "boolean" &&
+            optional(entry.effort, (effort) => typeof effort === "string"),
+        ),
+    )
   )
+}
+
+export function isSetSessionThinkingResult(value: unknown): value is SetSessionThinkingResult {
+  if (!isRecord(value) || typeof value.message !== "string") return false
+  if (value.ok === true) {
+    return (
+      typeof value.sessionID === "string" &&
+      typeof value.providerID === "string" &&
+      typeof value.modelID === "string" &&
+      typeof value.enabled === "boolean" &&
+      optional(value.effort, (v) => typeof v === "string") &&
+      typeof value.applied === "boolean" &&
+      typeof value.persisted === "boolean"
+    )
+  }
+  return value.ok === false && typeof value.code === "string" && (SESSION_THINKING_ERROR_CODES as readonly string[]).includes(value.code)
 }
 
 export function isSetSessionAutoCompactResult(value: unknown): value is SetSessionAutoCompactResult {
