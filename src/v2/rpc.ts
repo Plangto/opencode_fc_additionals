@@ -44,6 +44,8 @@ const modelDetailSchema = {
     id: { type: "string" },
     name: { type: "string" },
     type: modelType,
+    /** Where the model came from: endpoint discovery or a custom config entry. */
+    source: { type: "string", enum: ["discovered", "custom"] },
     context: { type: "integer", minimum: 0 },
     inputLimit: { type: "integer", minimum: 0 },
     output: { type: "integer", minimum: 0 },
@@ -145,7 +147,10 @@ const addOutput = {
 
 const statusOutput = {
   type: "object",
-  properties: { providers: { type: "array", items: providerStatus } },
+  properties: {
+    providers: { type: "array", items: providerStatus },
+    requestTimeoutSeconds: { type: "integer", minimum: 5, maximum: 86400 },
+  },
   required: ["providers"],
   additionalProperties: false,
 } as const
@@ -222,6 +227,8 @@ const addModelLimitValues = {
 } as const
 
 export const SESSION_CONTEXT_ERROR_CODES = ["invalid", "config_error", "cancelled"] as const
+export const SESSION_AUTO_COMPACT_ERROR_CODES = ["invalid", "config_error", "cancelled"] as const
+export const REQUEST_TIMEOUT_ERROR_CODES = ["invalid", "config_error", "cancelled"] as const
 
 const sessionContextInfoSchema = {
   type: "object",
@@ -231,6 +238,10 @@ const sessionContextInfoSchema = {
     modelID: { type: "string" },
     context: { type: "integer", minimum: 1000, maximum: 100000000 },
     defaultContext: { type: "integer", minimum: 1, maximum: 100000000 },
+    /** Custom token threshold that queues automatic compaction for this session. */
+    autoCompactAt: { type: "integer", minimum: 1000, maximum: 100000000 },
+    /** Latest measured context size for this session, when known. */
+    usedTokens: { type: "integer", minimum: 0, maximum: 100000000 },
   },
   required: ["sessionID"],
   additionalProperties: false,
@@ -247,6 +258,43 @@ const setSessionContextOutput = {
     modelID: { type: "string" },
     context: { type: "integer", minimum: 1000, maximum: 100000000 },
     defaultContext: { type: "integer", minimum: 1, maximum: 100000000 },
+  },
+  required: ["ok", "message"],
+  additionalProperties: false,
+} as const
+
+const setSessionAutoCompactOutput = {
+  type: "object",
+  properties: {
+    ok: { type: "boolean" },
+    code: { type: "string", enum: SESSION_AUTO_COMPACT_ERROR_CODES },
+    message: { type: "string" },
+    sessionID: { type: "string" },
+    autoCompactAt: { type: "integer", minimum: 1000, maximum: 100000000 },
+  },
+  required: ["ok", "message"],
+  additionalProperties: false,
+} as const
+
+const settingsSchema = {
+  type: "object",
+  properties: {
+    requestTimeoutSeconds: { type: "integer", minimum: 5, maximum: 86400 },
+  },
+  required: ["requestTimeoutSeconds"],
+  additionalProperties: false,
+} as const
+
+const setRequestTimeoutOutput = {
+  type: "object",
+  properties: {
+    ok: { type: "boolean" },
+    code: { type: "string", enum: REQUEST_TIMEOUT_ERROR_CODES },
+    message: { type: "string" },
+    requestTimeoutSeconds: { type: "integer", minimum: 5, maximum: 86400 },
+    /** False when the config does not declare this plugin: the timeout applies to the session only. */
+    persisted: { type: "boolean" },
+    configPath: { type: "string" },
   },
   required: ["ok", "message"],
   additionalProperties: false,
@@ -344,6 +392,38 @@ export const DynamicProvidersRpc = {
         additionalProperties: false,
       },
       output: setSessionContextOutput,
+    },
+    setSessionAutoCompact: {
+      input: {
+        type: "object",
+        properties: {
+          sessionID: { type: "string", minLength: 1, maxLength: 256 },
+          /** Token threshold; 0 turns automatic compaction off for this session. */
+          tokens: { type: "integer", minimum: 0, maximum: 100000000 },
+        },
+        required: ["sessionID", "tokens"],
+        additionalProperties: false,
+      },
+      output: setSessionAutoCompactOutput,
+    },
+    getSettings: {
+      input: {
+        type: "object",
+        properties: {},
+        additionalProperties: false,
+      },
+      output: settingsSchema,
+    },
+    setRequestTimeout: {
+      input: {
+        type: "object",
+        properties: {
+          seconds: { type: "integer", minimum: 5, maximum: 86400 },
+        },
+        required: ["seconds"],
+        additionalProperties: false,
+      },
+      output: setRequestTimeoutOutput,
     },
     setAutoRefresh: {
       input: {
@@ -453,6 +533,8 @@ export interface ModelDetail {
   readonly id: string
   readonly name: string
   readonly type?: ModelType
+  /** `custom` marks a config-defined model entry that discovery never rewrites. */
+  readonly source?: "discovered" | "custom"
   readonly context?: number
   /** Effective max input tokens (discovery/config limit or plugin override). */
   readonly inputLimit?: number
@@ -492,6 +574,7 @@ export interface ProviderAccount {
 
 export interface StatusResult {
   readonly providers: readonly ProviderStatus[]
+  readonly requestTimeoutSeconds?: number
 }
 
 export interface RefreshResult {
@@ -552,7 +635,50 @@ export type SessionContextInfo = {
   readonly modelID?: string
   readonly context?: number
   readonly defaultContext?: number
+  readonly autoCompactAt?: number
+  readonly usedTokens?: number
 }
+
+export type SessionAutoCompactErrorCode = (typeof SESSION_AUTO_COMPACT_ERROR_CODES)[number]
+
+export type SetSessionAutoCompactInput = {
+  readonly sessionID: string
+  /** Token threshold; 0 disables automatic compaction for the session. */
+  readonly tokens: number
+}
+
+export type SetSessionAutoCompactResult =
+  | {
+      readonly ok: true
+      readonly message: string
+      readonly sessionID: string
+      readonly autoCompactAt?: number
+    }
+  | {
+      readonly ok: false
+      readonly code: SessionAutoCompactErrorCode
+      readonly message: string
+    }
+
+export type RequestTimeoutErrorCode = (typeof REQUEST_TIMEOUT_ERROR_CODES)[number]
+
+export interface SettingsInfo {
+  readonly requestTimeoutSeconds: number
+}
+
+export type SetRequestTimeoutResult =
+  | {
+      readonly ok: true
+      readonly message: string
+      readonly requestTimeoutSeconds: number
+      readonly persisted: boolean
+      readonly configPath?: string
+    }
+  | {
+      readonly ok: false
+      readonly code: RequestTimeoutErrorCode
+      readonly message: string
+    }
 
 export type SetSessionContextInput = {
   readonly sessionID: string
@@ -753,6 +879,7 @@ export function isModelDetail(value: unknown): value is ModelDetail {
     typeof value.id === "string" &&
     typeof value.name === "string" &&
     optional(value.type, isModelType) &&
+    optional(value.source, (v) => v === "discovered" || v === "custom") &&
     optional(value.context, (v) => isCount(v)) &&
     optional(value.inputLimit, (v) => isCount(v)) &&
     optional(value.output, (v) => isCount(v)) &&
@@ -765,7 +892,15 @@ export function isModelDetail(value: unknown): value is ModelDetail {
 }
 
 export function isStatusResult(value: unknown): value is StatusResult {
-  return isRecord(value) && Array.isArray(value.providers) && value.providers.every(isProviderStatus)
+  return (
+    isRecord(value) &&
+    Array.isArray(value.providers) &&
+    value.providers.every(isProviderStatus) &&
+    optional(
+      value.requestTimeoutSeconds,
+      (v) => typeof v === "number" && Number.isInteger(v) && v >= 5 && v <= 86400,
+    )
+  )
 }
 
 /**
@@ -867,7 +1002,53 @@ export function isSessionContextInfo(value: unknown): value is SessionContextInf
     optional(value.providerID, (v) => typeof v === "string") &&
     optional(value.modelID, (v) => typeof v === "string") &&
     optional(value.context, (v) => typeof v === "number" && Number.isInteger(v) && v >= 1000) &&
-    optional(value.defaultContext, (v) => typeof v === "number" && Number.isInteger(v) && v >= 1)
+    optional(value.defaultContext, (v) => typeof v === "number" && Number.isInteger(v) && v >= 1) &&
+    optional(value.autoCompactAt, (v) => typeof v === "number" && Number.isInteger(v) && v >= 1000) &&
+    optional(value.usedTokens, (v) => isCount(v))
+  )
+}
+
+export function isSetSessionAutoCompactResult(value: unknown): value is SetSessionAutoCompactResult {
+  if (!isRecord(value) || typeof value.message !== "string") return false
+  if (value.ok === true) {
+    return (
+      typeof value.sessionID === "string" &&
+      optional(value.autoCompactAt, (v) => typeof v === "number" && Number.isInteger(v) && v >= 1000)
+    )
+  }
+  return (
+    value.ok === false &&
+    typeof value.code === "string" &&
+    (SESSION_AUTO_COMPACT_ERROR_CODES as readonly string[]).includes(value.code)
+  )
+}
+
+export function isSettingsInfo(value: unknown): value is SettingsInfo {
+  return (
+    isRecord(value) &&
+    typeof value.requestTimeoutSeconds === "number" &&
+    Number.isInteger(value.requestTimeoutSeconds) &&
+    value.requestTimeoutSeconds >= 5 &&
+    value.requestTimeoutSeconds <= 86400
+  )
+}
+
+export function isSetRequestTimeoutResult(value: unknown): value is SetRequestTimeoutResult {
+  if (!isRecord(value) || typeof value.message !== "string") return false
+  if (value.ok === true) {
+    return (
+      typeof value.requestTimeoutSeconds === "number" &&
+      Number.isInteger(value.requestTimeoutSeconds) &&
+      value.requestTimeoutSeconds >= 5 &&
+      value.requestTimeoutSeconds <= 86400 &&
+      typeof value.persisted === "boolean" &&
+      optional(value.configPath, (v) => typeof v === "string")
+    )
+  }
+  return (
+    value.ok === false &&
+    typeof value.code === "string" &&
+    (REQUEST_TIMEOUT_ERROR_CODES as readonly string[]).includes(value.code)
   )
 }
 

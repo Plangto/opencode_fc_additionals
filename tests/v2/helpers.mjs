@@ -465,12 +465,24 @@ export function createHost({ directory, configProviders: staticConfig = {}, cata
       current: undefined,
       switched: [],
       hooks: {},
+      compactCalls: [],
+      commandCalls: [],
+      contextValue: undefined,
       get: async () => (host.session.current ? { data: { model: structuredClone(host.session.current) } } : { data: {} }),
       switchModel: async (input) => {
         host.session.switched.push(structuredClone(input))
         host.session.current = structuredClone(input.model)
         return { data: structuredClone(input.model) }
       },
+      compact: async (input) => {
+        host.session.compactCalls.push(structuredClone(input))
+        return { data: {} }
+      },
+      command: async (input) => {
+        host.session.commandCalls.push(structuredClone(input))
+        return { data: {} }
+      },
+      context: async () => ({ data: structuredClone(host.session.contextValue ?? []) }),
       hook: async (name, callback) => {
         host.session.hooks[name] = callback
         return { dispose: async () => undefined }

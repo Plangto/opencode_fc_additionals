@@ -128,6 +128,26 @@ export function parseSetModelThinkingInput(raw: unknown): SetModelThinkingInput 
   return { providerID, modelID, enabled: raw.enabled, ...(effort ? { effort } : {}) }
 }
 
+export function parseSetSessionAutoCompactInput(
+  raw: unknown,
+): { readonly sessionID: string; readonly tokens: number } | string {
+  if (!isRecord(raw)) return "Invalid input: expected an object."
+  const sessionID = optionalString(raw.sessionID)?.trim()
+  if (!sessionID || sessionID.length > 256) return "Invalid input: sessionID is required (max 256 characters)."
+  if (typeof raw.tokens !== "number" || !Number.isInteger(raw.tokens) || raw.tokens < 0 || raw.tokens > 100_000_000) {
+    return "Invalid input: tokens must be an integer between 0 and 100000000."
+  }
+  return { sessionID, tokens: raw.tokens }
+}
+
+export function parseSetRequestTimeoutInput(raw: unknown): { readonly seconds: number } | string {
+  if (!isRecord(raw)) return "Invalid input: expected an object."
+  if (typeof raw.seconds !== "number" || !Number.isInteger(raw.seconds) || raw.seconds < 5 || raw.seconds > 86_400) {
+    return "Invalid input: seconds must be an integer between 5 and 86400."
+  }
+  return { seconds: raw.seconds }
+}
+
 export function parseSetModelLimitInput(raw: unknown): SetModelLimitInput | string {
   if (!isRecord(raw)) return "Invalid input: expected an object."
   const providerID = optionalString(raw.providerID)?.trim()
@@ -179,6 +199,31 @@ const setup: Plugin.Plugin["setup"] = async (ctx) => {
     }
   } catch {
     // Session hooks are optional on older hosts; explicit RPC still works.
+  }
+
+  // Per-session automatic compaction: watch token usage without interrupting an active turn.
+  // These experimental hooks exist on newer hosts; register each independently and best-effort.
+  try {
+    const hook = ctx.session?.hook as unknown as
+      | ((name: string, callback: (event: unknown) => Promise<void> | void) => Promise<unknown>)
+      | undefined
+    if (hook) {
+      for (const name of ["experimental.step", "experimental.idle"] as const) {
+        try {
+          await hook(name, async (event) => {
+            try {
+              await service.handleSessionActivity(event)
+            } catch {
+              // Observation hooks must never fail a session step.
+            }
+          })
+        } catch {
+          // Hook unavailable on this host version.
+        }
+      }
+    }
+  } catch {
+    // Session hooks are optional on older hosts.
   }
 
   await ctx.integration.transform((integrations) => service.transformIntegrations(integrations))
@@ -247,8 +292,9 @@ const setup: Plugin.Plugin["setup"] = async (ctx) => {
     status: async (input, context) => {
       // `wait: false` is the fast path for first paint: report configured providers and
       // whatever inventory is already present, without queueing behind startup discovery.
-      if (isRecord(input) && input.wait === false) return { providers: service.status() }
-      return { providers: await service.settledStatus({ signal: context?.signal }) }
+      const requestTimeoutSeconds = service.requestTimeoutSeconds()
+      if (isRecord(input) && input.wait === false) return { providers: service.status(), requestTimeoutSeconds }
+      return { providers: await service.settledStatus({ signal: context?.signal }), requestTimeoutSeconds }
     },
     refresh: async (input, context) => {
       const providerID = isRecord(input) ? optionalString(input.providerID) : undefined
@@ -263,6 +309,17 @@ const setup: Plugin.Plugin["setup"] = async (ctx) => {
       const raw = isRecord(input) ? input.context : undefined
       const value = typeof raw === "number" ? raw : undefined
       return service.setSessionContext({ sessionID, ...(value !== undefined ? { context: value } : {}) }, { signal: context?.signal })
+    },
+    setSessionAutoCompact: async (input, context) => {
+      const parsed = parseSetSessionAutoCompactInput(input)
+      if (typeof parsed === "string") return { ok: false, code: "invalid", message: parsed }
+      return service.setSessionAutoCompact(parsed, { signal: context?.signal })
+    },
+    getSettings: async () => ({ requestTimeoutSeconds: service.requestTimeoutSeconds() }),
+    setRequestTimeout: async (input, context) => {
+      const parsed = parseSetRequestTimeoutInput(input)
+      if (typeof parsed === "string") return { ok: false, code: "invalid", message: parsed }
+      return service.setRequestTimeout(parsed, { signal: context?.signal })
     },
     addProvider: async (input, context) => {
       const parsed = parseAddProviderInput(input, true)

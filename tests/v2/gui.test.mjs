@@ -49,7 +49,7 @@ function walk(value, predicate, out = []) {
   return out
 }
 
-async function createGui({ selected = "", providers = [] } = {}) {
+async function createGui({ selected = "", providers = [], props = {}, statusExtra = {}, rpcResults = {}, prompt = null } = {}) {
   const memories = new Map([
     ["providers.selected", selected],
     ["providers.cache", { list: providers }],
@@ -106,7 +106,7 @@ async function createGui({ selected = "", providers = [] } = {}) {
   services.Server = {
     async RpcAsync(_id, method, input) {
       calls.push({ method, input })
-      if (method === "status") return { ok: true, json: { output: { providers: currentStatus } } }
+      if (method === "status") return { ok: true, json: { output: { providers: currentStatus, ...statusExtra } } }
       if (method === "setAutoRefresh") {
         if (autoFailures > 0) {
           autoFailures--
@@ -115,6 +115,7 @@ async function createGui({ selected = "", providers = [] } = {}) {
         const result = await pendingAuto
         return { ok: true, json: { output: result } }
       }
+      if (method in rpcResults) return { ok: true, json: { output: rpcResults[method] } }
       throw new Error(`unexpected RPC ${method}`)
     },
     OnEvent(name) {
@@ -133,7 +134,11 @@ async function createGui({ selected = "", providers = [] } = {}) {
     },
   }
   services.Layout = { OpenPanel() {}, OpenSettings() {} }
-  services.Dialog = { PromptAsync: async () => null, SelectAsync: async () => null, ConfirmAsync: async () => false }
+  services.Dialog = {
+    PromptAsync: async () => (typeof prompt === "function" ? prompt() : prompt),
+    SelectAsync: async () => null,
+    ConfirmAsync: async () => false,
+  }
   services.Toast = {
     Success: (title, description) => toasts.push({ type: "success", title, description }),
     Error: (title, description) => toasts.push({ type: "error", title, description }),
@@ -161,7 +166,7 @@ async function createGui({ selected = "", providers = [] } = {}) {
   await new Promise((resolve) => setTimeout(resolve, 15))
 
   const view = { Memo: (_key, _version, build) => build(), Handler: (callback) => callback }
-  const tree = () => panelRender(view, {})
+  const tree = () => panelRender(view, props)
   const switches = () => walk(tree(), (entry) => entry.kind === "switch")
   const hasLabel = (label) =>
     walk(tree(), (entry) => (entry.kind === "text" || entry.kind === "button") && String(entry.props.text ?? "") === label).length > 0
@@ -172,6 +177,9 @@ async function createGui({ selected = "", providers = [] } = {}) {
     handlers,
     switches,
     hasLabel,
+    tree,
+    buttons: () => walk(tree(), (entry) => entry.kind === "button"),
+    texts: () => walk(tree(), (entry) => entry.kind === "text").map((entry) => String(entry.props.text ?? "")),
     selected: () => memories.get("providers.selected"),
     setStatus(next) {
       currentStatus = next
@@ -251,4 +259,59 @@ test("GUI keeps the opened provider when status briefly drops it during a config
   assert.equal(gui.switches()[0].props.checked, true, "picks up the reloaded status once it settles")
   assert.equal(gui.selected(), "proxy")
   assert.equal(gui.hasLabel("Back"), true)
+})
+
+test("GUI shows the provider request timeout from status and saves a new value", async () => {
+  const gui = await createGui({
+    statusExtra: { requestTimeoutSeconds: 180 },
+    prompt: "60",
+    rpcResults: {
+      setRequestTimeout: { ok: true, message: "Provider request timeout set to 60s.", requestTimeoutSeconds: 60, persisted: true },
+    },
+  })
+  assert.equal(gui.hasLabel("Provider request timeout"), true)
+  assert.equal(gui.hasLabel("Change (180s)"), true)
+  gui.buttons().find((entry) => entry.props.text === "Change (180s)").props.onPress()
+  await new Promise((resolve) => setTimeout(resolve, 15))
+  const call = gui.calls.find((entry) => entry.method === "setRequestTimeout")
+  assert.deepEqual(call.input, { seconds: 60 })
+  assert.equal(gui.hasLabel("Change (60s)"), true)
+  assert.equal(gui.toasts.at(-1).type, "success")
+})
+
+test("GUI session context card shows used and auto-compact tokens and can change the threshold", async () => {
+  const provider = { id: "proxy", baseURL: "https://api.example.com/v1", models: 1, modelIDs: ["a"], modelDetails: [{ id: "a", name: "Model A" }] }
+  const gui = await createGui({
+    selected: "proxy",
+    providers: [provider],
+    props: { sessionId: "ses_1" },
+    prompt: "50000",
+    rpcResults: {
+      getSessionContext: {
+        sessionID: "ses_1",
+        providerID: "proxy",
+        modelID: "a",
+        defaultContext: 128000,
+        autoCompactAt: 100000,
+        usedTokens: 25000,
+      },
+      setSessionAutoCompact: {
+        ok: true,
+        message: "Session auto-compact set at 50k tokens.",
+        sessionID: "ses_1",
+        autoCompactAt: 50000,
+      },
+    },
+  })
+  assert.equal(gui.hasLabel("Session context"), true)
+  await new Promise((resolve) => setTimeout(resolve, 15))
+  assert.equal(gui.texts().some((text) => text.includes("Used: 25k tokens")), true)
+  assert.equal(gui.hasLabel("Auto-compact: queues at 100k tokens (does not interrupt the AI)."), true)
+  assert.equal(gui.hasLabel("Off"), true)
+  gui.buttons().find((entry) => entry.props.text === "Change auto-compact").props.onPress()
+  await new Promise((resolve) => setTimeout(resolve, 15))
+  const call = gui.calls.find((entry) => entry.method === "setSessionAutoCompact")
+  assert.deepEqual(call.input, { sessionID: "ses_1", tokens: 50000 })
+  assert.equal(gui.hasLabel("Auto-compact: queues at 50k tokens (does not interrupt the AI)."), true)
+  assert.equal(gui.toasts.at(-1).type, "success")
 })

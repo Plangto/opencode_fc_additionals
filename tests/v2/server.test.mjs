@@ -81,12 +81,15 @@ test("default export matches the V2 loader contract { id, setup } and is not a V
     "addModel",
     "addProvider",
     "getSessionContext",
+    "getSettings",
     "refresh",
     "removeAccount",
     "removeProvider",
     "setAutoRefresh",
     "setModelLimit",
     "setModelThinking",
+    "setRequestTimeout",
+    "setSessionAutoCompact",
     "setSessionContext",
     "status",
     "switchAccount",
@@ -179,12 +182,19 @@ test("skips explicit-model, native-discovery, incompatible-package and opted-out
   assert.equal(fixture.state.seenAuth.length, 0, "no discovery requests for ineligible providers")
   const status = await rpc(host).status({})
   // status() lists every config provider with a baseURL (so /add-model can offer them);
-  // ineligible ones simply carry no discovered models.
+  // ineligible ones simply carry no discovered models. Explicit config models are still
+  // reported as custom models for the provider that declares them.
   assert.deepEqual(
     status.providers.map((p) => p.id).sort(),
     ["anthropicish", "badurl", "ollama", "optedout", "pinned"],
   )
-  assert.equal(status.providers.every((p) => p.models === 0), true)
+  const pinnedStatus = status.providers.find((p) => p.id === "pinned")
+  assert.deepEqual(pinnedStatus.modelIDs, ["manual"])
+  assert.equal(pinnedStatus.modelDetails[0].source, "custom")
+  assert.equal(
+    status.providers.filter((p) => p.id !== "pinned").every((p) => p.models === 0),
+    true,
+  )
 })
 
 test("status lists enabled config providers only, never the auto catalog", async () => {
@@ -1244,6 +1254,190 @@ test("setSessionContext adds a derived context model, switches the session, pers
     const invalid = await handlers.setSessionContext({ sessionID: "ses_ctx", context: 500 })
     assert.equal(invalid.ok, false)
     assert.equal(invalid.code, "invalid")
+  } finally {
+    await cleanup()
+  }
+})
+
+test("managed providers default to a 180s request timeout, preserve explicit timeouts, and setRequestTimeout persists and reloads", async () => {
+  const directory = await tempDir()
+  const configPath = configFile(directory)
+  await fs.writeFile(
+    configPath,
+    JSON.stringify(
+      {
+        plugins: [{ package: "@plangto/opencode_fc_additionals_v2" }],
+        providers: {
+          proxy: { settings: { baseURL: fixture.baseURL } },
+          explicit: { settings: { baseURL: fixture.baseURL, timeout: 45000 } },
+          pinned: { settings: { baseURL: fixture.baseURL }, models: { manual: {} } },
+        },
+      },
+      null,
+      2,
+    ),
+  )
+  const { host, cleanup } = await boot({ directory, configFromFile: true })
+  const methods = DynamicProvidersRpc.methods
+  try {
+    assert.equal(host.records().get("proxy").provider.settings.timeout, 180000, "default timeout is applied at fold")
+    assert.equal(host.records().get("explicit").provider.settings.timeout, 45000, "explicit config timeout wins")
+    assert.equal(host.records().get("pinned").provider.settings.timeout, undefined, "unmanaged providers are not changed")
+    const settings = await rpc(host).getSettings({})
+    assert.deepEqual(settings, { requestTimeoutSeconds: 180 })
+    assert.deepEqual(jsonSchemaErrors(methods.getSettings.output, settings), [])
+    const initial = await rpc(host).status({})
+    assert.equal(initial.requestTimeoutSeconds, 180)
+    assert.deepEqual(jsonSchemaErrors(methods.status.output, initial), [])
+
+    const saved = await rpc(host).setRequestTimeout({ seconds: 60 })
+    assert.equal(saved.ok, true, saved.message)
+    assert.equal(saved.requestTimeoutSeconds, 60)
+    assert.equal(saved.persisted, true)
+    assert.equal(saved.configPath, configPath)
+    assert.deepEqual(jsonSchemaErrors(methods.setRequestTimeout.output, saved), [])
+    const config = JSON.parse(await fs.readFile(configPath, "utf8"))
+    assert.equal(config.plugins[0].options.requestTimeoutSeconds, 60)
+    assert.equal(config.providers.proxy.settings.baseURL, fixture.baseURL, "other providers/options are preserved")
+    assert.equal(host.records().get("proxy").provider.settings.timeout, 60000)
+    assert.equal(host.records().get("explicit").provider.settings.timeout, 45000)
+    assert.equal((await rpc(host).getSettings({})).requestTimeoutSeconds, 60)
+    assert.equal((await rpc(host).status({})).requestTimeoutSeconds, 60)
+
+    const invalid = await rpc(host).setRequestTimeout({ seconds: 4 })
+    assert.equal(invalid.ok, false)
+    assert.equal(invalid.code, "invalid")
+    assert.equal((await rpc(host).getSettings({})).requestTimeoutSeconds, 60)
+  } finally {
+    await cleanup()
+  }
+
+  const optionsHost = createHost({
+    directory: await tempDir(),
+    configProviders: { proxy: { settings: { baseURL: fixture.baseURL } } },
+  })
+  optionsHost.options = { requestTimeoutSeconds: 90 }
+  const cleanupOptions = await plugin.setup(optionsHost)
+  await settle()
+  try {
+    assert.equal(optionsHost.records().get("proxy").provider.settings.timeout, 90000)
+    assert.equal((await rpc(optionsHost).getSettings({})).requestTimeoutSeconds, 90)
+  } finally {
+    await cleanupOptions()
+  }
+})
+
+test("addModel defaults custom model limits to 128k/4k, defaults thinking off, and custom IDs survive discovery refreshes", async () => {
+  fixture.state.models = ["fixture-a"]
+  const directory = await tempDir()
+  const configPath = configFile(directory)
+  await fs.writeFile(
+    configPath,
+    JSON.stringify(
+      { plugins: [{ package: "@plangto/opencode_fc_additionals_v2" }], providers: { proxy: { settings: { baseURL: fixture.baseURL } } } },
+      null,
+      2,
+    ),
+  )
+  const { host, cleanup } = await boot({ directory, configFromFile: true })
+  try {
+    assert.deepEqual(models(host, "proxy"), ["fixture-a"])
+    const added = await rpc(host).addModel({ providerID: "proxy", modelIDs: ["vendor/gpt-4o", "custom-1"] })
+    assert.equal(added.ok, true, added.message)
+    assert.deepEqual(added.added, ["vendor/gpt-4o", "custom-1"])
+    await host.configReload()
+    const config = JSON.parse(await fs.readFile(configPath, "utf8"))
+    for (const id of ["vendor/gpt-4o", "custom-1"]) {
+      assert.equal(config.providers.proxy.models[id].limit.input, 128000, `${id} default max input`)
+      assert.equal(config.providers.proxy.models[id].limit.output, 4096, `${id} default max output`)
+    }
+    assert.equal(config.plugins[0].options.providers.proxy.discover, true)
+    assert.deepEqual(config.plugins[0].options.providers.proxy.models["vendor/gpt-4o"].thinking, { enabled: false })
+    assert.equal(host.models().get("proxy/vendor/gpt-4o").experimental.defaultVariant, "off")
+    assert.equal(host.models().get("proxy/vendor/gpt-4o").limit.input, 128000)
+    assert.equal(host.models().get("proxy/vendor/gpt-4o").limit.output, 4096)
+
+    let status = await rpc(host).status({})
+    let proxy = status.providers.find((p) => p.id === "proxy")
+    assert.deepEqual([...proxy.modelIDs].sort(), ["custom-1", "fixture-a", "vendor/gpt-4o"])
+    assert.equal(proxy.modelDetails.find((d) => d.id === "custom-1").source, "custom")
+    assert.equal(proxy.modelDetails.find((d) => d.id === "vendor/gpt-4o").source, "custom")
+    assert.equal(proxy.modelDetails.find((d) => d.id === "vendor/gpt-4o").preference.enabled, false)
+    assert.equal(proxy.modelDetails.find((d) => d.id === "fixture-a").source, "discovered")
+
+    // Failed refresh keeps everything, including custom models.
+    fixture.state.status = 503
+    const failed = await rpc(host).refresh({})
+    assert.equal(failed.failures, 1)
+    assert.deepEqual([...models(host, "proxy")].sort(), ["custom-1", "fixture-a", "vendor/gpt-4o"])
+
+    // Successful refresh replaces discovered inventory but never deletes custom config models.
+    fixture.state.status = 200
+    fixture.state.models = ["fixture-b"]
+    const refreshed = await rpc(host).refresh({})
+    assert.equal(refreshed.failures, 0, refreshed.errors.join("\n"))
+    assert.deepEqual([...models(host, "proxy")].sort(), ["custom-1", "fixture-b", "vendor/gpt-4o"])
+    assert.equal(JSON.parse(await fs.readFile(configPath, "utf8")).providers.proxy.models["custom-1"].limit.output, 4096)
+    status = await rpc(host).status({})
+    proxy = status.providers.find((p) => p.id === "proxy")
+    assert.deepEqual([...proxy.modelIDs].sort(), ["custom-1", "fixture-b", "vendor/gpt-4o"])
+    assert.equal(proxy.modelDetails.find((d) => d.id === "custom-1").source, "custom")
+    assert.equal(proxy.modelDetails.find((d) => d.id === "fixture-b").source, "discovered")
+    assert.equal(isStatusResult(status), true)
+  } finally {
+    await cleanup()
+  }
+})
+
+test("session auto-compact queues a non-interrupting compaction at the token threshold and persists the setting", async () => {
+  const { host, cleanup } = await boot({ configProviders: { proxy: { settings: { baseURL: fixture.baseURL } } } })
+  try {
+    const handlers = rpc(host)
+    const methods = DynamicProvidersRpc.methods
+    host.session.current = { providerID: "proxy", id: "fixture-a" }
+    const set = await handlers.setSessionAutoCompact({ sessionID: "ses_auto", tokens: 100000 })
+    assert.equal(set.ok, true, set.message)
+    assert.equal(set.autoCompactAt, 100000)
+    assert.deepEqual(jsonSchemaErrors(methods.setSessionAutoCompact.output, set), [])
+    assert.deepEqual(host.pluginStorage.get("sessionAutoCompact/ses_auto"), { tokens: 100000 })
+    let info = await handlers.getSessionContext({ sessionID: "ses_auto" })
+    assert.equal(info.autoCompactAt, 100000)
+    assert.deepEqual(jsonSchemaErrors(methods.getSessionContext.output, info), [])
+
+    // Below threshold: no compaction.
+    host.emit({ type: "session.step.ended", data: { sessionID: "ses_auto", tokens: { input: 80000, output: 5000, cache: { read: 10000 } } } })
+    await settle()
+    assert.equal(host.session.compactCalls.length, 0)
+    info = await handlers.getSessionContext({ sessionID: "ses_auto" })
+    assert.equal(info.usedTokens, 95000)
+
+    // At/above threshold: one queued compaction, never duplicated while it is in flight.
+    host.emit({ type: "session.step.ended", data: { sessionID: "ses_auto", tokens: { input: 90000, output: 5000, reasoning: 2000, cache: { read: 10000, write: 3000 } } } })
+    await until(() => host.session.compactCalls.length === 1, 2000, "queued compaction")
+    assert.deepEqual(host.session.compactCalls[0], { sessionID: "ses_auto", delivery: "queue" })
+    assert.equal(host.session.commandCalls.length, 0)
+    host.emit({ type: "session.step.ended", data: { sessionID: "ses_auto", tokens: { input: 120000 } } })
+    await settle()
+    assert.equal(host.session.compactCalls.length, 1, "no duplicate while compaction is pending")
+
+    // Compaction completion clears pending state and stale usage.
+    host.emit({ type: "session.compaction.ended", data: { sessionID: "ses_auto", tokens: { input: 1000 } } })
+    await settle()
+    info = await handlers.getSessionContext({ sessionID: "ses_auto" })
+    assert.equal(info.usedTokens, 1000)
+    assert.equal(info.autoCompactAt, 100000)
+
+    // The experimental.step hook observes the same counter without an event stream.
+    await host.session.hooks["experimental.step"]({ sessionID: "ses_auto", tokens: { input: 105000 } })
+    await until(() => host.session.compactCalls.length === 2, 2000, "hook-triggered compaction")
+
+    // Invalid thresholds are rejected and 0 turns the setting off.
+    assert.equal((await handlers.setSessionAutoCompact({ sessionID: "ses_auto", tokens: 500 })).ok, false)
+    const off = await handlers.setSessionAutoCompact({ sessionID: "ses_auto", tokens: 0 })
+    assert.equal(off.ok, true, off.message)
+    assert.equal("autoCompactAt" in off, false)
+    assert.equal(host.pluginStorage.has("sessionAutoCompact/ses_auto"), false)
+    assert.equal((await handlers.getSessionContext({ sessionID: "ses_auto" })).autoCompactAt, undefined)
   } finally {
     await cleanup()
   }

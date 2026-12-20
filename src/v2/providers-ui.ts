@@ -27,6 +27,7 @@ export type Row =
   | { readonly kind: "add-provider" }
   | { readonly kind: "refresh-all" }
   | { readonly kind: "session-context" }
+  | { readonly kind: "request-timeout" }
   | { readonly kind: "provider"; readonly id: string }
   | { readonly kind: "action"; readonly id: ActionID }
   | { readonly kind: "model"; readonly id: string }
@@ -54,6 +55,7 @@ export interface ProvidersModel {
   /** Whether one specific action/button key is currently running. */
   readonly isBusy: (key: string) => boolean
   readonly loaded: () => boolean
+  readonly requestTimeoutSeconds: () => number
   readonly selectedProvider: () => ProviderStatus | undefined
   readonly selectedModelDetail: () => ModelDetail | undefined
   readonly reload: (select?: string) => Promise<void>
@@ -68,6 +70,7 @@ export interface ProvidersModel {
   readonly addProvider: () => Promise<void>
   readonly addModels: () => Promise<void>
   readonly changeSessionContext: () => Promise<void>
+  readonly changeRequestTimeout: () => Promise<void>
   readonly openThinking: (modelID: string) => void
   readonly setThinking: (enabled: boolean, effort?: string) => Promise<void>
   readonly bindKeys: () => void
@@ -93,6 +96,7 @@ export function createProvidersModel(ctx: Context, options: ProvidersModelOption
   const [cursor, setCursor] = createSignal(0)
   const [busyKeys, setBusyKeys] = createSignal<ReadonlySet<string>>(new Set())
   const [loaded, setLoaded] = createSignal(false)
+  const [requestTimeoutSeconds, setRequestTimeoutSeconds] = createSignal(180)
   const isBusy = (key: string): boolean => busyKeys().has(key)
   const busy = (): string | undefined => {
     const first = busyKeys().values().next()
@@ -139,6 +143,7 @@ export function createProvidersModel(ctx: Context, options: ProvidersModelOption
         { kind: "refresh-all" },
         ...providers().map((provider) => ({ kind: "provider" as const, id: provider.id })),
         { kind: "session-context" },
+        { kind: "request-timeout" },
       ]
     }
     if (view() === "detail") {
@@ -176,6 +181,12 @@ export function createProvidersModel(ctx: Context, options: ProvidersModelOption
       const list = await api.status()
       setProviders(list)
       setLoaded(true)
+      try {
+        const settings = await api.getSettings()
+        setRequestTimeoutSeconds(settings.requestTimeoutSeconds)
+      } catch {
+        // Older server generation: keep the documented 180s default display.
+      }
       if (select !== undefined) {
         setSelected(select)
         setView("detail")
@@ -271,6 +282,10 @@ export function createProvidersModel(ctx: Context, options: ProvidersModelOption
       if (!isBusy("session-context")) void changeSessionContext()
       return
     }
+    if (row.kind === "request-timeout") {
+      if (!isBusy("request-timeout")) void changeRequestTimeout()
+      return
+    }
     if (row.kind === "thinking") {
       const key = `thinking:${selected() ?? ""}:${selectedModel() ?? ""}`
       if (isBusy(key)) return
@@ -312,6 +327,41 @@ export function createProvidersModel(ctx: Context, options: ProvidersModelOption
     close()
     await runSessionContext(ctx, sessionID)
     options.onReopen?.()
+  }
+
+  async function changeRequestTimeout(): Promise<void> {
+    if (!begin("request-timeout")) return
+    try {
+      const current = requestTimeoutSeconds()
+      const raw = await ctx.ui.dialog.prompt({
+        title: "Provider request timeout (seconds)",
+        description: `Whole-request timeout for managed providers. Default: 180 seconds. Current: ${current}s. Providers with their own settings.timeout keep it.`,
+        placeholder: "180",
+        value: String(current),
+      })
+      if (raw === undefined) return
+      const trimmed = raw.trim()
+      const seconds = trimmed === "" ? 180 : Number(trimmed)
+      if (!Number.isInteger(seconds) || seconds < 5 || seconds > 86400) {
+        toast({ message: "Enter a whole number of seconds between 5 and 86400.", variant: "error", duration: 6000 })
+        return
+      }
+      const result = await api.setRequestTimeout({ seconds })
+      if (!result.ok) {
+        toast({ title: "Request timeout not saved", message: result.message, variant: "error", duration: 8000 })
+        return
+      }
+      setRequestTimeoutSeconds(result.requestTimeoutSeconds)
+      toast({
+        message: result.message,
+        variant: result.persisted ? "success" : "warning",
+        duration: result.persisted ? 4000 : 8000,
+      })
+    } catch (error) {
+      toastError("Request timeout failed", error)
+    } finally {
+      end("request-timeout")
+    }
   }
 
   async function toggleAutoRefresh(): Promise<void> {
@@ -447,7 +497,8 @@ export function createProvidersModel(ctx: Context, options: ProvidersModelOption
           { bind: "a", title: "Add provider", group: "opencode_fc_additionals", enabled: () => view() !== "thinking", run: () => void addProvider() },
           { bind: "m", title: "Add model IDs", group: "opencode_fc_additionals", enabled: () => view() === "detail", run: () => void addModels() },
           { bind: "t", title: "Toggle 5h auto refresh", group: "opencode_fc_additionals", enabled: () => view() === "detail", run: () => void toggleAutoRefresh() },
-          { bind: "c", title: "Session context limit", group: "opencode_fc_additionals", enabled: () => view() === "list", run: () => void changeSessionContext() },
+          { bind: "c", title: "Session context & auto-compact", group: "opencode_fc_additionals", enabled: () => view() === "list", run: () => void changeSessionContext() },
+          { bind: "o", title: "Provider request timeout", group: "opencode_fc_additionals", enabled: () => view() === "list", run: () => void changeRequestTimeout() },
           {
             bind: "r",
             title: "Refresh",
@@ -480,6 +531,7 @@ export function createProvidersModel(ctx: Context, options: ProvidersModelOption
     busy,
     isBusy,
     loaded,
+    requestTimeoutSeconds,
     selectedProvider,
     selectedModelDetail,
     reload,
@@ -494,6 +546,7 @@ export function createProvidersModel(ctx: Context, options: ProvidersModelOption
     addProvider,
     addModels,
     changeSessionContext,
+    changeRequestTimeout,
     openThinking,
     setThinking,
     bindKeys,
@@ -651,8 +704,14 @@ function listRowView(ctx: Context, model: ProvidersModel, row: Row): RowView {
   }
   if (row.kind === "session-context") {
     return {
-      label: `Session context limit…${model.isBusy("session-context") ? " …" : ""}`,
-      detail: "Max context tokens for this session; auto-compacts near the limit",
+      label: `Session context & auto-compact…${model.isBusy("session-context") ? " …" : ""}`,
+      detail: "Per-session context limit and auto-compact token threshold",
+    }
+  }
+  if (row.kind === "request-timeout") {
+    return {
+      label: `Provider request timeout: ${model.requestTimeoutSeconds()}s${model.isBusy("request-timeout") ? " …" : ""}`,
+      detail: "Whole-request timeout for managed providers (default 180s)",
     }
   }
   if (row.kind === "provider") {

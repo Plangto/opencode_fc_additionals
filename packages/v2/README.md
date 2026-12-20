@@ -31,7 +31,7 @@ Desktop GUI parts):
   "plugins": [
     "@plangto/opencode_fc_additionals_v2@1.4.0"
     // or with options:
-    // { "package": "@plangto/opencode_fc_additionals_v2@1.4.0", "options": { "displayStyle": "name" } }
+    // { "package": "@plangto/opencode_fc_additionals_v2@1.6.0", "options": { "displayStyle": "name" } }
   ]
 }
 ```
@@ -83,9 +83,10 @@ absent from OpenCode's model lists.
 ```jsonc
 {
   "plugins": [{
-    "package": "@plangto/opencode_fc_additionals_v2@1.0.0",
+    "package": "@plangto/opencode_fc_additionals_v2@1.6.0",
     "options": {
       "displayStyle": "slug",                 // "slug" (model ID, default) or "name" (friendly name)
+      "requestTimeoutSeconds": 180,           // whole-request timeout for managed providers (default 180; 5-86400)
       "providers": {
         "pinned-proxy": { "discover": true },  // opt in despite explicit models / native provider
         "other": { "discover": false },        // never discover this provider
@@ -134,6 +135,32 @@ it in the Providers+ dialog (select a provider → "Auto refresh (5h)") or over 
 object entry, the toggle applies to the current session only and says so — the plugin never
 invents a second registration of itself.
 
+`requestTimeoutSeconds` (default `180`, whole seconds from `5` to `86400`) is the whole-request
+timeout applied at provider fold as OpenCode's `settings.timeout` (`seconds * 1000`) to every
+managed provider whose config does not already set `settings.timeout`. Providers with an explicit
+timeout keep their own value, and unmanaged/config-owned providers are left untouched. Change it
+in Providers+ (the **Provider request timeout** row, or `o` in the TUI list) or over RPC
+(`getSettings` / `setRequestTimeout({ seconds })`); `status` also reports
+`requestTimeoutSeconds`. It is saved under the plugin's global `options.requestTimeoutSeconds`
+and takes effect immediately (session-only when no object plugin entry exists).
+
+### Session context and auto-compact
+
+`/session-context` (TUI, also `c` in the Providers+ list) and the **Session context** card in the
+Desktop GUI set two per-session values:
+
+- **Context limit:** switches the session to a derived catalog model with the chosen
+  `limit.context` so OpenCode's built-in auto-compaction starts near that limit; `0`/empty resets
+  to the model default and the override persists in plugin storage until reset or a model switch.
+- **Auto-compact threshold:** when the session reaches this many tokens, the plugin queues a
+  compaction (`host.session.compact({ sessionID, delivery: "queue" })`, falling back to the
+  `compact` command) without interrupting the active turn. Enter `0`/empty to turn it off.
+  Usage is tracked from session step/compaction events, the optional experimental step/idle hooks,
+  and a session transcript fallback. The threshold is stored under `sessionAutoCompact/` and
+  managed by `setSessionAutoCompact({ sessionID, tokens })`; `getSessionContext` also returns
+  `autoCompactAt` and `usedTokens`. The GUI card shows used/current/auto-compact tokens with
+  Set/Change/Off buttons.
+
 ### Model metadata and default thinking level / effort
 
 Selected models show their full `provider/model` ID and metadata from models.dev: context and
@@ -176,10 +203,17 @@ the type as first-class model metadata:
   type falls back to `chat`.
 - `Providers+` shows every model's type in its metadata line and badges non-chat types on the row.
 - Adding model IDs through `Providers+` (or `addModel` RPC) asks for the type, defaulting to
-  `chat`, and persists it on the provider's config model entry
-  (`providers.<id>.models.<modelID>.type`). Existing config entries keep their own `type`.
-- `status` reports `modelDetails[].type`, and `addModel({ providerID, modelIDs, type? })` accepts
-  only the known types above.
+  `chat`, requires max input and max output tokens (defaults `128000` and `4096`; the server
+  fills either when omitted), and persists them on the provider's config model entry
+  (`providers.<id>.models.<modelID>.type` / `.limit`). Existing config entries keep their own
+  values. Newly added custom models that support disabling thinking default to thinking off
+  (`{ "enabled": false }`, the picker lists `off` first).
+- Config-defined custom models are marked `source: "custom"` in `status.modelDetails`, take
+  precedence over discovered metadata, are counted in `status.models`/`modelIDs`, and are never
+  deleted or refreshed by endpoint discovery; discovered models are marked
+  `source: "discovered"`.
+- `status` reports `modelDetails[].type`, and `addModel({ providerID, modelIDs, type?, limit? })`
+  accepts only the known types above.
 
 Non-chat routing takes effect on OpenCode runtimes that support model `type` (verified on 2.5.1);
 on older runtimes the field is ignored and `chat` remains the safe default.
@@ -202,8 +236,9 @@ registers a key method and (unless your config already defines `env`) an env met
 
 Discovered models are bound to the connection that produced them. When OpenCode reports a
 credential change (`credential.updated`/`credential.switched`), or a refresh resolves a different
-connection, the previous connection's models are removed and the provider is re-discovered;
-they are never kept for a different account, even if the new discovery fails.
+connection, the plugin schedules fresh discovery with the new connection. The previous models
+stay visible until a later successful refresh replaces them; a failed discovery never clears
+model IDs, so an outage or bad key for the new account does not empty the model list.
 
 ## Providers+ Desktop GUI (OpenCode 2.6.4)
 
@@ -232,7 +267,12 @@ during the config-save plugin hot reload keep the selected provider and its mode
 instead of returning to the provider list. Setting saves also run independently of endpoint
 discovery or status waits, retry across the plugin hot reload, and the reloaded plugin reuses
 the cached model inventory instead of re-fetching every provider endpoint immediately.
-Provider and model changes are saved to the global config. Deleting an active account first
+Provider and model changes are saved to the global config. The session side panel's
+**Session context** card shows the used/current/auto-compact token counts and lets you set or
+change the context limit and the non-interrupting auto-compact threshold (or turn it off); the
+Settings page/list shows the **Provider request timeout** card (default 180s). Custom models are
+badged in model rows. Add-model asks for required max input/output tokens (default 128000/4096)
+and the default thinking level (off first). Deleting an active account first
 switches to another account; OpenCode 2.6.4 cannot remove the last active credential from a plugin,
 and removed keys remain in OpenCode's `/connect` credential store until removed there.
 
@@ -244,11 +284,11 @@ and removed keys remain in OpenCode's `/connect` credential store until removed 
 
 | Surface | Name | What it does |
 |---|---|---|
-| TUI | `/providers` (`Providers+`, palette: "Providers+ - providers & models", grouped under `opencode_fc_additionals`) + the clickable `Providers+` status-bar entry | Opens the `Providers+` dialog under the top `opencode_fc_additionals` header (the umbrella where future tools can be added). List view: always offers "Add provider" and "Refresh all providers", then every configured provider (base URL, model count, error/pending/auto badges). Provider detail view: "Add model IDs", "Auto refresh (5h)" toggle, "Reload models", Back, and **every** model row (no truncation) with its full `provider/model` ID, metadata (including model `type`) and default thinking badge; non-chat types get a type badge. Selecting a model with thinking options opens the default thinking/effort picker (current choice preselected; saved per provider/model as the model's `defaultVariant` for new chats, while per-chat levels use OpenCode's native model picker); models without options show an info message. The add-model wizard asks for the model type (`chat` default; `decision`, `image`, `video`, `realtime`, `embedding`, `transcription`). Keyboard: `enter` open/select, `a` add provider, `m` add model IDs, `t` auto refresh, `r` refresh all / reload provider, `←` back, `esc` close. The old separate `/add-provider`, `/add-model`/`/add-models` and `/reload-models`/`/refresh-models` TUI slash commands were removed; everything is in `Providers+`. |
+| TUI | `/providers` (`Providers+`, palette: "Providers+ - providers & models", grouped under `opencode_fc_additionals`) + the clickable `Providers+` status-bar entry | Opens the `Providers+` dialog under the top `opencode_fc_additionals` header (the umbrella where future tools can be added). List view: always offers "Add provider" and "Refresh all providers", the Provider request timeout row, then every configured provider (base URL, model count, error/pending/auto badges) and Session context & auto-compact. Provider detail view: "Add model IDs", "Auto refresh (5h)" toggle, "Reload models", Back, and **every** model row (no truncation) with its full `provider/model` ID, metadata (including model `type` and custom badge) and default thinking badge; non-chat types get a type badge. Selecting a model with thinking options opens the default thinking/effort picker (current choice preselected; `off` listed first; saved per provider/model as the model's `defaultVariant` for new chats, while per-chat levels use OpenCode's native model picker); models without options show an info message. The add-model wizard asks for the model type (`chat` default; `decision`, `image`, `video`, `realtime`, `embedding`, `transcription`), required max input/output tokens (defaults 128000/4096), and the default thinking level. `/session-context` (or `c`) asks for the context limit and the auto-compact token threshold. Keyboard: `enter` open/select, `a` add provider, `m` add model IDs, `t` auto refresh, `r` refresh all / reload provider, `c` session context, `o` request timeout, `←` back, `esc` close. The old separate `/add-provider`, `/add-model`/`/add-models` and `/reload-models`/`/refresh-models` TUI slash commands were removed; everything is in `Providers+`. |
 | Agent tool | `refresh-models` | Re-discovers every dynamic provider; optional `providerID`. |
 | Agent tool | `add-provider` | Restricted add on already approved origins (see Security model): new-provider adds are credential-free; updates of an existing provider on its same approved origin use its active credential. Accepts `apiStyle` (`"openai"`/`"anthropic"`). Anything else returns `approval_required` without contacting the endpoint. |
-| GUI (OpenCode 2.6.4 Desktop) | `Providers+` panel, Settings page, titlebar button, command `/providers` | Same provider/model/default-thinking/refresh UI as the TUI, built on the server RPC, plus a **Settings** button for each model (default thinking level for new chats, max context, max input, max output), named accounts (add, switch, delete), delete provider, and a per-provider refresh icon button. Changing a setting keeps the provider open. |
-| RPC | `@plangto/opencode_fc_additionals_v2` → `status`, `refresh`, `addProvider`, `addModel`, `setAutoRefresh`, `setModelThinking`, `setModelLimit`, `addAccount`, `switchAccount`, `removeAccount`, `removeProvider` | Shared server contract used by the TUI and Desktop GUI (exported from `@plangto/opencode_fc_additionals_v2/rpc`). `status` providers include `modelDetails` (name, `type`, effective limits including `inputLimit`, modalities, tools, reasoning, thinking support and saved preference), `autoRefresh: true` when opted in, and secret-free `accounts` (`id`, `label`, `method`, `active`). `addModel({ providerID, modelIDs, type? })` accepts the known model types (`chat` default). `addAccount({ providerID, label, apiKey })` stores and selects an account; `switchAccount({ providerID, accountID })` activates one; `removeAccount({ providerID, accountID })` switches away if needed and removes it from Providers+; `removeProvider({ providerID })` deletes `providers.<id>` from the global config. `setModelLimit({ providerID, modelID, context?, input?, output? })` saves limit overrides; 0 restores the default. `setModelThinking({ providerID, modelID, enabled, effort? })` saves the default thinking choice as the model's `experimental.defaultVariant`; per-chat choices stay on the session variant. `setAutoRefresh`, `setModelThinking` and `setModelLimit` report `persisted: false` when the config does not declare the plugin (session-only). |
+| GUI (OpenCode 2.6.4 Desktop) | `Providers+` panel, Settings page, titlebar button, command `/providers` | Same provider/model/default-thinking/refresh UI as the TUI, built on the server RPC, plus a **Settings** button for each model (default thinking level for new chats, max context, max input, max output), named accounts (add, switch, delete), delete provider, and a per-provider refresh icon button. The session side panel has a **Session context** card (current/used/auto-compact tokens with Set/Change/Off controls); the Settings page/list has a **Provider request timeout** card. Changing a setting keeps the provider open. |
+| RPC | `@plangto/opencode_fc_additionals_v2` → `status`, `refresh`, `addProvider`, `addModel`, `setAutoRefresh`, `setModelThinking`, `setModelLimit`, `getSessionContext`, `setSessionContext`, `setSessionAutoCompact`, `getSettings`, `setRequestTimeout`, `addAccount`, `switchAccount`, `removeAccount`, `removeProvider` | Shared server contract used by the TUI and Desktop GUI (exported from `@plangto/opencode_fc_additionals_v2/rpc`). `status` includes root `requestTimeoutSeconds`, and providers include `modelDetails` (name, `type`, `source` `"custom"`/`"discovered"`, effective limits including `inputLimit`, modalities, tools, reasoning, thinking support and saved preference), `autoRefresh: true` when opted in, and secret-free `accounts` (`id`, `label`, `method`, `active`). `addModel({ providerID, modelIDs, type?, limit? })` accepts the known model types (`chat` default); missing limits default to input `128000` / output `4096`. `getSessionContext` reports `context`, `defaultContext`, `autoCompactAt` and `usedTokens`; `setSessionAutoCompact({ sessionID, tokens })` sets/clears (`0`) the threshold. `getSettings` reports `requestTimeoutSeconds`; `setRequestTimeout({ seconds })` saves it (5-86400). `addAccount({ providerID, label, apiKey })` stores and selects an account; `switchAccount({ providerID, accountID })` activates one; `removeAccount({ providerID, accountID })` switches away if needed and removes it from Providers+; `removeProvider({ providerID })` deletes `providers.<id>` from the global config. `setModelLimit({ providerID, modelID, context?, input?, output? })` saves limit overrides; 0 restores the default. `setModelThinking({ providerID, modelID, enabled, effort? })` saves the default thinking choice as the model's `experimental.defaultVariant`; per-chat choices stay on the session variant. Settings writes (`setAutoRefresh`, `setModelThinking`, `setModelLimit`, `setRequestTimeout`) report `persisted: false` when the config does not declare the plugin (session-only). |
 
 In OpenCode 2.x agent tools from plugins are exposed through Code Mode
 (`tools["refresh-models"]({})` inside `execute`), not as top-level function tools.
@@ -298,10 +338,15 @@ credential-bearing setting.
   the toggle turns off or the provider leaves the config, and is disposed with the plugin.
 - A successful, non-empty refresh replaces the provider's discovered inventory: removed model IDs
   disappear, new ones appear.
-- Failed or empty refreshes keep the last good inventory **only for the same source and
-  connection**, and report a warning/error. Inventory from an old URL, package or account is
-  dropped instead, and `status` stops listing providers that left the config.
-- The last successful discovery per provider is cached under `$XDG_CACHE_HOME` (default `~/.cache`) in `opencode-fc-additionals-v2/inventory.json` (model metadata only; no secrets). On startup it is replayed immediately, so new chats keep their models, and a failed or offline refresh keeps the cached models for the same source and connection.
+- Failed or empty refreshes keep the last good inventory for the same source — including across
+  account/connection changes — until a later successful refresh replaces it, and report a
+  warning/error. A changed connection triggers fresh discovery without clearing the visible
+  models first. Source changes (URL, package, integration) still retire the old source's
+  inventory during reconciliation, and `status` stops listing providers that left the config.
+- The last successful discovery per provider is cached under `$XDG_CACHE_HOME` (default `~/.cache`) in `opencode-fc-additionals-v2/inventory.json` (model metadata only; no secrets). On startup it is replayed immediately, so new chats keep their models, and a failed or offline refresh keeps the cached models for the same source.
+- Manually added (config-defined) models are never deleted or refreshed by discovery; they keep
+  their config IDs, limits and default-thinking choice while discovered inventory changes around
+  them.
 - Cancelling an RPC call or tool call, or unloading the plugin, aborts in-flight discovery; queued
   calls settle as `cancelled`; no further write, key storage or host reload/list is started
   afterwards. OpenCode's host calls (`provider.reload`, `model.reload`, …) take no abort signal, so a

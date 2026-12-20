@@ -209,22 +209,40 @@ test("R2 review repro: env key A plus stored key B -> discovery uses B (executio
   assertNoSecret(result, "refresh", ["env-account-a-key", "stored-account-b-key"])
 })
 
-test("R2: account switch whose discovery fails removes the previous account's models instead of retaining them", async () => {
+test("R2: account switch whose discovery fails keeps the previous models until a later successful refresh", async () => {
   fixture.state.modelsByKey = { "Bearer account-a-key-1234": ["a-only"] }
-  const { host } = await boot({
+  const { host, cleanup } = await boot({
     configProviders: { proxy: { settings: { baseURL: fixture.baseURL } } },
     credentials: { proxy: { type: "key", key: "account-a-key-1234" } },
   })
-  assert.deepEqual(models(host, "proxy"), ["a-only"])
-  host.connect("proxy", { type: "key", key: "account-b-key-5678" })
-  await until(() => models(host, "proxy")?.length === 0, 2000, "previous account inventory removed")
-  const status = (await rpc(host).status({})).providers.find((p) => p.id === "proxy")
-  assert.equal(status.models, 0)
-  assert.match(status.lastError, /HTTP 401/)
-  assertNoSecret(status, "status", ["account-a-key-1234", "account-b-key-5678"])
+  try {
+    assert.deepEqual(models(host, "proxy"), ["a-only"])
+    host.connect("proxy", { type: "key", key: "account-b-key-5678" })
+    await until(
+      async () => ((await rpc(host).status({})).providers.find((p) => p.id === "proxy")?.lastError ?? "").includes("HTTP 401"),
+      2000,
+      "failed refresh with the new account",
+    )
+    let status = (await rpc(host).status({})).providers.find((p) => p.id === "proxy")
+    assert.equal(status.models, 1)
+    assert.deepEqual(status.modelIDs, ["a-only"])
+    assert.deepEqual(models(host, "proxy"), ["a-only"], "previous models stay after the failed discovery")
+    assert.match(status.lastError, /HTTP 401/)
+    assertNoSecret(status, "status", ["account-a-key-1234", "account-b-key-5678"])
+
+    fixture.state.modelsByKey["Bearer account-b-key-5678"] = ["b-only"]
+    const result = await rpc(host).refresh({ providerID: "proxy" })
+    assert.equal(result.failures, 0, result.errors.join("\n"))
+    assert.deepEqual(models(host, "proxy"), ["b-only"], "a later successful refresh replaces the old inventory")
+    status = (await rpc(host).status({})).providers.find((p) => p.id === "proxy")
+    assert.equal(status.models, 1)
+    assert.equal(status.lastError, undefined)
+  } finally {
+    await cleanup()
+  }
 })
 
-test("R2: without credential events, an explicit refresh after an account switch never keeps the old account's models", async () => {
+test("R2: without credential events, an explicit refresh after an account switch keeps the old models on failure", async () => {
   fixture.state.modelsByKey = { "Bearer account-a-key-1234": ["a-only"] }
   const { host } = await boot({
     events: false,
@@ -234,8 +252,8 @@ test("R2: without credential events, an explicit refresh after an account switch
   host.connect("proxy", { type: "key", key: "account-b-key-5678" })
   const result = await rpc(host).refresh({})
   assert.equal(result.failures, 1)
-  assert.match(result.errors[0], /previous models from another source or connection were removed/)
-  assert.deepEqual(models(host, "proxy"), [])
+  assert.match(result.errors[0], /keeping 1 previous model\(s\)/)
+  assert.deepEqual(models(host, "proxy"), ["a-only"])
 })
 
 test("R2: settings.apiKey plus a stored credential: discovery follows execution (stored) and stays bound to it", async () => {

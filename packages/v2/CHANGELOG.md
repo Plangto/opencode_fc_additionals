@@ -5,6 +5,17 @@ All notable changes to `@plangto/opencode_fc_additionals_v2` are documented here
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [1.6.0] - 2026-12-21
+
+### Added
+- **Configurable provider request timeout (default 180s):** plugin option `requestTimeoutSeconds` (whole seconds, 5-86400, default `180`) is applied at provider fold as OpenCode's `settings.timeout` (`seconds * 1000`) for managed providers that do not already set their own `timeout`. Providers with an explicit `settings.timeout` keep it, and unmanaged providers are not changed. Toggle it in Providers+ (list row or `o` key in the TUI), or over RPC with `getSettings` and `setRequestTimeout({ seconds })`; `status` also reports `requestTimeoutSeconds`. The value is persisted under the plugin's global `options.requestTimeoutSeconds` (session-only when no object plugin entry exists) and applied immediately.
+- **Per-session auto-compact threshold:** set a token threshold alongside the session context limit. Token usage is tracked from `session.step.ended`/`session.step.failed` events, the optional `experimental.step`/`experimental.idle` hooks, and a `session.context` fallback. When usage reaches the threshold, the plugin queues a compaction (`host.session.compact({ sessionID, delivery: "queue" })`, falling back to the `compact` command) without interrupting the active turn; the threshold is stored under `sessionAutoCompact/` and exposed through `setSessionAutoCompact({ sessionID, tokens })` (`0` turns it off). `getSessionContext` now includes optional `autoCompactAt` and `usedTokens`; the Desktop GUI session card shows used/current/auto-compact tokens with Set/Change/Off controls, and `/session-context` asks for both the context limit and the auto-compact threshold.
+- **Custom model protection and defaults:** model details from `status` now mark config-defined models as `source: "custom"` and discovered ones as `source: "discovered"`; custom models take precedence and are never deleted or refreshed by endpoint discovery. The add-model flows (TUI and GUI) require max input/output tokens with defaults `128000` / `4096`, the server fills missing limits with those defaults, and newly added custom models that can disable thinking default to thinking off (`{ enabled: false }`), with the picker listing `off` first.
+
+### Changed
+- **Failed refreshes keep previous model IDs:** a failed or empty refresh (including after an account/connection switch) now always keeps the provider's previous models for the same source until a later successful refresh replaces them; a changed connection schedules fresh discovery without clearing the visible inventory first. Source changes (URL, package, integration) still retire the old source's models during reconciliation.
+- `status` `models`/`modelIDs` now derive from the effective model details, so manually added custom models are counted and listed.
+
 ## [1.5.5] - 2026-12-21
 
 ### Fixed

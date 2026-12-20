@@ -758,7 +758,7 @@ function nestedValue(keys: readonly string[], value: unknown): unknown {
  */
 async function persistPluginOption(
   projectDirectory: string,
-  providerID: string,
+  providerID: string | undefined,
   rest: readonly string[],
   value: unknown,
   options: {
@@ -778,7 +778,7 @@ async function persistPluginOption(
 
 async function persistPluginOptionIn(
   directory: string,
-  providerID: string,
+  providerID: string | undefined,
   rest: readonly string[],
   value: unknown,
   options: {
@@ -840,6 +840,19 @@ export async function persistAutoRefresh(
   return persistPluginOption(directory, providerID, ["autoRefresh"], enabled, options)
 }
 
+/** Writes the global plugin option `requestTimeoutSeconds` for managed provider requests. */
+export async function persistRequestTimeout(
+  directory: string,
+  seconds: number,
+  options: {
+    readonly signal?: AbortSignal
+    /** Test seam: how long to wait for a live lock owner (default 10 s). */
+    readonly lockTimeout?: number
+  } = {},
+): Promise<PluginOptionPersistResult> {
+  return persistPluginOption(directory, undefined, ["requestTimeoutSeconds"], seconds, options)
+}
+
 /**
  * Writes `plugins[<entry>].options.providers.<id>.models.<modelID>.thinking` into the global
  * config (or the project config when only it declares the plugin), so a model's thinking/effort
@@ -890,7 +903,7 @@ export async function persistModelLimit(
 function editPluginOption(
   text: string,
   file: string,
-  providerID: string,
+  providerID: string | undefined,
   rest: readonly string[],
   value: unknown,
   reportPersisted: (persisted: boolean) => void,
@@ -917,13 +930,20 @@ function editPluginOption(
   const apply = (jsonPath: (string | number)[], nextValue: unknown) => {
     next = applyEdits(next, modify(next, jsonPath, nextValue, FORMAT))
   }
+  const optionPath = (tail: readonly (string | number)[]) =>
+    providerID === undefined
+      ? ["plugins", index, "options", ...tail]
+      : ["plugins", index, "options", "providers", providerID, ...tail]
   if (entryIsObject) {
-    apply(["plugins", index, "options", "providers", providerID, ...rest], value)
+    apply(optionPath(rest), value)
   } else {
     // Convert a bare string entry in place: same registration, now with options.
     apply(["plugins", index], {
       package: entryPackage,
-      options: { providers: { [providerID]: nestedValue(rest, value) } },
+      options:
+        providerID === undefined
+          ? nestedValue(rest, value)
+          : { providers: { [providerID]: nestedValue(rest, value) } },
     })
   }
   reportPersisted(true)

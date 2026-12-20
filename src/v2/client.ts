@@ -7,19 +7,26 @@ import {
   isSessionContextInfo,
   isSetAutoRefreshResult,
   isSetModelThinkingResult,
+  isSetRequestTimeoutResult,
+  isSetSessionAutoCompactResult,
   isSetSessionContextResult,
+  isSettingsInfo,
   isStatusResult,
   type AddModelLimit,
   type AddModelResult,
   type AddProviderResult,
   type ModelType,
   type RefreshResult,
+  type SessionAutoCompactErrorCode,
   type SessionContextInfo,
   type SetAutoRefreshResult,
   type SetModelThinkingInput,
   type SetModelThinkingResult,
+  type SetRequestTimeoutResult,
+  type SetSessionAutoCompactResult,
   type SetSessionContextInput,
   type SetSessionContextResult,
+  type SettingsInfo,
   type StatusResult,
 } from "./rpc.js"
 
@@ -73,6 +80,21 @@ export function rpcApi(ctx: Context) {
     setSessionContext: async (input: SetSessionContextInput): Promise<SetSessionContextResult> => {
       const result: unknown = await client.setSessionContext(input, options)
       if (!isSetSessionContextResult(result)) throw new UnexpectedResult()
+      return result
+    },
+    setSessionAutoCompact: async (input: { sessionID: string; tokens: number }): Promise<SetSessionAutoCompactResult> => {
+      const result: unknown = await client.setSessionAutoCompact(input, options)
+      if (!isSetSessionAutoCompactResult(result)) throw new UnexpectedResult()
+      return result
+    },
+    getSettings: async (): Promise<SettingsInfo> => {
+      const result: unknown = await client.getSettings({}, options)
+      if (!isSettingsInfo(result)) throw new UnexpectedResult()
+      return result
+    },
+    setRequestTimeout: async (input: { seconds: number }): Promise<SetRequestTimeoutResult> => {
+      const result: unknown = await client.setRequestTimeout(input, options)
+      if (!isSetRequestTimeoutResult(result)) throw new UnexpectedResult()
       return result
     },
     setAutoRefresh: async (input: { providerID: string; enabled: boolean }): Promise<SetAutoRefreshResult> => {

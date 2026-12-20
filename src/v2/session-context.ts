@@ -6,6 +6,13 @@
 /** Storage key prefix for per-session context overrides. */
 export const SESSION_CONTEXT_STORAGE_PREFIX = "sessionContext/"
 
+/** Storage key prefix for per-session automatic compaction token thresholds. */
+export const SESSION_AUTO_COMPACT_STORAGE_PREFIX = "sessionAutoCompact/"
+
+/** Smallest and largest accepted per-session auto-compact threshold (tokens). */
+export const SESSION_AUTO_COMPACT_MIN = 1_000
+export const SESSION_AUTO_COMPACT_MAX = 100_000_000
+
 /** Smallest and largest accepted session context limit (tokens). */
 export const SESSION_CONTEXT_MIN = 1_000
 export const SESSION_CONTEXT_MAX = 100_000_000

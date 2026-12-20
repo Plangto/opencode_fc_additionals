@@ -1,6 +1,11 @@
 import type { ApiStyle, DisplayStyle } from "./discover.js"
 import type { ModelLimitOverride, ThinkingPreference } from "./model.js"
 
+/** Default whole-request timeout for managed providers (OpenCode `settings.timeout`). */
+export const DEFAULT_REQUEST_TIMEOUT_SECONDS = 180
+export const MIN_REQUEST_TIMEOUT_SECONDS = 5
+export const MAX_REQUEST_TIMEOUT_SECONDS = 86_400
+
 /** Per-model plugin-owned options, configured under `options.providers.<provider>.models.<modelID>`. */
 export interface ModelOptions {
   /** Saved default thinking/effort choice for new chats with this provider/model. */
@@ -35,6 +40,8 @@ export interface ProviderOptions {
 export interface PluginOptions {
   readonly displayStyle: DisplayStyle
   readonly providers: Readonly<Record<string, ProviderOptions>>
+  /** Whole-request timeout applied to managed providers when their config leaves `settings.timeout` unset. */
+  readonly requestTimeoutSeconds: number
   /**
    * Extra origins (`scheme://host[:port]`) the agent `add-provider` tool may probe, in
    * addition to origins of already configured dynamic providers. User-owned approval;
@@ -132,6 +139,17 @@ export function parseOptions(raw: unknown): PluginOptions {
   return {
     displayStyle: displayStyle(input.displayStyle) ?? "slug",
     providers,
+    requestTimeoutSeconds: validRequestTimeoutSeconds(input.requestTimeoutSeconds),
     agentOrigins,
   }
+}
+
+/** Narrows an untrusted timeout setting to whole seconds, falling back to the 180s default. */
+export function validRequestTimeoutSeconds(value: unknown): number {
+  return typeof value === "number" &&
+    Number.isInteger(value) &&
+    value >= MIN_REQUEST_TIMEOUT_SECONDS &&
+    value <= MAX_REQUEST_TIMEOUT_SECONDS
+    ? value
+    : DEFAULT_REQUEST_TIMEOUT_SECONDS
 }

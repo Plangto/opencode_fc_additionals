@@ -5,13 +5,14 @@ import type { ModelEditor } from "@opencode/plugin/promise/model"
 import { discoverAndEnrich, enrichManualModel, refreshModelsDevCatalog, warmModelsDevCatalog, type ApiStyle, type DisplayStyle, type EnrichedModel } from "./discover.js"
 import { applyLimitOverrides, applyNativeModel, applyThinkingPreference, toNativeModel, toNativeModels, type ModelLimitOverride, type NativeModel, type ThinkingPreference } from "./model.js"
 import type { PluginOptions, ModelOptions, ProviderOptions } from "./options.js"
-import { ConfigError, persistAutoRefresh, persistManualModels, persistModelLimit, persistModelThinking, persistProvider, readConfiguredModelsSync, readProviders, removeProvider as removeProviderFromConfig, resolveGlobalConfigDir, type PersistedModel } from "./persist.js"
+import { DEFAULT_REQUEST_TIMEOUT_SECONDS, MAX_REQUEST_TIMEOUT_SECONDS, MIN_REQUEST_TIMEOUT_SECONDS } from "./options.js"
+import { ConfigError, persistAutoRefresh, persistManualModels, persistModelLimit, persistModelThinking, persistProvider, persistRequestTimeout, readConfiguredModelsSync, readProviders, removeProvider as removeProviderFromConfig, resolveGlobalConfigDir, type PersistedModel } from "./persist.js"
 import { markSettingsSaved, readCachedInventories, recentSettingsSaveSources, removeCachedInventory, writeCachedInventory, type CachedInventory } from "./inventory-cache.js"
-import { MODEL_TYPES, isModelType, type AddAccountInput, type AddModelLimit, type AddModelResult, type AddProviderResult, type ManageResult, type ModelDetail, type ModelType, type ProviderAccount, type ProviderStatus, type RefreshResult, type RemoveAccountInput, type RemoveProviderInput, type SessionContextInfo, type SetAutoRefreshResult, type SetModelLimitInput, type SetModelLimitResult, type SetModelThinkingInput, type SetModelThinkingResult, type SetSessionContextInput, type SetSessionContextResult, type SwitchAccountInput } from "./rpc.js"
-import { SESSION_CONTEXT_MAX, SESSION_CONTEXT_MIN, SESSION_CONTEXT_STORAGE_PREFIX, autoCompactThreshold, contextOverrideLimit, derivedContextModelID, formatTokens, parseDerivedContextModelID } from "./session-context.js"
+import { MODEL_TYPES, isModelType, type AddAccountInput, type AddModelLimit, type AddModelResult, type AddProviderResult, type ManageResult, type ModelDetail, type ModelType, type ProviderAccount, type ProviderStatus, type RefreshResult, type RemoveAccountInput, type RemoveProviderInput, type SessionContextInfo, type SetAutoRefreshResult, type SetModelLimitInput, type SetModelLimitResult, type SetModelThinkingInput, type SetModelThinkingResult, type SetRequestTimeoutResult, type SetSessionAutoCompactInput, type SetSessionAutoCompactResult, type SetSessionContextInput, type SetSessionContextResult, type SettingsInfo, type SwitchAccountInput } from "./rpc.js"
+import { SESSION_AUTO_COMPACT_MAX, SESSION_AUTO_COMPACT_MIN, SESSION_AUTO_COMPACT_STORAGE_PREFIX, SESSION_CONTEXT_MAX, SESSION_CONTEXT_MIN, SESSION_CONTEXT_STORAGE_PREFIX, autoCompactThreshold, contextOverrideLimit, derivedContextModelID, formatTokens, parseDerivedContextModelID } from "./session-context.js"
 import { CancelledError, SafeError, checkBaseURL, displayURL, fingerprint, isHttpUrl, safeMessage, urlSecrets } from "./secure.js"
 
-export type { AddAccountInput, AddModelResult, AddProviderResult, ManageResult, ProviderAccount, ProviderStatus, RefreshResult, RemoveAccountInput, RemoveProviderInput, SetAutoRefreshInput, SetAutoRefreshResult, SetModelLimitInput, SetModelLimitResult, SetModelThinkingInput, SetModelThinkingResult, SwitchAccountInput } from "./rpc.js"
+export type { AddAccountInput, AddModelResult, AddProviderResult, ManageResult, ProviderAccount, ProviderStatus, RefreshResult, RemoveAccountInput, RemoveProviderInput, SetAutoRefreshInput, SetAutoRefreshResult, SetModelLimitInput, SetModelLimitResult, SetModelThinkingInput, SetModelThinkingResult, SetRequestTimeoutResult, SetSessionAutoCompactInput, SetSessionAutoCompactResult, SettingsInfo, SwitchAccountInput } from "./rpc.js"
 
 export const NATIVE_PACKAGE = "@opencode/ai/providers/openai-compatible"
 /** Native Anthropic Messages-style package: same discovery, different wire protocol. */
@@ -55,6 +56,17 @@ export interface SessionHost {
     readonly sessionID: string
     readonly model: { readonly providerID: string; readonly id: string; readonly variant?: string }
   }): Promise<unknown>
+  /** Queues a compaction without interrupting the active turn (newer hosts). */
+  compact?(input: { readonly sessionID: string; readonly delivery?: "steer" | "queue"; readonly id?: string }): Promise<unknown>
+  /** Older-host fallback for queueing the built-in compact command. */
+  command?(input: {
+    readonly sessionID: string
+    readonly name: string
+    readonly text: string
+    readonly delivery?: "steer" | "queue"
+  }): Promise<unknown>
+  /** Reads session messages so the latest measured context size can be computed. */
+  context?(input: { readonly sessionID: string }): Promise<unknown>
 }
 
 export type Host = Pick<Plugin.Context, "location" | "provider" | "integration" | "model"> &
@@ -103,9 +115,13 @@ export interface AddModelInput {
   readonly modelIDs: readonly string[]
   /** OpenCode model kind to save (default `chat`). */
   readonly type?: ModelType
-  /** Optional max input/output token limits saved onto the new manual models. */
+  /** Max input/output token limits saved onto the new manual models (defaults: 128000 / 4096). */
   readonly limit?: AddModelLimit
 }
+
+/** Defaults applied to custom model IDs when the caller leaves a limit unset. */
+export const DEFAULT_MANUAL_INPUT_TOKENS = 128_000
+export const DEFAULT_MANUAL_OUTPUT_TOKENS = 4_096
 
 /** Per-session context window override stored in plugin storage. */
 interface SessionOverride {
@@ -270,6 +286,14 @@ export function createService(host: Host, options: PluginOptions, runtime: Servi
   const cachedInventories = readCachedInventories()
   // Per-session context window overrides (derived catalog entries).
   const sessionOverrides = new Map<string, SessionOverride>()
+  // Per-session auto-compaction token thresholds (0/absent = off).
+  const sessionAutoCompact = new Map<string, number>()
+  // Latest measured context size per session, from step/idle events or session.context.
+  const latestContextTokens = new Map<string, number>()
+  // Sessions with an automatic compaction queued/being applied, to avoid duplicates.
+  const autoCompactPending = new Set<string>()
+  // Whole-request timeout for managed providers (seconds), updated by setRequestTimeout.
+  let requestTimeoutSeconds = options.requestTimeoutSeconds
   // Base model limits observed during folds, used for session context defaults.
   const modelCatalog = new Map<string, CatalogModel>()
   const catalogKey = (providerID: string, modelID: string) => `${providerID}\n${modelID}`
@@ -436,6 +460,14 @@ export function createService(host: Host, options: PluginOptions, runtime: Servi
     writeCachedInventory(id, cached)
   }
 
+  /** Default whole-request timeout for managed providers unless their config sets one. */
+  function applyProviderTimeout(provider: { settings?: Record<string, unknown> }): void {
+    const timeoutMs = requestTimeoutSeconds * 1000
+    const settings = isRecord(provider.settings) ? provider.settings : {}
+    if (settings.timeout !== undefined) return
+    provider.settings = { ...settings, timeout: timeoutMs }
+  }
+
   /** Records the sources whose cached inventory the next plugin generation may reuse once. */
   function noteSettingsSaved() {
     const sources = new Set<string>()
@@ -478,12 +510,14 @@ export function createService(host: Host, options: PluginOptions, runtime: Servi
               if (!provider.package) provider.package = NATIVE_PACKAGE
               if (!stringSetting(provider.settings, "baseURL")) provider.settings = { ...provider.settings, baseURL: added.baseURL }
               provider.activation = "enabled"
+              applyProviderTimeout(provider as { settings?: Record<string, unknown> })
             })
           } else {
             // Inventory is only ever replayed into the exact source that produced it.
             if (candidates.get(id)?.source !== entry.source) continue
             editor.update(id, (provider) => {
               if (!provider.package) provider.package = NATIVE_PACKAGE
+              applyProviderTimeout(provider as { settings?: Record<string, unknown> })
             })
           }
           // The fold replays from initial state on every reload, so models missing from the
@@ -511,6 +545,15 @@ export function createService(host: Host, options: PluginOptions, runtime: Servi
           next.set(id, ids)
         } catch {
           // Skip one failing provider; other providers still inject.
+        }
+      }
+      // Apply the configured request timeout to managed providers even when their inventory is empty.
+      for (const id of new Set([...candidates.keys(), ...pending.keys()])) {
+        if (!editor.get(id) || injected.has(id)) continue
+        try {
+          editor.update(id, (provider) => applyProviderTimeout(provider as { settings?: Record<string, unknown> }))
+        } catch {
+          // Best effort; the default is reapplied on the next fold.
         }
       }
     } catch {
@@ -1141,9 +1184,12 @@ export function createService(host: Host, options: PluginOptions, runtime: Servi
     facts = mergedFacts
   }
 
-  /** Drops inventory whose producing connection is no longer the one execution would use. */
+  /**
+   * Re-checks inventory produced by a previous connection. A changed active connection schedules
+   * a fresh discovery for the provider, but the previous models stay visible until a later
+   * successful refresh replaces them (a failed refresh or outage never clears model IDs).
+   */
   async function verifyConnections(signal: AbortSignal): Promise<boolean> {
-    let dropped = false
     for (const [id, entry] of [...inventory]) {
       const candidate = candidates.get(id)
       if (!candidate) continue
@@ -1151,16 +1197,14 @@ export function createService(host: Host, options: PluginOptions, runtime: Servi
       try {
         identity = await credentialIdentity(candidate)
       } catch {
-        // A transient host read failure is not a connection change: keep the models.
+        // A transient host read failure is not a connection change: keep trying nothing new.
         continue
       }
       checkpoint(signal)
       if (inventory.get(id) !== entry || identity === entry.credential) continue
-      drop(id)
-      lastErrors.set(id, `${id}: the active connection changed; models discovered with the previous connection were removed`)
-      dropped = true
+      for (const key of [...attempted]) if (key.startsWith(`${id}\n`)) attempted.delete(key)
     }
-    return dropped
+    return false
   }
 
   /**
@@ -1203,19 +1247,8 @@ export function createService(host: Host, options: PluginOptions, runtime: Servi
     const prefix = providerOptions(options, optionOverrides, id)?.modelPrefix
     const details: ModelDetail[] = []
     const seen = new Set<string>()
-    for (const model of entry?.models ?? []) {
-      const effectiveID = prefix ? `${prefix}-${model.id}` : model.id
-      if (seen.has(effectiveID)) continue
-      seen.add(effectiveID)
-      details.push(
-        detailFromNative(
-          effectiveID,
-          model,
-          modelThinkingPreference(options, optionOverrides, id, effectiveID),
-          modelLimitOverride(options, optionOverrides, id, effectiveID),
-        ),
-      )
-    }
+    // Config-defined custom models come first so they always keep their own metadata and are
+    // never replaced or refreshed by endpoint discovery.
     for (const custom of customModels.get(id) ?? []) {
       if (seen.has(custom.id)) continue
       seen.add(custom.id)
@@ -1223,10 +1256,25 @@ export function createService(host: Host, options: PluginOptions, runtime: Servi
       const limit = modelLimitOverride(options, optionOverrides, id, custom.id)
       const next: ModelDetail = {
         ...custom,
+        source: "custom",
         ...(preference ? { preference: { ...preference } } : {}),
         ...(limit ? { ...(limit.context !== undefined ? { context: limit.context } : {}), ...(limit.input !== undefined ? { inputLimit: limit.input } : {}), ...(limit.output !== undefined ? { output: limit.output } : {}) } : {}),
       }
       details.push(next)
+    }
+    for (const model of entry?.models ?? []) {
+      const effectiveID = prefix ? `${prefix}-${model.id}` : model.id
+      if (seen.has(effectiveID)) continue
+      seen.add(effectiveID)
+      details.push({
+        ...detailFromNative(
+          effectiveID,
+          model,
+          modelThinkingPreference(options, optionOverrides, id, effectiveID),
+          modelLimitOverride(options, optionOverrides, id, effectiveID),
+        ),
+        source: "discovered",
+      })
     }
     return details.length > 0 ? details : undefined
   }
@@ -1238,12 +1286,13 @@ export function createService(host: Host, options: PluginOptions, runtime: Servi
       const baseURL = candidates.get(id)?.baseURL ?? pending.get(id)?.baseURL ?? facts.get(id)?.baseURL ?? ""
       const error = lastErrors.get(id)
       const modelDetails = statusModelDetails(id)
+      const modelIDs = modelDetails?.map((detail) => detail.id) ?? entry?.models.map((model) => model.id) ?? []
       const accounts = accountCache.get(id)
       return {
         id,
         baseURL: baseURL ? displayURL(baseURL) : "",
-        models: entry?.models.length ?? 0,
-        modelIDs: entry?.models.map((model) => model.id) ?? [],
+        models: modelIDs.length,
+        modelIDs,
         ...(modelDetails ? { modelDetails } : {}),
         ...(entry ? { refreshedAt: entry.refreshedAt } : {}),
         ...(error !== undefined ? { lastError: error } : {}),
@@ -1359,16 +1408,16 @@ export function createService(host: Host, options: PluginOptions, runtime: Servi
         continue
       }
       const previous = inventory.get(id)
-      // Last-good models survive an outage for the same source. An unknown identity (the host
-      // could not be read before discovery) is never treated as a connection change.
+      // Last-good models survive a failed or empty refresh for the same source until a later
+      // successful refresh replaces them. A source change (URL/package/integration) is handled
+      // during reconciliation, which drops the old source's inventory.
       const sameSource = previous !== undefined && previous.source === source
-      const identityKnown = outcome.identity !== undefined
-      const keep = sameSource && (!identityKnown || previous.credential === outcome.identity)
+      const keep = sameSource
       if (previous && !keep && (!outcome.ok || outcome.models.length === 0)) {
         inventory.delete(id)
         changed = true
       }
-      const kept = keep ? ` (keeping ${previous.models.length} previous model(s))` : previous ? " (previous models from another source or connection were removed)" : ""
+      const kept = keep ? ` (keeping ${previous.models.length} previous model(s))` : previous ? " (previous models from another source were removed)" : ""
       if (!outcome.ok) {
         failures++
         const message = `Failed to refresh ${id}: ${outcome.message}`
@@ -2137,6 +2186,7 @@ export function createService(host: Host, options: PluginOptions, runtime: Servi
     const existingModels = isRecord(entry.models) ? Object.keys(entry.models) : []
     const added: string[] = []
     const skipped: string[] = []
+    const defaultOffThinking = new Set<string>()
     const models: Record<string, PersistedModel> = {}
     const style = styleOf(id, typeof entry.package === "string" ? entry.package : undefined, options)
     let lookupError: string | undefined
@@ -2153,17 +2203,18 @@ export function createService(host: Host, options: PluginOptions, runtime: Servi
         continue
       }
       const enriched: EnrichedModel = { ...result.model, type }
-      const inputLimit = input.limit?.input
-      const outputLimit = input.limit?.output
-      if (inputLimit !== undefined || outputLimit !== undefined) {
-        enriched.limit = {
-          ...enriched.limit,
-          ...(inputLimit !== undefined ? { input: inputLimit } : {}),
-          ...(outputLimit !== undefined ? { output: outputLimit } : {}),
-        }
+      const inputLimit = input.limit?.input ?? DEFAULT_MANUAL_INPUT_TOKENS
+      const outputLimit = input.limit?.output ?? DEFAULT_MANUAL_OUTPUT_TOKENS
+      enriched.limit = {
+        ...enriched.limit,
+        input: inputLimit,
+        output: outputLimit,
       }
       const native = toNativeModel(result.id, enriched, style)
       models[result.id] = { ...enriched, ...(native && native.variants.length > 0 ? { variants: native.variants } : {}) }
+      if (native?.thinking && (native.thinking.toggle || native.thinking.efforts.includes("none"))) {
+        defaultOffThinking.add(result.id)
+      }
       added.push(result.id)
     }
 
@@ -2184,6 +2235,25 @@ export function createService(host: Host, options: PluginOptions, runtime: Servi
       noteSettingsSaved()
       // Honor the option this plugin just wrote without waiting for a plugin reload.
       if (discoveryKept) optionOverrides.set(id, { ...optionOverrides.get(id), discover: true })
+      // Custom models default to thinking off ("none") when the model supports disabling it.
+      if (defaultOffThinking.size > 0) {
+        const current = optionOverrides.get(id) ?? { ...(discoveryKept ? { discover: true } : {}) }
+        const modelOptions: Record<string, ModelOptions> = { ...(current.models ?? {}) }
+        for (const modelID of defaultOffThinking) {
+          modelOptions[modelID] = { ...(modelOptions[modelID] ?? {}), thinking: { enabled: false } }
+        }
+        optionOverrides.set(id, { ...current, models: modelOptions })
+        if (discoveryKept) {
+          for (const modelID of defaultOffThinking) {
+            try {
+              await persistModelThinking(directory, id, modelID, { enabled: false }, { signal })
+            } catch {
+              // Best effort: the session override still applies immediately.
+            }
+          }
+          noteSettingsSaved()
+        }
+      }
     } catch (error) {
       if (signal.aborted || error instanceof ConfigError && error.code === "cancelled") throw new CancelledError()
       return { ok: false, code: "config_error", message: safeMessage(error) }
@@ -2504,6 +2574,85 @@ export function createService(host: Host, options: PluginOptions, runtime: Servi
   }
 
   /**
+   * Saves the whole-request timeout for managed providers (seconds). OpenCode's provider
+   * `settings.timeout` is written at fold time when the provider config leaves it unset;
+   * persisted under the plugin entry's top-level options when the config declares this plugin.
+   */
+  async function setRequestTimeoutLocked(input: { readonly seconds: number }, signal: AbortSignal): Promise<SetRequestTimeoutResult> {
+    const seconds = input.seconds
+    if (
+      typeof seconds !== "number" ||
+      !Number.isInteger(seconds) ||
+      seconds < MIN_REQUEST_TIMEOUT_SECONDS ||
+      seconds > MAX_REQUEST_TIMEOUT_SECONDS
+    ) {
+      return {
+        ok: false,
+        code: "invalid",
+        message: `Request timeout must be a whole number of seconds between ${MIN_REQUEST_TIMEOUT_SECONDS} and ${MAX_REQUEST_TIMEOUT_SECONDS}.`,
+      }
+    }
+    checkpoint(signal)
+    requestTimeoutSeconds = seconds
+    let persisted = false
+    let configPath: string | undefined
+    try {
+      const result = await persistRequestTimeout(host.location.directory, seconds, { signal })
+      persisted = result.persisted
+      configPath = result.path
+      if (persisted) noteSettingsSaved()
+    } catch (error) {
+      if (signal.aborted || error instanceof CancelledError) throw new CancelledError()
+      return {
+        ok: false,
+        code: "config_error",
+        message: `Request timeout applies to this session, but saving the setting failed: ${safeMessage(error)}`,
+      }
+    }
+    checkpoint(signal)
+    try {
+      await reloadHost(signal)
+    } catch (error) {
+      if (error instanceof CancelledError) {
+        return {
+          ok: false,
+          code: "cancelled",
+          message: `Cancelled after the request timeout was set to ${seconds}s; it applies on the next config reload.`,
+        }
+      }
+      throw error
+    }
+    const lines = [
+      `Provider request timeout set to ${seconds}s (${seconds * 1000} ms) for managed providers.`,
+      "Providers with an explicit settings.timeout in your config keep their own value.",
+    ]
+    if (!persisted) {
+      lines.push(
+        "Session only: your OpenCode config does not declare this plugin as an object entry, so the setting was not saved.",
+      )
+    }
+    return {
+      ok: true,
+      message: lines.join(" "),
+      requestTimeoutSeconds: seconds,
+      persisted,
+      ...(persisted ? { configPath } : {}),
+    }
+  }
+
+  function setRequestTimeout(
+    input: { readonly seconds: number },
+    call: CallOptions = {},
+  ): Promise<SetRequestTimeoutResult> {
+    const signal = link(call.signal)
+    return serializeSettings(
+      signal,
+      () => setRequestTimeoutLocked(input, signal),
+      () => ({ ok: false, code: "cancelled", message: "Cancelled: the request was aborted or the plugin was unloaded. Nothing was changed." }),
+    )
+  }
+
+  /**
    * OpenCode's config changed (any layer). Its own config plugin reloads in response, and that
    * fold may interleave with one of this plugin's reloads (where it would count as self), so
    * ownership is re-checked now and once more shortly after, independent of fold timing.
@@ -2528,6 +2677,124 @@ export function createService(host: Host, options: PluginOptions, runtime: Servi
     return isRecord(value) && "data" in value ? value.data : value
   }
 
+  function transcriptTokens(messages: unknown): number | undefined {
+    const list = Array.isArray(messages)
+      ? messages
+      : isRecord(messages) && Array.isArray(messages.data)
+        ? messages.data
+        : isRecord(messages) && Array.isArray(messages.messages)
+          ? messages.messages
+          : undefined
+    if (!list) return undefined
+    for (let index = list.length - 1; index >= 0; index--) {
+      const item = list[index]
+      if (!isRecord(item)) continue
+      const tokens = isRecord(item.tokens) ? item.tokens : isRecord(item.info) && isRecord(item.info.tokens) ? item.info.tokens : undefined
+      const total = tokens ? tokenTotal(tokens) : undefined
+      if (total !== undefined) return total
+    }
+    return undefined
+  }
+
+  function tokenTotal(tokens: Record<string, unknown>): number | undefined {
+    const number = (value: unknown) => (typeof value === "number" && Number.isFinite(value) && value >= 0 ? value : undefined)
+    const input = number(tokens.input)
+    const output = number(tokens.output)
+    const reasoning = number(tokens.reasoning)
+    const cache = isRecord(tokens.cache) ? tokens.cache : undefined
+    const read = number(cache?.read)
+    const write = number(cache?.write)
+    if (input === undefined && output === undefined && read === undefined && write === undefined) return undefined
+    return Math.floor((input ?? 0) + (output ?? 0) + (reasoning ?? 0) + (read ?? 0) + (write ?? 0))
+  }
+
+  async function readSessionTokens(sessionID: string): Promise<number | undefined> {
+    const known = latestContextTokens.get(sessionID)
+    if (known !== undefined) return known
+    const context = host.session?.context
+    if (!context) return undefined
+    try {
+      const messages = unwrapData(await context({ sessionID }))
+      const total = transcriptTokens(messages)
+      if (total !== undefined) latestContextTokens.set(sessionID, total)
+      return total
+    } catch {
+      return undefined
+    }
+  }
+
+  function maybeAutoCompact(sessionID: string, observedTokens?: number): void {
+    const threshold = sessionAutoCompact.get(sessionID)
+    if (threshold === undefined) return
+    const used = observedTokens ?? latestContextTokens.get(sessionID)
+    if (used === undefined) return
+    latestContextTokens.set(sessionID, used)
+    if (used < threshold || autoCompactPending.has(sessionID)) return
+    const session = host.session
+    const compact = session?.compact
+    const command = session?.command
+    if (!compact && !command) return
+    autoCompactPending.add(sessionID)
+    void track(
+      (async () => {
+        try {
+          if (compact) await compact({ sessionID, delivery: "queue" })
+          else await command!({ sessionID, name: "compact", text: "", delivery: "queue" })
+        } catch {
+          autoCompactPending.delete(sessionID)
+        }
+      })(),
+    ).catch(() => undefined)
+  }
+
+  /** Observes step/idle hooks and event payloads for per-session token usage. */
+  async function handleSessionActivity(input: unknown): Promise<void> {
+    if (!isRecord(input)) return
+    const sessionID = typeof input.sessionID === "string" ? input.sessionID : undefined
+    if (!sessionID) return
+    const tokens = isRecord(input.tokens) ? tokenTotal(input.tokens) : undefined
+    const used = tokens ?? (await readSessionTokens(sessionID))
+    if (used !== undefined) latestContextTokens.set(sessionID, used)
+    if (!sessionAutoCompact.has(sessionID)) return
+    if (used === undefined) maybeAutoCompact(sessionID)
+    else maybeAutoCompact(sessionID, used)
+  }
+
+  /** Handles session lifecycle/usage events from the host event stream. */
+  function handleSessionEvent(event: unknown): void {
+    if (!isRecord(event)) return
+    const type = event.type
+    const data = isRecord(event.data) ? event.data : event
+    if (type === "session.step.ended" || type === "session.step.failed") {
+      const sessionID = typeof data.sessionID === "string" ? data.sessionID : undefined
+      const tokens = isRecord(data.tokens) ? tokenTotal(data.tokens) : undefined
+      if (sessionID && tokens !== undefined) {
+        latestContextTokens.set(sessionID, tokens)
+        maybeAutoCompact(sessionID, tokens)
+      }
+      return
+    }
+    if (type === "session.compaction.ended" || type === "session.compaction.failed") {
+      const sessionID = typeof data.sessionID === "string" ? data.sessionID : undefined
+      if (!sessionID) return
+      autoCompactPending.delete(sessionID)
+      if (type === "session.compaction.ended") {
+        const tokens = isRecord(data.tokens) ? tokenTotal(data.tokens) : undefined
+        // The compacted summary is much smaller; clear stale usage until the next measured step.
+        if (tokens !== undefined) latestContextTokens.set(sessionID, tokens)
+        else latestContextTokens.delete(sessionID)
+      }
+      return
+    }
+    if (type === "session.deleted") {
+      const sessionID = typeof data.sessionID === "string" ? data.sessionID : undefined
+      if (!sessionID) return
+      sessionAutoCompact.delete(sessionID)
+      latestContextTokens.delete(sessionID)
+      autoCompactPending.delete(sessionID)
+    }
+  }
+
   async function initSessionOverrides(): Promise<void> {
     const storage = host.storage
     if (!storage?.scan) return
@@ -2544,6 +2811,18 @@ export function createService(host: Host, options: PluginOptions, runtime: Servi
         if (typeof context !== "number" || !Number.isInteger(context) || context < SESSION_CONTEXT_MIN || context > SESSION_CONTEXT_MAX) continue
         if (parseDerivedContextModelID(id)?.baseID !== baseID) continue
         sessionOverrides.set(sessionID, { sessionID, providerID, id, baseID, context })
+      }
+      const autoScanned = (await storage.scan({ prefix: SESSION_AUTO_COMPACT_STORAGE_PREFIX, limit: 10_000 })) as unknown
+      const autoEntries = isRecord(autoScanned) && Array.isArray(autoScanned.entries) ? autoScanned.entries : []
+      for (const item of autoEntries) {
+        const value = isRecord(item) ? item.value : undefined
+        const key = isRecord(item) && typeof item.key === "string" ? item.key : undefined
+        if (!key) continue
+        const sessionID = key.slice(SESSION_AUTO_COMPACT_STORAGE_PREFIX.length)
+        const tokens = isRecord(value) ? value.tokens : value
+        if (!sessionID || sessionID.length > 256) continue
+        if (typeof tokens !== "number" || !Number.isInteger(tokens) || tokens < SESSION_AUTO_COMPACT_MIN || tokens > SESSION_AUTO_COMPACT_MAX) continue
+        sessionAutoCompact.set(sessionID, tokens)
       }
     } catch {
       // Storage is optional; overrides still work for this run.
@@ -2598,13 +2877,71 @@ export function createService(host: Host, options: PluginOptions, runtime: Servi
     const baseID = parsed?.baseID ?? model?.id
     const context = override?.context ?? parsed?.context
     const defaultContext = model && baseID ? defaultContextOf(model.providerID, baseID) : undefined
+    const autoCompactAt = sessionAutoCompact.get(sessionID)
+    const usedTokens = await readSessionTokens(sessionID)
     return {
       sessionID,
       ...(model ? { providerID: model.providerID } : {}),
       ...(baseID ? { modelID: baseID } : {}),
       ...(context !== undefined ? { context } : {}),
       ...(defaultContext !== undefined ? { defaultContext } : {}),
+      ...(autoCompactAt !== undefined ? { autoCompactAt } : {}),
+      ...(usedTokens !== undefined ? { usedTokens } : {}),
     }
+  }
+
+  async function setSessionAutoCompactLocked(
+    input: SetSessionAutoCompactInput,
+    signal: AbortSignal,
+  ): Promise<SetSessionAutoCompactResult> {
+    const sessionID = typeof input.sessionID === "string" ? input.sessionID.trim() : ""
+    if (!sessionID || sessionID.length > 256) return { ok: false, code: "invalid", message: "Invalid session ID." }
+    const tokens = input.tokens
+    if (typeof tokens !== "number" || !Number.isInteger(tokens) || tokens < 0 || tokens > SESSION_AUTO_COMPACT_MAX) {
+      return { ok: false, code: "invalid", message: "Auto-compact threshold must be a whole number between 0 and 100000000 (0 turns it off)." }
+    }
+    if (tokens !== 0 && tokens < SESSION_AUTO_COMPACT_MIN) {
+      return { ok: false, code: "invalid", message: `Auto-compact threshold must be at least ${SESSION_AUTO_COMPACT_MIN} tokens (or 0 to turn it off).` }
+    }
+    await ensureObserved(signal)
+    const storage = host.storage
+    let persisted = true
+    try {
+      if (tokens === 0) {
+        sessionAutoCompact.delete(sessionID)
+        autoCompactPending.delete(sessionID)
+        if (storage) await storage.remove(`${SESSION_AUTO_COMPACT_STORAGE_PREFIX}${sessionID}`)
+      } else {
+        sessionAutoCompact.set(sessionID, tokens)
+        autoCompactPending.delete(sessionID)
+        if (storage) await storage.set(`${SESSION_AUTO_COMPACT_STORAGE_PREFIX}${sessionID}`, { tokens })
+      }
+    } catch {
+      persisted = false
+    }
+    if (tokens > 0) void handleSessionActivity({ sessionID }).catch(() => undefined)
+    const message =
+      tokens === 0
+        ? "Session auto-compact turned off."
+        : `Session auto-compact set at ${formatTokens(tokens)} tokens. A queued compaction is requested when the session reaches it, without interrupting the active turn.${persisted ? "" : " Applies to this OpenCode run."}`
+    return {
+      ok: true,
+      message,
+      sessionID,
+      ...(tokens > 0 ? { autoCompactAt: tokens } : {}),
+    }
+  }
+
+  function setSessionAutoCompact(
+    input: SetSessionAutoCompactInput,
+    call: CallOptions = {},
+  ): Promise<SetSessionAutoCompactResult> {
+    const signal = link(call.signal)
+    return serialize(
+      signal,
+      () => setSessionAutoCompactLocked(input, signal),
+      () => ({ ok: false, code: "cancelled", message: "Cancelled: the request was aborted or the plugin was unloaded. Nothing was changed." }),
+    )
   }
 
   async function setSessionContextLocked(input: SetSessionContextInput, signal: AbortSignal): Promise<SetSessionContextResult> {
@@ -2728,6 +3065,7 @@ export function createService(host: Host, options: PluginOptions, runtime: Servi
           const type = (event as { type?: unknown }).type
           if (type === "credential.updated" || type === "credential.switched") scheduleReconcile({ verify: true })
           if (type === "config.updated") configChanged()
+          if (typeof type === "string" && type.startsWith("session.")) handleSessionEvent(event)
         }
       } catch {
         // Stream unavailable or closed: explicit refresh still re-resolves the active connection.
@@ -2745,7 +3083,12 @@ export function createService(host: Host, options: PluginOptions, runtime: Servi
     addModel,
     getSessionContext,
     setSessionContext,
+    setSessionAutoCompact,
     handleSessionPrompt,
+    handleSessionActivity,
+    requestTimeoutSeconds: () => requestTimeoutSeconds,
+    setRequestTimeout,
+    getSettings: (): SettingsInfo => ({ requestTimeoutSeconds }),
     addAccount,
     switchAccount,
     removeAccount,
@@ -2797,6 +3140,7 @@ export function createService(host: Host, options: PluginOptions, runtime: Servi
       followUp = undefined
       for (const [, handle] of autoTimers) clearTimeout(handle)
       autoTimers.clear()
+      autoCompactPending.clear()
       let bound: ReturnType<typeof setTimeout> | undefined
       await Promise.race([
         Promise.allSettled([queue, settingsQueue, ...background]),

@@ -5,6 +5,8 @@ import { SESSION_CONTEXT_MIN, formatTokens, parseTokenCount } from "./session-co
 /** User-facing wizard flows (prompts, selects, toasts). No filesystem or JSX here. */
 
 const PROVIDER_ID = /^[a-zA-Z0-9_-]+$/
+const DEFAULT_MANUAL_INPUT_TOKENS = 128_000
+const DEFAULT_MANUAL_OUTPUT_TOKENS = 4_096
 
 const MODEL_TYPE_OPTIONS: Record<ModelType, { readonly title: string; readonly description: string }> = {
   chat: { title: "Chat (default)", description: "Chat models for sessions; shown in model pickers and can call tools" },
@@ -189,32 +191,31 @@ export async function runAddModel(ctx: Context, providerID?: string): Promise<bo
   if (type === undefined) return bail("Add model cancelled.")
 
   const inputRaw = await ctx.ui.dialog.prompt({
-    title: "Max input tokens (optional)",
-    description: "Maximum input/context tokens for these models. Leave empty to use models.dev metadata (or 128k default).",
-    placeholder: "e.g. 128000 (empty = default)",
+    title: "Max input tokens (required)",
+    description: `Maximum input tokens for these models. Default: ${DEFAULT_MANUAL_INPUT_TOKENS}.`,
+    placeholder: String(DEFAULT_MANUAL_INPUT_TOKENS),
+    value: String(DEFAULT_MANUAL_INPUT_TOKENS),
   })
   if (inputRaw === undefined) return bail("Add model cancelled.")
-  const parsedInput = parseTokenCount(inputRaw)
-  if (parsedInput === null || (parsedInput !== undefined && parsedInput < 1)) {
+  const parsedInput = inputRaw.trim() === "" ? DEFAULT_MANUAL_INPUT_TOKENS : parseTokenCount(inputRaw)
+  if (parsedInput === null || parsedInput === undefined || parsedInput < 1) {
     ctx.ui.toast.show({ message: "Invalid max input tokens. Enter a whole number (e.g. 128000 or 128k).", variant: "error" })
     return false
   }
 
   const outputRaw = await ctx.ui.dialog.prompt({
-    title: "Max output tokens (optional)",
-    description: "Maximum output tokens for these models. Leave empty to use models.dev metadata (or 4096 default).",
-    placeholder: "e.g. 8192 (empty = default)",
+    title: "Max output tokens (required)",
+    description: `Maximum output tokens for these models. Default: ${DEFAULT_MANUAL_OUTPUT_TOKENS}.`,
+    placeholder: String(DEFAULT_MANUAL_OUTPUT_TOKENS),
+    value: String(DEFAULT_MANUAL_OUTPUT_TOKENS),
   })
   if (outputRaw === undefined) return bail("Add model cancelled.")
-  const parsedOutput = parseTokenCount(outputRaw)
-  if (parsedOutput === null || (parsedOutput !== undefined && parsedOutput < 1)) {
+  const parsedOutput = outputRaw.trim() === "" ? DEFAULT_MANUAL_OUTPUT_TOKENS : parseTokenCount(outputRaw)
+  if (parsedOutput === null || parsedOutput === undefined || parsedOutput < 1) {
     ctx.ui.toast.show({ message: "Invalid max output tokens. Enter a whole number (e.g. 8192 or 8k).", variant: "error" })
     return false
   }
-  const limit = {
-    ...(parsedInput !== undefined ? { input: parsedInput } : {}),
-    ...(parsedOutput !== undefined ? { output: parsedOutput } : {}),
-  }
+  const limit = { input: parsedInput, output: parsedOutput }
 
   ctx.ui.toast.show({ message: `Adding ${modelIDs.length} model(s) to ${selected}...`, variant: "info" })
   let result: AddModelResult
@@ -259,16 +260,15 @@ async function askAddedModelThinking(
     const detail = (provider.modelDetails ?? []).find((entry): entry is ModelDetail => entry.id === modelID)
     const support = detail?.thinking
     if (!support) continue
-    const options: Array<{ readonly title: string; readonly value: string; readonly description: string }> = [
-      { title: "Use model default (leave unset)", value: "", description: "Keep the model's normal thinking behavior" },
-    ]
+    const options: Array<{ readonly title: string; readonly value: string; readonly description: string }> = []
     const canDisable = support.toggle || support.efforts.includes("none") || support.efforts.length === 0
-    if (canDisable) options.push({ title: "Default thinking: off", value: "off", description: "New chats disable reasoning for this model" })
+    if (canDisable) options.push({ title: "Default thinking: off (none, default)", value: "off", description: "New chats disable reasoning for this model" })
     const levels = support.efforts.filter((effort) => effort !== "none")
     for (const effort of levels) {
       options.push({ title: `Default thinking: ${effort}`, value: `on:${effort}`, description: `New chats use reasoning effort ${effort}` })
     }
     if (levels.length === 0 && support.toggle) options.push({ title: "Default thinking: on", value: "on", description: "New chats enable reasoning for this model" })
+    options.push({ title: "Use model default (leave unset)", value: "", description: "Keep the model's normal thinking behavior" })
     if (options.length <= 1) continue
     const pick = await ctx.ui.dialog.select<string>({
       title: `Default thinking - ${providerID}/${modelID}`,
@@ -335,17 +335,47 @@ export async function runSessionContext(ctx: Context, sessionID?: string): Promi
     }
     context = parsed
   }
+  const autoCurrent = current.autoCompactAt !== undefined ? `${formatTokens(current.autoCompactAt)} tokens` : "off"
+  const autoRaw = await ctx.ui.dialog.prompt({
+    title: "Session auto-compact threshold",
+    description: `When this session reaches this many tokens, queue a compaction without interrupting the AI. Current: ${autoCurrent}. Enter 0 or leave empty to turn it off.`,
+    placeholder: "e.g. 100000, 180k (0 = off)",
+    ...(current.autoCompactAt !== undefined ? { value: String(current.autoCompactAt) } : {}),
+  })
+  if (autoRaw === undefined) {
+    ctx.ui.toast.show({ message: "Session settings unchanged.", variant: "info" })
+    return false
+  }
+  const autoTrimmed = autoRaw.trim()
+  let autoCompactAt = 0
+  if (autoTrimmed !== "" && autoTrimmed !== "0") {
+    const parsed = parseTokenCount(autoTrimmed)
+    if (parsed === null || parsed === undefined || parsed < SESSION_CONTEXT_MIN) {
+      ctx.ui.toast.show({
+        message: `Invalid auto-compact threshold. Enter a whole number of at least ${SESSION_CONTEXT_MIN} tokens (e.g. 100000 or 100k), or 0 to turn it off.`,
+        variant: "error",
+        duration: 6000,
+      })
+      return false
+    }
+    autoCompactAt = parsed
+  }
   let result: SetSessionContextResult
   try {
     result = await client.setSessionContext({ sessionID: sid, context })
+    if (result.ok) {
+      const auto = await client.setSessionAutoCompact({ sessionID: sid, tokens: autoCompactAt })
+      if (!auto.ok) {
+        ctx.ui.toast.show({ title: "Auto-compact not changed", message: auto.message, variant: "error", duration: 8000 })
+        return false
+      }
+      ctx.ui.toast.show({ message: `${result.message} ${auto.message}`, variant: "success", duration: 6000 })
+      return true
+    }
   } catch (error) {
     ctx.ui.toast.show({ title: "Session context failed", message: errorMessage(error), variant: "error" })
     return false
   }
-  if (!result.ok) {
-    ctx.ui.toast.show({ title: "Session context not changed", message: result.message, variant: "error", duration: 8000 })
-    return false
-  }
-  ctx.ui.toast.show({ message: result.message, variant: "success", duration: 6000 })
-  return true
+  ctx.ui.toast.show({ title: "Session context not changed", message: result.message, variant: "error", duration: 8000 })
+  return false
 }

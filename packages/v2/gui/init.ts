@@ -8,6 +8,7 @@ interface ModelDetail {
   readonly id: string
   readonly name: string
   readonly type?: string
+  readonly source?: "discovered" | "custom"
   readonly context?: number
   readonly inputLimit?: number
   readonly output?: number
@@ -40,6 +41,7 @@ interface ProviderStatus {
 
 interface StatusResult {
   readonly providers: readonly ProviderStatus[]
+  readonly requestTimeoutSeconds?: number
 }
 
 interface RefreshResult {
@@ -63,12 +65,16 @@ interface SessionContextInfo {
   readonly modelID?: string
   readonly context?: number
   readonly defaultContext?: number
+  readonly autoCompactAt?: number
+  readonly usedTokens?: number
 }
 
 interface SessionContextState {
   readonly loading: boolean
   readonly context?: number
   readonly defaultContext?: number
+  readonly autoCompactAt?: number
+  readonly usedTokens?: number
   readonly modelID?: string
 }
 
@@ -109,9 +115,10 @@ export default plugin.defineWindow((ctx) => {
   const selectedMemory = Store.Memory<string>("providers.selected", "")
   // Last status snapshot, shared across GUI plugin hot reloads (e.g. after a config save).
   // It keeps the open provider and its models painted while the reloaded plugin settles.
-  const providersCache = Store.Memory<{ list: ProviderStatus[] }>("providers.cache", { list: [] })
+  const providersCache = Store.Memory<{ list: ProviderStatus[]; requestTimeoutSeconds?: number }>("providers.cache", { list: [] })
   const cached = providersCache.Get()
   providers = Array.isArray(cached?.list) ? cached.list : []
+  let requestTimeoutSeconds = typeof cached?.requestTimeoutSeconds === "number" ? cached.requestTimeoutSeconds : 180
   let selected: string | null = selectedMemory.Get() || null
   let loading = providers.length === 0
   let error = ""
@@ -130,7 +137,7 @@ export default plugin.defineWindow((ctx) => {
 
   function cacheProviders(): void {
     try {
-      providersCache.Set({ list: providers })
+      providersCache.Set({ list: providers, requestTimeoutSeconds })
     } catch {
       // Memory cache is best effort; the panel still works without it.
     }
@@ -233,6 +240,7 @@ export default plugin.defineWindow((ctx) => {
     try {
       const data = await callRpc<StatusResult>("status", wait ? {} : { wait: false })
       if (seq !== statusSeq) return
+      if (typeof data?.requestTimeoutSeconds === "number") requestTimeoutSeconds = data.requestTimeoutSeconds
       let next = Array.isArray(data?.providers) ? data.providers : []
       // A config save hot-reloads the server plugin; while the new instance starts, status can
       // briefly omit every provider. Keep the open provider's last snapshot until it returns
@@ -406,43 +414,40 @@ export default plugin.defineWindow((ctx) => {
         if (!type) return
 
         const inputRaw = await Dialog.PromptAsync({
-          title: "Max input tokens (optional)",
-          body: "Maximum input/context tokens for these models. Leave empty to use models.dev metadata (or 128k default).",
-          placeholder: "e.g. 128000 or 128k (empty = default)",
+          title: "Max input tokens (required)",
+          body: "Maximum input tokens for these models. Default: 128000 (leave empty for the default).",
+          placeholder: "128000",
           confirmLabel: "Next",
         })
         if (inputRaw === null) return
-        const parsedInput = parseContextInput(inputRaw)
-        if (parsedInput === null || (parsedInput !== 0 && inputRaw.trim() !== "" && parsedInput < 1)) {
+        const parsedInput = inputRaw.trim() === "" ? 128000 : parseContextInput(inputRaw)
+        if (parsedInput === null || (parsedInput !== 0 && parsedInput < 1)) {
           Toast.Error("Models not added", "Invalid max input tokens. Enter a whole number (e.g. 128000 or 128k).")
           return
         }
-        const maxInput = inputRaw.trim() === "" || parsedInput === 0 ? undefined : parsedInput
+        const maxInput = parsedInput === 0 ? 128000 : parsedInput
 
         const outputRaw = await Dialog.PromptAsync({
-          title: "Max output tokens (optional)",
-          body: "Maximum output tokens for these models. Leave empty to use models.dev metadata (or 4096 default).",
-          placeholder: "e.g. 8192 or 8k (empty = default)",
+          title: "Max output tokens (required)",
+          body: "Maximum output tokens for these models. Default: 4096 (leave empty for the default).",
+          placeholder: "4096",
           confirmLabel: "Next",
         })
         if (outputRaw === null) return
-        const parsedOutput = parseContextInput(outputRaw)
-        if (parsedOutput === null || (parsedOutput !== 0 && outputRaw.trim() !== "" && parsedOutput < 1)) {
+        const parsedOutput = outputRaw.trim() === "" ? 4096 : parseContextInput(outputRaw)
+        if (parsedOutput === null || (parsedOutput !== 0 && parsedOutput < 1)) {
           Toast.Error("Models not added", "Invalid max output tokens. Enter a whole number (e.g. 8192 or 8k).")
           return
         }
-        const maxOutput = outputRaw.trim() === "" || parsedOutput === 0 ? undefined : parsedOutput
-        const limit = {
-          ...(maxInput !== undefined ? { input: maxInput } : {}),
-          ...(maxOutput !== undefined ? { output: maxOutput } : {}),
-        }
+        const maxOutput = parsedOutput === 0 ? 4096 : parsedOutput
+        const limit = { input: maxInput, output: maxOutput }
 
         if (!begin(key)) return
         const res = await callRpc<ActionResult & { readonly added?: readonly string[] }>("addModel", {
           providerID: provider.id,
           modelIDs,
           type,
-          ...(Object.keys(limit).length > 0 ? { limit } : {}),
+          limit,
         })
         if (res?.ok) {
           Toast.Success("Models added", res.message ?? `Added ${modelIDs.length} model(s).`)
@@ -467,24 +472,23 @@ export default plugin.defineWindow((ctx) => {
       const detail = (provider.modelDetails ?? []).find((entry) => entry.id === modelID)
       const support = detail?.thinking
       if (!detail || !support) continue
-      const options: DialogSelectOption[] = [
-        { value: "", label: "Use model default (leave unset)", description: "Keep the model's normal thinking behavior" },
-      ]
+      const options: DialogSelectOption[] = []
       const allEfforts = support.efforts ?? []
       const efforts = allEfforts.filter((effort) => effort !== "none")
+      if (support.toggle || allEfforts.includes("none") || efforts.length === 0) {
+        options.push({ value: "off", label: "Default thinking: off (none, default)", description: "New chats turn thinking off" })
+      }
       for (const effort of efforts) {
         options.push({ value: `on:${effort}`, label: `Default thinking: ${effort}`, description: `New chats use reasoning effort ${effort}` })
       }
       if (efforts.length === 0 && support.toggle) {
         options.push({ value: "on", label: "Default thinking: on", description: "New chats turn thinking on" })
       }
-      if (support.toggle || allEfforts.includes("none") || efforts.length === 0) {
-        options.push({ value: "off", label: "Default thinking: off", description: "New chats turn thinking off" })
-      }
+      options.push({ value: "", label: "Use model default (leave unset)", description: "Keep the model's normal thinking behavior" })
       if (options.length <= 1) continue
       const pick = await Dialog.SelectAsync({
         title: `Default thinking - ${providerID}/${modelID}`,
-        body: "Choose the default thinking level for new chats, or keep the model default.",
+        body: "Choose the default thinking level for new chats. 'off' is the default for custom models.",
         options,
       })
       if (pick === null || pick === undefined || pick === "") continue
@@ -843,6 +847,8 @@ export default plugin.defineWindow((ctx) => {
           loading: false,
           ...(info.context !== undefined ? { context: info.context } : {}),
           ...(info.defaultContext !== undefined ? { defaultContext: info.defaultContext } : {}),
+          ...(info.autoCompactAt !== undefined ? { autoCompactAt: info.autoCompactAt } : {}),
+          ...(info.usedTokens !== undefined ? { usedTokens: info.usedTokens } : {}),
           ...(info.modelID !== undefined ? { modelID: info.modelID } : {}),
         })
       } catch {
@@ -889,6 +895,96 @@ export default plugin.defineWindow((ctx) => {
         }
       } catch (cause) {
         Toast.Error("Session context not changed", errorText(cause))
+      } finally {
+        end(key)
+      }
+    })
+  }
+
+  function changeSessionAutoCompact(sessionId: string, fixedValue?: string): void {
+    const key = `session-auto-compact:${sessionId}`
+    if (isBusy(key)) return
+    task.spawn(async () => {
+      try {
+        let raw = fixedValue
+        if (raw === undefined) {
+          const state = sessionContexts.get(sessionId)
+          const answer = await Dialog.PromptAsync({
+            title: "Session auto-compact threshold",
+            body: "When this session reaches this many tokens, automatically queue a compaction without interrupting the AI. Enter 0 or leave empty to turn it off.",
+            ...(state?.autoCompactAt !== undefined ? { initial: String(state.autoCompactAt) } : {}),
+            placeholder: "e.g. 100000, 100k (0 = off)",
+            confirmLabel: "Save",
+          })
+          if (answer === null) return
+          raw = answer
+        }
+        const tokens = parseContextInput(raw ?? "")
+        if (tokens === null) {
+          Toast.Error("Setting not saved", "Enter a token count (e.g. 100000 or 100k), or 0 to turn it off.")
+          return
+        }
+        if (!begin(key)) return
+        const res = await callRpc<ActionResult & { readonly autoCompactAt?: number }>("setSessionAutoCompact", {
+          sessionID: sessionId,
+          tokens,
+        })
+        if (res?.ok) {
+          const state = sessionContexts.get(sessionId)
+          sessionContexts.set(sessionId, {
+            loading: state?.loading === true,
+            ...(state?.context !== undefined ? { context: state.context } : {}),
+            ...(state?.defaultContext !== undefined ? { defaultContext: state.defaultContext } : {}),
+            ...(state?.usedTokens !== undefined ? { usedTokens: state.usedTokens } : {}),
+            ...(state?.modelID !== undefined ? { modelID: state.modelID } : {}),
+            ...(res.autoCompactAt !== undefined ? { autoCompactAt: res.autoCompactAt } : {}),
+          })
+          Toast.Success("Auto-compact updated", res.message ?? "")
+          touch()
+        } else {
+          Toast.Error("Auto-compact not changed", res?.message ?? "Request failed.")
+        }
+      } catch (cause) {
+        Toast.Error("Auto-compact not changed", errorText(cause))
+      } finally {
+        end(key)
+      }
+    })
+  }
+
+  function changeRequestTimeout(): void {
+    const key = "request-timeout"
+    if (isBusy(key)) return
+    task.spawn(async () => {
+      try {
+        const answer = await Dialog.PromptAsync({
+          title: "Provider request timeout (seconds)",
+          body: "Whole-request timeout for managed providers (OpenCode settings.timeout). Default: 180 seconds. Providers with their own settings.timeout keep it.",
+          initial: String(requestTimeoutSeconds),
+          placeholder: "180",
+          confirmLabel: "Save",
+        })
+        if (answer === null) return
+        const trimmed = answer.trim()
+        const seconds = trimmed === "" ? 180 : Number(trimmed)
+        if (!Number.isInteger(seconds) || seconds < 5 || seconds > 86400) {
+          Toast.Error("Setting not saved", "Enter a whole number of seconds between 5 and 86400.")
+          return
+        }
+        if (!begin(key)) return
+        const res = await callSettingsRpc<
+          ActionResult & { readonly requestTimeoutSeconds?: number; readonly persisted?: boolean }
+        >("setRequestTimeout", { seconds })
+        if (res?.ok) {
+          requestTimeoutSeconds = res.requestTimeoutSeconds ?? seconds
+          cacheProviders()
+          Toast.Success("Request timeout saved", res.message ?? "")
+          touch()
+        } else {
+          Toast.Error("Setting not saved", res?.message ?? "Request failed.")
+        }
+      } catch (cause) {
+        Toast.Error("Setting not saved", errorText(cause))
       } finally {
         end(key)
       }
@@ -1019,6 +1115,7 @@ export default plugin.defineWindow((ctx) => {
     if (model.reasoning) meta.push("reasoning")
     const type = model.type ?? "chat"
     const badges: UiNode[] = []
+    if (model.source === "custom") badges.push(ui.badge({ text: "custom", variant: "neutral" }))
     if (type !== "chat") badges.push(ui.badge({ text: type, variant: "neutral" }))
     if (model.thinking) {
       badges.push(ui.badge({ text: `default think: ${thinkingText(model)}`, variant: "accent" }))
@@ -1183,9 +1280,16 @@ export default plugin.defineWindow((ctx) => {
             ? `${formatTokenCount(state.defaultContext)} tokens (model default)`
             : "Model default"
     const compactAt =
-      state?.context !== undefined
-        ? `Auto-compacts near ${formatTokenCount(Math.max(0, state.context - Math.max(Math.floor(state.context * 0.15), state.context >= 32000 ? 16000 : 0)))} tokens.`
-        : "OpenCode auto-compacts near the model's context limit."
+      state?.autoCompactAt !== undefined
+        ? `Auto-compact: queues at ${formatTokenCount(state.autoCompactAt)} tokens (does not interrupt the AI).`
+        : "Auto-compact: off (model default window compaction still applies)."
+    const used =
+      state?.usedTokens !== undefined
+        ? `Used: ${formatTokenCount(state.usedTokens)} tokens. ${state?.context !== undefined ? `Auto-compacts near ${formatTokenCount(Math.max(0, state.context - Math.max(Math.floor(state.context * 0.15), state.context >= 32000 ? 16000 : 0)))} tokens.` : ""}`
+        : state?.context !== undefined
+          ? `Auto-compacts near ${formatTokenCount(Math.max(0, state.context - Math.max(Math.floor(state.context * 0.15), state.context >= 32000 ? 16000 : 0)))} tokens.`
+          : "OpenCode auto-compacts near the model's context limit."
+    const savingAuto = isBusy(`session-auto-compact:${sessionId}`)
     return ui.frame(
       {
         key: `session-context-${sessionId}`,
@@ -1204,6 +1308,7 @@ export default plugin.defineWindow((ctx) => {
         ui.col({ grow: 1, gap: 2 }, [
           ui.text("Session context", { size: 12, weight: "semibold", color: "text-strong" }),
           ui.text(`Current: ${current}`, { size: 11, color: "text-weak", wrap: true }),
+          ui.text(used, { size: 11, color: "text-weaker", wrap: true }),
           ui.text(compactAt, { size: 11, color: "text-weaker", wrap: true }),
         ]),
         ui.row({ align: "center", gap: 6, wrap: true }, [
@@ -1225,7 +1330,61 @@ export default plugin.defineWindow((ctx) => {
                 }),
               ]
             : []),
+          ui.button({
+            text: savingAuto ? "Saving..." : state?.autoCompactAt !== undefined ? "Change auto-compact" : "Set auto-compact",
+            size: "small",
+            variant: "outline",
+            disabled: savingAuto || state?.loading === true,
+            onPress: view.Handler(() => changeSessionAutoCompact(sessionId)),
+          }),
+          ...(state?.autoCompactAt !== undefined
+            ? [
+                ui.button({
+                  text: "Off",
+                  size: "small",
+                  variant: "ghost",
+                  disabled: savingAuto,
+                  onPress: view.Handler(() => changeSessionAutoCompact(sessionId, "0")),
+                }),
+              ]
+            : []),
         ]),
+      ],
+    )
+  }
+
+  function requestTimeoutCard(view: View): UiNode {
+    const saving = isBusy("request-timeout")
+    return ui.frame(
+      {
+        key: "request-timeout-card",
+        direction: "row",
+        w: "full",
+        align: "center",
+        gap: 10,
+        px: 12,
+        py: 10,
+        fill: "surface-1",
+        border: "border-weak",
+        borderWidth: 1,
+        radius: 8,
+      },
+      [
+        ui.col({ grow: 1, gap: 2 }, [
+          ui.text("Provider request timeout", { size: 12, weight: "semibold", color: "text-strong" }),
+          ui.text(`Whole-request timeout for managed providers: ${requestTimeoutSeconds}s (OpenCode settings.timeout). Providers with their own settings.timeout keep it.`, {
+            size: 11,
+            color: "text-weak",
+            wrap: true,
+          }),
+        ]),
+        ui.button({
+          text: saving ? "Saving..." : `Change (${requestTimeoutSeconds}s)`,
+          size: "small",
+          variant: "outline",
+          disabled: saving,
+          onPress: view.Handler(() => changeRequestTimeout()),
+        }),
       ],
     )
   }
@@ -1267,6 +1426,7 @@ export default plugin.defineWindow((ctx) => {
     }
 
     const sessionCard = sessionId ? [sessionContextCard(view, sessionId)] : []
+    const timeoutCard = !sessionId ? [requestTimeoutCard(view)] : []
     const current = selected ? providers.find((provider) => provider.id === selected) : undefined
     if (loading) {
       body.push(ui.text("Loading providers...", { size: 12, color: "text-weak" }))
@@ -1299,6 +1459,7 @@ export default plugin.defineWindow((ctx) => {
     return ui.col({ w: "full", grow: 1, minH: 0, gap: 10, pad: 14, fill: "bg-base", scrollY: true }, [
       header,
       ...sessionCard,
+      ...timeoutCard,
       ui.divider(),
       ...body,
     ])
@@ -1309,7 +1470,7 @@ export default plugin.defineWindow((ctx) => {
     const contextState = sessionId ? sessionContexts.get(sessionId) : undefined
     return view.Memo(
       "providers-plus",
-      `${changed.Version()}:${loading}:${selected ?? ""}:${[...busyKeys].sort().join(",")}:${error}:${sessionId ?? ""}:${contextState?.loading === true ? 1 : 0}:${contextState?.context ?? ""}:${contextState?.defaultContext ?? ""}:${providers
+      `${changed.Version()}:${loading}:${selected ?? ""}:${[...busyKeys].sort().join(",")}:${error}:${requestTimeoutSeconds}:${sessionId ?? ""}:${contextState?.loading === true ? 1 : 0}:${contextState?.context ?? ""}:${contextState?.defaultContext ?? ""}:${contextState?.autoCompactAt ?? ""}:${contextState?.usedTokens ?? ""}:${providers
         .map((provider) => `${provider.id}:${provider.models}:${provider.autoRefresh === true}:${provider.pending === true}:${provider.lastError ?? ""}:${(provider.accounts ?? []).map((account) => `${account.id}:${account.label}:${account.active ? 1 : 0}`).join(",")}`)
         .join("|")}`,
       () => buildPanel(view, sessionId),

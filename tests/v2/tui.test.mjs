@@ -4,7 +4,7 @@ import fs from "node:fs/promises"
 import tui, { id as tuiID } from "../../packages/v2/dist/v2/tui.js"
 import { rpcApi } from "../../packages/v2/dist/v2/client.js"
 import { createProvidersModel, metadataLine, modelTypeBadge } from "../../packages/v2/dist/v2/providers-ui.js"
-import { runAddModel, runAddProvider } from "../../packages/v2/dist/v2/flows.js"
+import { runAddModel, runAddProvider, runSessionContext } from "../../packages/v2/dist/v2/flows.js"
 import { RPC_ID } from "../../packages/v2/dist/v2/rpc.js"
 import { assertNoSecret, until } from "./helpers.mjs"
 
@@ -90,6 +90,9 @@ function createContext({ prompts = [], confirms = [], selects = [], responses = 
           setModelLimit: method("setModelLimit"),
           getSessionContext: method("getSessionContext"),
           setSessionContext: method("setSessionContext"),
+          setSessionAutoCompact: method("setSessionAutoCompact"),
+          getSettings: method("getSettings"),
+          setRequestTimeout: method("setRequestTimeout"),
         }
       },
     },
@@ -292,7 +295,12 @@ test("add-model flow lists providers from status, calls addModel with explicit l
   assert.deepEqual(rpcCalls.map((c) => c.name), ["status", "addModel", "status"])
   assert.deepEqual(rpcCalls[0].input, {})
   assert.deepEqual(rpcCalls[0].options, { location: { directory: "/remote/project" } })
-  assert.deepEqual(rpcCalls[1].input, { providerID: "proxy", modelIDs: ["manual-1", "manual-2"], type: "chat" })
+  assert.deepEqual(rpcCalls[1].input, {
+    providerID: "proxy",
+    modelIDs: ["manual-1", "manual-2"],
+    type: "chat",
+    limit: { input: 128000, output: 4096 },
+  })
   assert.deepEqual(rpcCalls[1].options, { location: { directory: "/remote/project" } })
   assert.equal(toasts.at(-1).variant, "success")
   assert.match(toasts.at(-1).message, /Added 2 model\(s\)/)
@@ -347,7 +355,12 @@ test("add-model with a known provider skips the picker (fc_additionals detail fl
   const ok = await runAddModel(ctx, "proxy")
   assert.equal(ok, true)
   assert.deepEqual(calls.filter((c) => c.type === "rpc").map((c) => c.name), ["addModel", "status"], "no provider picker roundtrip")
-  assert.deepEqual(calls.find((c) => c.type === "rpc").input, { providerID: "proxy", modelIDs: ["manual-1", "manual-2"], type: "chat" })
+  assert.deepEqual(calls.find((c) => c.type === "rpc").input, {
+    providerID: "proxy",
+    modelIDs: ["manual-1", "manual-2"],
+    type: "chat",
+    limit: { input: 128000, output: 4096 },
+  })
 })
 
 test("add-model offers the OpenCode model types (chat default) and sends the selected type", async () => {
@@ -371,7 +384,12 @@ test("add-model offers the OpenCode model types (chat default) and sends the sel
   assert.match(typeSelect.title, /Model type/)
   assert.deepEqual(typeSelect.values, ["chat", "decision", "image", "video", "realtime", "embedding", "transcription"])
   const rpcCall = decision.calls.find((c) => c.type === "rpc")
-  assert.deepEqual(rpcCall.input, { providerID: "proxy", modelIDs: ["classifier-1"], type: "decision" })
+  assert.deepEqual(rpcCall.input, {
+    providerID: "proxy",
+    modelIDs: ["classifier-1"],
+    type: "decision",
+    limit: { input: 128000, output: 4096 },
+  })
   assert.equal(decision.toasts.at(-1).variant, "success")
 })
 
@@ -457,9 +475,10 @@ test("Providers+ metadata shows the model type and badges non-chat types", () =>
 
 test("fc_additionals lists providers (always with add-provider and refresh-all) and opens a detail view with all model IDs", async () => {
   const { model } = await createModel({ responses: { status: { providers: STATUS_PROVIDERS } } })
-  assert.deepEqual(model.rows().map((row) => row.kind), ["add-provider", "refresh-all", "provider", "provider", "session-context"])
+  assert.deepEqual(model.rows().map((row) => row.kind), ["add-provider", "refresh-all", "provider", "provider", "session-context", "request-timeout"])
   assert.equal(model.rows()[0].kind, "add-provider", "add-provider is always offered")
   assert.equal(model.rows()[1].kind, "refresh-all", "refresh-all lives in the dialog (legacy slash command removed)")
+  assert.equal(model.requestTimeoutSeconds(), 180, "request timeout defaults to 180s")
   assert.equal(model.providers().find((p) => p.id === "other").lastError, "HTTP 401")
 
   model.activate(2)
@@ -693,7 +712,12 @@ test("fc_additionals add-model flow closes the dialog, runs the wizard for the p
   assert.equal(env.model.selected(), "proxy")
   await env.model.addModels()
   const addModel = env.calls.find((c) => c.type === "rpc" && c.name === "addModel")
-  assert.deepEqual(addModel.input, { providerID: "proxy", modelIDs: ["m1", "m2"], type: "chat" })
+  assert.deepEqual(addModel.input, {
+    providerID: "proxy",
+    modelIDs: ["m1", "m2"],
+    type: "chat",
+    limit: { input: 128000, output: 4096 },
+  })
   assert.deepEqual(reopens, ["proxy"])
   assert.ok(env.clears >= 1, "dialog cleared before the wizard prompts")
 })
@@ -729,4 +753,59 @@ test("fc_additionals list refresh re-reads status without closing the dialog", a
   assert.equal(created.providers()[0].models, 1)
   await created.reload()
   assert.equal(created.providers()[0].models, 3)
+})
+
+test("fc_additionals request timeout row reads the setting and saves a new value", async () => {
+  const { model, calls, toasts } = await createModel({
+    prompts: ["60"],
+    responses: {
+      status: { providers: STATUS_PROVIDERS },
+      getSettings: { requestTimeoutSeconds: 120 },
+      setRequestTimeout: { ok: true, message: "Provider request timeout set to 60s.", requestTimeoutSeconds: 60, persisted: true },
+    },
+  })
+  assert.equal(model.requestTimeoutSeconds(), 120)
+  await model.changeRequestTimeout()
+  const call = calls.find((c) => c.type === "rpc" && c.name === "setRequestTimeout")
+  assert.deepEqual(call.input, { seconds: 60 })
+  assert.equal(model.requestTimeoutSeconds(), 60)
+  assert.equal(toasts.at(-1).variant, "success")
+})
+
+test("session context flow asks for both the context limit and the auto-compact threshold", async () => {
+  const env = createContext({
+    prompts: ["64000", "100000"],
+    responses: {
+      getSessionContext: {
+        sessionID: "ses_1",
+        providerID: "proxy",
+        modelID: "a",
+        defaultContext: 128000,
+        autoCompactAt: 50000,
+        usedTokens: 12000,
+      },
+      setSessionContext: {
+        ok: true,
+        message: "Session context limit set to 64k tokens.",
+        sessionID: "ses_1",
+        providerID: "proxy",
+        modelID: "a~ctx64000",
+        context: 64000,
+        defaultContext: 128000,
+      },
+      setSessionAutoCompact: {
+        ok: true,
+        message: "Session auto-compact set at 100k tokens.",
+        sessionID: "ses_1",
+        autoCompactAt: 100000,
+      },
+    },
+  })
+  const ok = await runSessionContext(env.ctx, "ses_1")
+  assert.equal(ok, true)
+  const rpcCalls = env.calls.filter((c) => c.type === "rpc")
+  assert.deepEqual(rpcCalls.map((c) => c.name), ["getSessionContext", "setSessionContext", "setSessionAutoCompact"])
+  assert.deepEqual(rpcCalls[1].input, { sessionID: "ses_1", context: 64000 })
+  assert.deepEqual(rpcCalls[2].input, { sessionID: "ses_1", tokens: 100000 })
+  assert.equal(env.toasts.at(-1).variant, "success")
 })

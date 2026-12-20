@@ -8,6 +8,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ## [Unreleased]
 
 ### Changed
+- **V2 package 1.6.0**: configurable provider request timeout (default 180s via `requestTimeoutSeconds` / `settings.timeout`), per-session auto-compact token threshold alongside the session context limit (queued without interrupting the active turn), failed refreshes keep previous model IDs until a successful refresh, custom models are protected from discovery refresh, add-model requires max input/output tokens with 128000/4096 defaults, and new custom models default to thinking off. See `packages/v2/CHANGELOG.md`.
 - **V2 package 1.5.5**: setting saves (auto refresh, default thinking, model limits) no longer queue behind discovery or waiting status calls during config-save plugin hot reloads; the next plugin generation reuses matching cached inventories instead of re-fetching endpoints, and the GUI retries saves interrupted by the reload. See `packages/v2/CHANGELOG.md`.
 - **V2 package 1.5.4**: fixed a stale models.dev cache write race and shipped the 1.5.3 GUI auto refresh/detail-view fixes. See `packages/v2/CHANGELOG.md`.
 - **V2 package 1.5.3**: auto refresh toggle and model setting edits update the Desktop GUI row in place without bouncing back to the provider list, preserve the open provider across config-save plugin hot reloads, and flip immediately in the TUI too. See `packages/v2/CHANGELOG.md`.
