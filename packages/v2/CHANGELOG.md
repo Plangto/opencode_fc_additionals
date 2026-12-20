@@ -5,6 +5,12 @@ All notable changes to `@plangto/opencode_fc_additionals_v2` are documented here
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [1.7.4] - 2026-12-21
+
+### Changed
+- **Auto-compact row:** the Context panel now shows only a slim **Auto-compact** row with a plain status (`Off` or `On · 100k tokens`) and Set/Change/Off buttons; removed the used-token note, extra descriptions and the `settingsList` card that interfered with OpenCode's own context window elements.
+- **Native compaction only:** reaching the auto-compact threshold queues OpenCode's own `session.compact` if the host provides it; if not, nothing is forced.
+
 ## [1.7.3] - 2026-12-21
 
 ### Fixed

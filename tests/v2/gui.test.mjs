@@ -436,7 +436,7 @@ test("GUI opencode_fc_additionals settings page holds the provider request timeo
   assert.equal(gui.toasts.at(-1).type, "success")
 })
 
-test("GUI auto-compact lives in OpenCode's Context panel as one native settings row (no context limit controls)", async () => {
+test("GUI auto-compact lives in OpenCode's Context panel as one slim row (status only, no limit controls)", async () => {
   const gui = await createGui({
     prompt: "50000",
     rpcResults: {
@@ -466,11 +466,9 @@ test("GUI auto-compact lives in OpenCode's Context panel as one native settings 
   await new Promise((resolve) => setTimeout(resolve, 15))
   const menu = slot.render(gui.view, { sessionId: "ses_1" })
   const menuTexts = gui.walk(menu, (entry) => entry.kind === "text").map((entry) => String(entry.props.text ?? ""))
-  const rows = gui.walk(menu, (entry) => entry.kind === "settingsRow")
-  assert.equal(rows.length, 1, "one compact settings row")
-  assert.equal(rows[0].props.id, "session-auto-compact")
-  assert.match(rows[0].props.title, /Auto-compact at 100k tokens/)
-  assert.match(rows[0].props.description, /Used 25k tokens/)
+  assert.equal(menuTexts.includes("Auto-compact"), true)
+  assert.equal(menuTexts.includes("On · 100k tokens"), true)
+  assert.equal(menuTexts.some((text) => /used|opencode still compacts|limit/i.test(text)), false, "no goofy description or used-token note")
   assert.equal(menuTexts.some((text) => /Set limit|Change limit|context limit/i.test(text)), false, "no context limit controls")
   assert.equal(gui.buttons().some((entry) => entry.props.text === "Set limit"), false)
   const changeButton = gui
@@ -482,8 +480,8 @@ test("GUI auto-compact lives in OpenCode's Context panel as one native settings 
   const call = gui.calls.find((entry) => entry.method === "setSessionAutoCompact")
   assert.deepEqual(call.input, { sessionID: "ses_1", tokens: 50000 })
   const updated = slot.render(gui.view, { sessionId: "ses_1" })
-  const updatedRows = gui.walk(updated, (entry) => entry.kind === "settingsRow")
-  assert.match(updatedRows[0].props.title, /Auto-compact at 50k tokens/)
+  const updatedTexts = gui.walk(updated, (entry) => entry.kind === "text").map((entry) => String(entry.props.text ?? ""))
+  assert.equal(updatedTexts.includes("On · 50k tokens"), true)
   assert.equal(gui.toasts.at(-1).type, "success")
 })
 

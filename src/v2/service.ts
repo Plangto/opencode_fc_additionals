@@ -2748,16 +2748,13 @@ export function createService(host: Host, options: PluginOptions, runtime: Servi
     if (used === undefined) return
     latestContextTokens.set(sessionID, used)
     if (used < threshold || autoCompactPending.has(sessionID)) return
-    const session = host.session
-    const compact = session?.compact
-    const command = session?.command
-    if (!compact && !command) return
+    const compact = host.session?.compact
+    if (!compact) return
     autoCompactPending.add(sessionID)
     void track(
       (async () => {
         try {
-          if (compact) await compact({ sessionID, delivery: "queue" })
-          else await command!({ sessionID, name: "compact", text: "", delivery: "queue" })
+          await compact({ sessionID, delivery: "queue" })
         } catch {
           autoCompactPending.delete(sessionID)
         }
@@ -3076,7 +3073,7 @@ export function createService(host: Host, options: PluginOptions, runtime: Servi
     const message =
       tokens === 0
         ? "Session auto-compact turned off."
-        : `Session auto-compact set at ${formatTokens(tokens)} tokens. A queued compaction is requested when the session reaches it, without interrupting the active turn.${persisted ? "" : " Applies to this OpenCode run."}`
+        : `Session auto-compact set at ${formatTokens(tokens)} tokens. OpenCode's own compact is queued when the session reaches it, without interrupting the active turn.${persisted ? "" : " Applies to this OpenCode run."}`
     return {
       ok: true,
       message,

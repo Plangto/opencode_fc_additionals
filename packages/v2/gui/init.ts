@@ -1408,22 +1408,13 @@ export default plugin.defineWindow((ctx) => {
     const state = sessionContexts.get(sessionId)
     const savingAuto = isBusy(`session-auto-compact:${sessionId}`)
     const threshold = state?.autoCompactAt
-    const used =
-      state?.usedTokens !== undefined
-        ? `Used ${formatTokenCount(state.usedTokens)} tokens. `
-        : ""
-    const description =
-      threshold !== undefined
-        ? `${used}Queues a compaction at ${formatTokenCount(threshold)} tokens without interrupting the AI.`
-        : `${used}Off. OpenCode still compacts near the model's context limit.`
-    return ui.settingsList({ key: `session-auto-compact-list-${sessionId}`, title: "Auto-compact" }, [
-      ui.settingsRow(
-        {
-          key: `session-auto-compact-row-${sessionId}`,
-          id: "session-auto-compact",
-          title: threshold !== undefined ? `Auto-compact at ${formatTokenCount(threshold)} tokens` : "Auto-compact",
-          description,
-        },
+    const status = threshold !== undefined ? `On · ${formatTokenCount(threshold)} tokens` : "Off"
+    return ui.col({ key: `session-auto-compact-${sessionId}`, w: "full", gap: 6, pt: 8 }, [
+      ui.row({ w: "full", align: "center", justify: "between", gap: 8, wrap: true }, [
+        ui.col({ grow: 1, gap: 1, minW: 0 }, [
+          ui.text("Auto-compact", { size: 12, weight: "semibold", color: "text-strong" }),
+          ui.text(status, { size: 11, color: "text-weak" }),
+        ]),
         ui.row({ align: "center", gap: 6, shrink: true }, [
           ui.button({
             text: savingAuto ? "Saving..." : threshold !== undefined ? "Change" : "Set",
@@ -1444,7 +1435,7 @@ export default plugin.defineWindow((ctx) => {
               ]
             : []),
         ]),
-      ),
+      ]),
     ])
   }
 
