@@ -5,7 +5,7 @@ All notable changes to `@plangto/opencode_fc_additionals_v2` are documented here
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
-## [Unreleased]
+## [1.4.1] - 2026-12-20
 
 ### Fixed
 - **Desktop GUI Providers+ list now scrolls:** the panel's root column takes the panel's bounded height (`grow: 1`, `minH: 0`) alongside `scrollY`, so long provider and model lists scroll inside the panel instead of overflowing and being clipped.
