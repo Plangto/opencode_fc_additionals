@@ -5,6 +5,15 @@ All notable changes to `@plangto/opencode_fc_additionals_v2` are documented here
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [1.7.11] - 2026-12-21
+
+### Fixed
+- **Saving auto-compact no longer compacts:** `setSessionAutoCompact` used to re-check usage immediately after saving, so clicking Save queued a compaction right away (even for thresholds far above the current usage). Compaction now only triggers on real session activity once the threshold is actually reached.
+- **Off really turns off in the GUI:** saving `0` or an empty value clears the remembered threshold in the header button (previously the old value stayed displayed).
+
+### Changed
+- **Cleaner prompts:** the auto-compact dialog note is now just "Leave empty to turn off." (GUI and TUI), and the save toast no longer carries the long "without interrupting the AI" explanation.
+
 ## [1.7.10] - 2026-12-21
 
 ### Changed

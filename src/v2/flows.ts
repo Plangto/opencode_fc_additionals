@@ -367,8 +367,8 @@ export async function runSessionContext(ctx: Context, sessionID?: string): Promi
   const autoCurrent = current.autoCompactAt !== undefined ? `${formatTokens(current.autoCompactAt)} tokens` : "off"
   const autoRaw = await ctx.ui.dialog.prompt({
     title: "Session auto-compact threshold",
-    description: `When this session reaches this many tokens, queue a compaction without interrupting the AI. Current: ${autoCurrent}. Enter 0 or leave empty to turn it off.`,
-    placeholder: "e.g. 100000, 180k (0 = off)",
+    description: `Current: ${autoCurrent}. Leave empty to turn off.`,
+    placeholder: "e.g. 100000 or 180k",
     ...(current.autoCompactAt !== undefined ? { value: String(current.autoCompactAt) } : {}),
   })
   if (autoRaw === undefined) {

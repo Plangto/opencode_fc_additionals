@@ -484,6 +484,40 @@ test("GUI auto-compact sits in OpenCode's session header beside context usage, n
   assert.equal(settingsRows.length, 0, "Auto-compact is not in Settings+")
 })
 
+test("GUI auto-compact turns off with empty input and clears the header status", async () => {
+  const gui = await createGui({
+    prompt: "",
+    rpcResults: {
+      getSessionContext: {
+        sessionID: "ses_1",
+        providerID: "proxy",
+        modelID: "a",
+        autoCompactAt: 100000,
+      },
+      setSessionAutoCompact: {
+        ok: true,
+        message: "Session auto-compact turned off.",
+        sessionID: "ses_1",
+      },
+    },
+  })
+  const slot = gui.slots.find((entry) => entry.at === "session.header")
+  assert.ok(slot)
+  slot.render(gui.view, { sessionId: "ses_1", active: true })
+  await new Promise((resolve) => setTimeout(resolve, 20))
+  const tree = slot.render(gui.view, { sessionId: "ses_1", active: true })
+  const button = gui.walk(tree, (entry) => entry.kind === "button")[0]
+  assert.equal(button.props.text, "Auto-compact · 100k")
+  button.props.onPress()
+  await new Promise((resolve) => setTimeout(resolve, 15))
+  const call = gui.calls.find((entry) => entry.method === "setSessionAutoCompact")
+  assert.deepEqual(call.input, { sessionID: "ses_1", tokens: 0 })
+  const updated = slot.render(gui.view, { sessionId: "ses_1", active: true })
+  const updatedButton = gui.walk(updated, (entry) => entry.kind === "button")[0]
+  assert.equal(updatedButton.props.text, "Auto-compact · Off", "off clears the remembered threshold")
+  assert.equal(gui.toasts.at(-1).type, "success")
+})
+
 test("GUI Providers+ has no thinking picker; model Settings shows real max input/output values without max context", async () => {
   const provider = {
     id: "proxy",

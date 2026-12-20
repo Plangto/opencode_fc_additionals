@@ -1439,6 +1439,13 @@ test("session auto-compact queues a non-interrupting compaction at the token thr
     assert.equal(host.session.compactCalls.length, 0)
     info = await handlers.getSessionContext({ sessionID: "ses_auto" })
     assert.equal(info.usedTokens, 95000)
+    assert.equal(set.message.includes("interrupting"), false)
+
+    // Saving a threshold never triggers compaction by itself, even when current usage is above it.
+    const lowered = await handlers.setSessionAutoCompact({ sessionID: "ses_auto", tokens: 90000 })
+    assert.equal(lowered.ok, true, lowered.message)
+    await settle()
+    assert.equal(host.session.compactCalls.length, 0, "saving must not queue compaction")
 
     // At/above threshold: one queued compaction, never duplicated while it is in flight.
     host.emit({ type: "session.step.ended", data: { sessionID: "ses_auto", tokens: { input: 90000, output: 5000, reasoning: 2000, cache: { read: 10000, write: 3000 } } } })
@@ -1454,7 +1461,7 @@ test("session auto-compact queues a non-interrupting compaction at the token thr
     await settle()
     info = await handlers.getSessionContext({ sessionID: "ses_auto" })
     assert.equal(info.usedTokens, 1000)
-    assert.equal(info.autoCompactAt, 100000)
+    assert.equal(info.autoCompactAt, 90000)
 
     // The experimental.step hook observes the same counter without an event stream.
     await host.session.hooks["experimental.step"]({ sessionID: "ses_auto", tokens: { input: 105000 } })

@@ -1048,9 +1048,9 @@ export default plugin.defineWindow((ctx) => {
           const state = sessionContexts.get(sessionId)
           const answer = await Dialog.PromptAsync({
             title: "Session auto-compact threshold",
-            body: "When this session reaches this many tokens, automatically queue a compaction without interrupting the AI. Enter 0 or leave empty to turn it off.",
+            body: "Leave empty to turn off.",
             ...(state?.autoCompactAt !== undefined ? { initial: String(state.autoCompactAt) } : {}),
-            placeholder: "e.g. 100000, 100k (0 = off)",
+            placeholder: "e.g. 100000 or 100k",
             confirmLabel: "Save",
           })
           if (answer === null) return
@@ -1058,7 +1058,7 @@ export default plugin.defineWindow((ctx) => {
         }
         const tokens = parseContextInput(raw ?? "")
         if (tokens === null) {
-          Toast.Error("Setting not saved", "Enter a token count (e.g. 100000 or 100k), or 0 to turn it off.")
+          Toast.Error("Setting not saved", "Enter a token count (e.g. 100000 or 100k), or leave empty to turn it off.")
           return
         }
         if (!begin(key)) return
@@ -1068,12 +1068,24 @@ export default plugin.defineWindow((ctx) => {
         })
         if (res?.ok) {
           const state = sessionContexts.get(sessionId)
-          sessionContexts.set(sessionId, {
-            ...(state ?? { loading: false }),
+          const next: {
+            loading: boolean
+            context?: number
+            defaultContext?: number
+            autoCompactAt?: number
+            usedTokens?: number
+            modelID?: string
+            thinkingPreferences?: readonly SessionThinkingPreference[]
+          } = {
             loading: state?.loading === true,
+            ...(state?.context !== undefined ? { context: state.context } : {}),
+            ...(state?.defaultContext !== undefined ? { defaultContext: state.defaultContext } : {}),
+            ...(state?.usedTokens !== undefined ? { usedTokens: state.usedTokens } : {}),
+            ...(state?.modelID !== undefined ? { modelID: state.modelID } : {}),
             ...(state?.thinkingPreferences !== undefined ? { thinkingPreferences: state.thinkingPreferences } : {}),
-            ...(res.autoCompactAt !== undefined ? { autoCompactAt: res.autoCompactAt } : {}),
-          })
+          }
+          if (res.autoCompactAt !== undefined) next.autoCompactAt = res.autoCompactAt
+          sessionContexts.set(sessionId, next)
           Toast.Success("Auto-compact updated", res.message ?? "")
           touch()
         } else {
@@ -1430,41 +1442,6 @@ export default plugin.defineWindow((ctx) => {
     }
   } catch {
     // RouteChanged is optional on older hosts.
-  }
-
-  function sessionAutoCompactControl(view: View, sessionId: string): UiNode {
-    const state = sessionContexts.get(sessionId)
-    const savingAuto = isBusy(`session-auto-compact:${sessionId}`)
-    const threshold = state?.autoCompactAt
-    const status = threshold !== undefined ? `On · ${formatTokenCount(threshold)} tokens` : "Off"
-    return ui.settingsRow(
-      {
-        key: `session-auto-compact-row-${sessionId}`,
-        id: "session-auto-compact",
-        title: "Auto-compact",
-        description: status,
-      },
-      ui.row({ align: "center", gap: 6, shrink: true }, [
-        ui.button({
-          text: savingAuto ? "Saving..." : threshold !== undefined ? "Change" : "Set",
-          size: "small",
-          variant: "outline",
-          disabled: savingAuto || state?.loading === true,
-          onPress: view.Handler(() => changeSessionAutoCompact(sessionId)),
-        }),
-        ...(threshold !== undefined
-          ? [
-              ui.button({
-                text: "Off",
-                size: "small",
-                variant: "ghost",
-                disabled: savingAuto,
-                onPress: view.Handler(() => changeSessionAutoCompact(sessionId, "0")),
-              }),
-            ]
-          : []),
-      ]),
-    )
   }
 
   function settingsPlusPage(view: View): UiNode {

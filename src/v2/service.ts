@@ -3085,11 +3085,10 @@ export function createService(host: Host, options: PluginOptions, runtime: Servi
     } catch {
       persisted = false
     }
-    if (tokens > 0) void handleSessionActivity({ sessionID }).catch(() => undefined)
     const message =
       tokens === 0
         ? "Session auto-compact turned off."
-        : `Session auto-compact set at ${formatTokens(tokens)} tokens. OpenCode's own compact is queued when the session reaches it, without interrupting the active turn.${persisted ? "" : " Applies to this OpenCode run."}`
+        : `Session auto-compact set at ${formatTokens(tokens)} tokens.${persisted ? "" : " Applies to this OpenCode run."}`
     return {
       ok: true,
       message,
