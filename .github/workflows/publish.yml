@@ -158,7 +158,9 @@ jobs:
         working-directory: ${{ runner.temp }}/release
         run: |
           echo "${SHA256}  ${TARBALL}" | sha256sum -c -
-          [ "${TARBALL}" = "${EXPECTED_NAME}-${VERSION}.tgz" ] || { echo "::error::${TARBALL} is not ${EXPECTED_NAME}-${VERSION}.tgz"; exit 1; }
+          expected_tarball="${EXPECTED_NAME#@}"
+          expected_tarball="${expected_tarball//\//-}-${VERSION}.tgz"
+          [ "${TARBALL}" = "${expected_tarball}" ] || { echo "::error::${TARBALL} is not ${expected_tarball}"; exit 1; }
           tar -xzOf "${TARBALL}" package/package.json \
             | node -e 'let s="";process.stdin.on("data",(d)=>{s+=d}).on("end",()=>{const p=JSON.parse(s);if(p.name!==process.env.EXPECTED_NAME||p.version!==process.env.VERSION){console.error("::error::tarball is "+p.name+"@"+p.version);process.exit(1)}})'
           case "${VERSION}" in *-*) want=next ;; *) want=latest ;; esac
@@ -261,7 +263,9 @@ jobs:
         working-directory: ${{ runner.temp }}/release
         run: |
           echo "${SHA256}  ${TARBALL}" | sha256sum -c -
-          [ "${TARBALL}" = "${EXPECTED_NAME}-${VERSION}.tgz" ] || { echo "::error::${TARBALL} is not ${EXPECTED_NAME}-${VERSION}.tgz"; exit 1; }
+          expected_tarball="${EXPECTED_NAME#@}"
+          expected_tarball="${expected_tarball//\//-}-${VERSION}.tgz"
+          [ "${TARBALL}" = "${expected_tarball}" ] || { echo "::error::${TARBALL} is not ${expected_tarball}"; exit 1; }
           tar -xzOf "${TARBALL}" package/package.json \
             | node -e 'let s="";process.stdin.on("data",(d)=>{s+=d}).on("end",()=>{const p=JSON.parse(s);if(p.name!==process.env.EXPECTED_NAME||p.version!==process.env.VERSION){console.error("::error::tarball is "+p.name+"@"+p.version);process.exit(1)}})'
           case "${VERSION}" in *-*) want=next ;; *) want=latest ;; esac

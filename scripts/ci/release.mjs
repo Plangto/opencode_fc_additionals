@@ -125,8 +125,13 @@ export function selectRelease(tag, { ref, manifests } = {}) {
     prerelease,
     dist_tag: prerelease ? "next" : "latest",
     environment: t.environment,
-    tarball: `${t.name}-${version}.tgz`,
+    tarball: packFilename(t.name, version),
   }
+}
+
+/** npm pack's flat filename for a package (scoped names drop `@` and replace `/` with `-`). */
+export function packFilename(name, version) {
+  return `${name.replace(/^@/, "").replaceAll("/", "-")}-${version}.tgz`
 }
 
 // A stable release moves `latest`; refuse to move it backwards (e.g. a late 2.1.x patch after 2.2.0).
@@ -286,16 +291,9 @@ export function pack(track, outDir, root = REPO_ROOT) {
   })
   const info = JSON.parse(out)
   const manifest = readManifest(track, root)
-  // npm writes scoped tarballs as `<dest>/@scope/name-version.tgz`; accept that or a flat file.
-  const expected = `${manifest.name}-${manifest.version}.tgz`
-  const base = `${manifest.name.split("/").pop()}-${manifest.version}.tgz`
-  const file = [
-    path.join(dest, expected),
-    path.join(dest, "@scope", base),
-    path.join(dest, manifest.name.split("/")[0], base),
-    path.join(dest, base),
-  ].find((p) => fs.existsSync(p))
-  if (info.length !== 1 || file === undefined) {
+  const expected = packFilename(manifest.name, manifest.version)
+  const file = path.join(dest, expected)
+  if (info.length !== 1 || info[0]?.filename !== expected || !fs.existsSync(file)) {
     throw new Error(`npm pack produced ${JSON.stringify(info.map((i) => i.filename))}, expected ${expected}`)
   }
   return file

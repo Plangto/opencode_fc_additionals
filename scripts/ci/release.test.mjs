@@ -144,12 +144,12 @@ test("selectRelease maps each tag prefix to exactly its own package", () => {
     prerelease: false,
     dist_tag: "latest",
     environment: "npm-release-v1",
-    tarball: "@plangto/opencode_fc_additionals-2.2.0.tgz",
+    tarball: "plangto-opencode_fc_additionals-2.2.0.tgz",
   })
   const v2 = selectRelease("v2-plugin-v0.1.0", { manifests: manifests() })
   assert.equal(v2.track, "v2")
   assert.equal(v2.dir, "packages/v2")
-  assert.equal(v2.name, "opencode-fc-additionals-v2")
+  assert.equal(v2.name, "@plangto/opencode_fc_additionals_v2")
   assert.equal(v2.environment, "npm-release-v2")
   assert.equal(v2.dist_tag, "latest")
 })
@@ -318,13 +318,14 @@ test("CLI select writes GITHUB_OUTPUT and fails closed with an annotation", () =
 const WORKFLOW = fileURLToPath(new URL("../../.github/workflows/publish.yml", import.meta.url))
 
 function publishStep(job) {
-  const lines = fs.readFileSync(WORKFLOW, "utf8").split("\n")
+  const lines = fs.readFileSync(WORKFLOW, "utf8").split(/\r?\n/)
   const start = lines.indexOf(`  ${job}:`)
   assert.ok(start > 0, `job ${job} not found`)
   let end = lines.findIndex((l, i) => i > start && /^ {2}\S/.test(l))
   if (end < 0) end = lines.length
   const body = lines.slice(start, end)
-  const name = /^ {6}EXPECTED_NAME: (\S+)$/m.exec(body.join("\n"))?.[1]
+  const nameMatch = /^ {6}EXPECTED_NAME: (?:"([^"]+)"|'([^']+)'|(\S+))\s*$/m.exec(body.join("\n"))
+  const name = nameMatch?.[1] ?? nameMatch?.[2] ?? nameMatch?.[3]
   const step = body.findIndex((l) => l.trim() === "- name: Publish the verified tarball")
   const run = body.findIndex((l, i) => i > step && l.trim() === "run: |")
   assert.ok(name && step > 0 && run > step, `publish step of ${job} not found`)
@@ -360,7 +361,7 @@ async function runPublishStep(job, { version, distTag = version.includes("-") ? 
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), "release-publish-"))
   const fake = registry ? null : await fakeRegistry({ [`/${name}`]: packument, [`/-/package/${name}/dist-tags`]: distTags })
   try {
-    const tarball = `${name}-${version}.tgz`
+    const tarball = `${name.replace(/^@/, "").replaceAll("/", "-")}-${version}.tgz`
     const data = fixtureTarball(name, version)
     fs.writeFileSync(path.join(dir, tarball), data)
     fs.mkdirSync(path.join(dir, "bin"))
