@@ -47,6 +47,8 @@ export const TRACKS = Object.freeze({
       /^LICENSE$/,
       /^CHANGELOG\.md$/,
       /^dist\/v2\/[A-Za-z0-9_-]+\.(js|d\.ts)$/,
+      /^gui\/plugin\.toml$/,
+      /^gui\/init\.ts$/,
     ],
     required: ["package.json", "README.md", "LICENSE", "CHANGELOG.md"],
     prodClosure: ["jsonc-parser"],
