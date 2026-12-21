@@ -1,7 +1,5 @@
 # OpenCode FC Additionals
 
-Used [Freebuff](https://freebuff.com/?ref=ref-5b2729c6-5b6e-4981-b0f8-9778f57b0878&via=rewards_link) for development.
-
 This plugin extends OpenCode with dynamic model discovery for OpenAI-compatible **and Anthropic-style** providers, enriched with metadata from [models.dev](https://models.dev).
 
 npm: [`@plangto/opencode_fc_additionals`](https://www.npmjs.com/package/@plangto/opencode_fc_additionals) (OpenCode V1) · [`@plangto/opencode_fc_additionals_v2`](https://www.npmjs.com/package/@plangto/opencode_fc_additionals_v2) (OpenCode V2)
@@ -265,4 +263,12 @@ CI and the tag-driven npm release process for both packages are described in [RE
 ## Credits
 
 This project is a continuation of [b3nw/opencode-dynamic-custom-providers](https://github.com/b3nw/opencode-dynamic-custom-providers) by [b3nw](https://github.com/b3nw), which this fork is based on.
+
+Used [Freebuff](https://freebuff.com/?ref=ref-5b2729c6-5b6e-4981-b0f8-9778f57b0878&via=rewards_link) for development.
+
+## Support
+
+If you want to support me, you can donate **TON/GRAM**:
+
+`UQAz9mcfJ5qlba97SPbrCw-Yt8OhhT58yG9PzARyu1Muz0jV`
 
