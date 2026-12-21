@@ -178,9 +178,19 @@ export default plugin.defineWindow((ctx) => {
   let errorStatusRetries = 0
   const EDIT_DIALOG_ID = "edit-provider"
   let editDialog: EditProviderDialogState | undefined
+  let editDialogReady = false
+  // Host text editors must be created once at setup, in fixed order, so the dialog fields
+  // stay bound to the same host editors across renders and hot reloads.
   let editIdEditor: TextEditor | undefined
   let editNameEditor: TextEditor | undefined
   let editUrlEditor: TextEditor | undefined
+  try {
+    editIdEditor = ctx.CreateEditor("")
+    editNameEditor = ctx.CreateEditor("")
+    editUrlEditor = ctx.CreateEditor("")
+  } catch {
+    // Host text editors are unavailable; Edit falls back to the prompt dialogs.
+  }
 
   function touch(): void {
     changed.Fire()
@@ -469,7 +479,6 @@ export default plugin.defineWindow((ctx) => {
   }
 
   function closeEditDialog(): void {
-    if (editDialog?.saving) return
     disposeEditDialog()
     try {
       Dialog.Close()
@@ -480,18 +489,18 @@ export default plugin.defineWindow((ctx) => {
   }
 
   function editDialogDismissed(): void {
-    if (editDialog?.saving) return
     disposeEditDialog()
     touch()
   }
 
   function openEditProvider(provider: ProviderStatus): void {
     if (editDialog?.saving) return
+    if (!editDialogReady || !editIdEditor || !editNameEditor || !editUrlEditor) {
+      editProviderPrompts(provider)
+      return
+    }
     disposeEditDialog()
     try {
-      editIdEditor = editIdEditor ?? ctx.CreateEditor(provider.id)
-      editNameEditor = editNameEditor ?? ctx.CreateEditor("")
-      editUrlEditor = editUrlEditor ?? ctx.CreateEditor(provider.baseURL)
       editIdEditor.SetText(provider.id)
       editNameEditor.SetText(provider.name ?? "")
       editUrlEditor.SetText(provider.baseURL)
@@ -523,12 +532,89 @@ export default plugin.defineWindow((ctx) => {
     )
     try {
       Dialog.Open(EDIT_DIALOG_ID, { providerID: provider.id })
+      editIdEditor.Focus()
     } catch (cause) {
       disposeEditDialog()
       Toast.Error("Edit provider", errorText(cause))
       return
     }
     touch()
+  }
+
+  /** Fallback when host text editors or custom dialogs are unavailable. */
+  function editProviderPrompts(provider: ProviderStatus): void {
+    task.spawn(async () => {
+      try {
+        const idRaw = await Dialog.PromptAsync({
+          title: `Edit provider — Provider ID (${provider.id})`,
+          body: "Alphanumeric, hyphens and underscores only. Changing the ID renames providers.<id> in your global OpenCode config.",
+          initial: provider.id,
+          placeholder: provider.id,
+          confirmLabel: "Next",
+        })
+        if (idRaw === null) return
+        const newProviderID = idRaw.trim() || provider.id
+
+        const nameRaw = await Dialog.PromptAsync({
+          title: `Edit provider — Display name (${provider.id})`,
+          body: "Optional. Leave empty to use the ID.",
+          initial: provider.name ?? "",
+          placeholder: provider.id,
+          confirmLabel: "Next",
+        })
+        if (nameRaw === null) return
+        const name = nameRaw.trim()
+
+        const urlRaw = await Dialog.PromptAsync({
+          title: `Edit provider — Base URL (${provider.id})`,
+          body: "API endpoint shared by all projects.",
+          initial: provider.baseURL,
+          placeholder: "https://api.example.com/v1",
+          confirmLabel: "Save",
+        })
+        if (urlRaw === null) return
+        const baseURL = urlRaw.trim()
+        if (!baseURL) {
+          Toast.Error("Provider not updated", "Base URL is required.")
+          return
+        }
+
+        const input: Record<string, unknown> = { providerID: provider.id }
+        if (newProviderID !== provider.id) input.newProviderID = newProviderID
+        if (name !== (provider.name ?? "")) input.name = name
+        if (baseURL !== provider.baseURL) input.baseURL = baseURL
+        if (Object.keys(input).length === 1) {
+          Toast.Info("Provider not changed", "Nothing to save.")
+          return
+        }
+        const res = await callRpc<ActionResult>("updateProvider", input)
+        if (res?.ok) {
+          const finalID = typeof res.providerID === "string" && res.providerID ? res.providerID : newProviderID
+          Toast.Success("Provider updated", res.message ?? `Provider '${finalID}' updated.`)
+          if (finalID !== provider.id) {
+            removedProviderIDs.add(provider.id)
+            autoRefreshDesired.delete(provider.id)
+            autoRefreshConfirmed.delete(provider.id)
+            providers = providers.map((entry) =>
+              entry.id === provider.id
+                ? {
+                    ...entry,
+                    id: finalID,
+                    ...(typeof input.name === "string" && input.name.length > 0 ? { name: input.name } : {}),
+                  }
+                : entry,
+            )
+            cacheProviders()
+          }
+          selectProvider(finalID)
+          await loadStatus()
+        } else {
+          Toast.Error("Provider not updated", res?.message ?? "Request failed.")
+        }
+      } catch (cause) {
+        Toast.Error("Provider not updated", errorText(cause))
+      }
+    })
   }
 
   async function saveEditProvider(state: EditProviderDialogState): Promise<void> {
@@ -618,6 +704,11 @@ export default plugin.defineWindow((ctx) => {
     const currentName = provider?.name ?? state.originalName
     const summary = currentName && currentName !== state.providerID ? `${state.providerID} (${currentName})` : state.providerID
     const saving = state.saving
+    const submit = (): void => {
+      task.spawn(async () => {
+        await saveEditProvider(state)
+      })
+    }
     return ui.col({ key: "edit-provider-dialog", w: "full", shrink: true, minH: 0 }, [
       ui.dialogHeader({
         key: "edit-provider-dialog-header",
@@ -630,14 +721,16 @@ export default plugin.defineWindow((ctx) => {
           "Provider ID",
           "Alphanumeric, hyphens and underscores only. Changing it renames the provider.",
           state.idEditor,
-          { mono: true, placeholder: state.providerID },
+          { mono: true, placeholder: state.providerID, onSubmit: submit },
         ),
         editProviderField("name", "Display name", "Optional. Leave empty to use the ID.", state.nameEditor, {
           placeholder: state.providerID,
+          onSubmit: submit,
         }),
         editProviderField("base-url", "Base URL", "API endpoint shared by all projects.", state.urlEditor, {
           mono: true,
           placeholder: "https://api.example.com/v1",
+          onSubmit: submit,
         }),
         ...(state.error
           ? [
@@ -663,8 +756,7 @@ export default plugin.defineWindow((ctx) => {
           text: "Cancel",
           size: "small",
           variant: "neutral",
-          disabled: saving,
-          onPress: view.Handler(() => closeEditDialog()),
+          onPress: () => closeEditDialog(),
         }),
         ui.button({
           key: "edit-provider-save",
@@ -672,21 +764,10 @@ export default plugin.defineWindow((ctx) => {
           size: "small",
           variant: "primary",
           disabled: saving,
-          onPress: view.Handler(() => {
-            task.spawn(async () => {
-              await saveEditProvider(state)
-            })
-          }),
+          onPress: submit,
         }),
       ]),
     ])
-  }
-
-  function editDialogVersion(): string {
-    const state = editDialog
-    if (!state) return `${changed.Version()}:closed`
-    const provider = providers.find((entry) => entry.id === state.providerID)
-    return `${changed.Version()}:${state.providerID}:${state.saving ? 1 : 0}:${state.error}:${provider?.name ?? ""}:${provider?.baseURL ?? ""}`
   }
 
   function addModelsFlow(provider: ProviderStatus, sessionId?: string): void {
@@ -1967,17 +2048,15 @@ export default plugin.defineWindow((ctx) => {
   }
 
   register("dialog edit-provider", () => {
-    if (typeof ctx.AddDialog !== "function") return
+    if (typeof ctx.AddDialog !== "function" || !editIdEditor || !editNameEditor || !editUrlEditor) return
     ctx.AddDialog({
       id: EDIT_DIALOG_ID,
       title: "Edit provider",
       size: "normal",
-      render: (view: View) =>
-        safeNode("Edit provider", () =>
-          view.Memo("edit-provider-dialog", editDialogVersion(), () => (editDialog ? editProviderDialog(view) : null)),
-        ),
+      render: (view: View) => safeNode("Edit provider", () => editProviderDialog(view)),
       onDismiss: () => editDialogDismissed(),
     })
+    editDialogReady = true
   })
 
   register("command open", () =>
