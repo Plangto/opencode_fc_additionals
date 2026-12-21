@@ -532,7 +532,6 @@ export default plugin.defineWindow((ctx) => {
     )
     try {
       Dialog.Open(EDIT_DIALOG_ID, { providerID: provider.id })
-      editIdEditor.Focus()
     } catch (cause) {
       disposeEditDialog()
       Toast.Error("Edit provider", errorText(cause))
@@ -690,13 +689,14 @@ export default plugin.defineWindow((ctx) => {
     editor: TextEditor,
     props: Record<string, unknown> = {},
   ): UiNode {
-    return ui.col({ key: `edit-${key}-group`, w: "full", gap: 4 }, [
-      ui.text(label, { size: 12, weight: "semibold", color: "text-strong" }),
-      ui.field({ key: `edit-${key}`, editor, w: "full", label, ...props }),
+    return ui.col({ key: `edit-${key}-group`, w: "full", gap: 8 }, [
+      ui.text(label, { size: 13, weight: "medium", lineHeight: 16, color: "text-chrome" }),
+      ui.field({ key: `edit-${key}`, editor, size: "large", w: "full", ...props }),
       ui.text(hint, { size: 11, color: "text-weak", wrap: true }),
     ])
   }
 
+  // Same structure as the official Desktop form dialog: title row, divider, body, footer.
   function editProviderDialog(view: View): UiNode | null {
     const state = editDialog
     if (!state) return null
@@ -709,60 +709,64 @@ export default plugin.defineWindow((ctx) => {
         await saveEditProvider(state)
       })
     }
-    return ui.col({ key: "edit-provider-dialog", w: "full", shrink: true, minH: 0 }, [
-      ui.dialogHeader({
-        key: "edit-provider-dialog-header",
-        title: `Edit provider — ${state.providerID}`,
-        description: `Editing ${summary}. Changes save to your global OpenCode config.`,
-      }),
-      ui.col({ key: "edit-provider-dialog-body", w: "full", px: 16, pt: 4, gap: 12, shrink: true, minH: 0 }, [
+    return ui.col({ key: "edit-provider-dialog", w: "full" }, [
+      ui.row({ key: "edit-provider-dialog-title", w: "full", pad: 16, align: "center" }, [
+        ui.text(`Edit provider — ${state.providerID}`, {
+          size: 13,
+          weight: "medium",
+          lineHeight: 16,
+          tracking: -0.04,
+          color: "text-chrome",
+        }),
+      ]),
+      ui.box({ w: "full", h: 1, opacity: 0.5, fill: "border-strong" }),
+      ui.col({ key: "edit-provider-dialog-body", w: "full", px: 16, pt: 16, pb: 8, gap: 16 }, [
+        ui.text(`Editing ${summary}. Changes save to your global OpenCode config.`, {
+          size: 13,
+          weight: "regular",
+          lineHeight: 20,
+          wrap: true,
+          color: "text-muted",
+        }),
         editProviderField(
           "id",
           "Provider ID",
           "Alphanumeric, hyphens and underscores only. Changing it renames the provider.",
           state.idEditor,
-          { mono: true, placeholder: state.providerID, onSubmit: submit },
+          { placeholder: state.providerID, mono: true },
         ),
         editProviderField("name", "Display name", "Optional. Leave empty to use the ID.", state.nameEditor, {
           placeholder: state.providerID,
-          onSubmit: submit,
         }),
         editProviderField("base-url", "Base URL", "API endpoint shared by all projects.", state.urlEditor, {
           mono: true,
           placeholder: "https://api.example.com/v1",
-          onSubmit: submit,
         }),
         ...(state.error
           ? [
-              ui.frame(
-                {
-                  key: "edit-provider-dialog-error",
-                  w: "full",
-                  px: 10,
-                  py: 8,
-                  fill: "status-danger-bg",
-                  border: "status-danger",
-                  borderWidth: 1,
-                  radius: 6,
-                },
-                [ui.text(state.error, { size: 12, color: "status-danger", wrap: true })],
-              ),
+              ui.text(state.error, {
+                key: "edit-provider-dialog-error",
+                size: 11,
+                lineHeight: 16,
+                wrap: true,
+                color: "status-danger",
+                role: "status",
+              }),
             ]
           : []),
       ]),
-      ui.row({ key: "edit-provider-dialog-footer", w: "full", pad: 16, gap: 8, justify: "end", align: "center" }, [
+      ui.row({ key: "edit-provider-dialog-footer", w: "full", pad: 16, gap: 8 }, [
+        ui.spacer(),
         ui.button({
           key: "edit-provider-cancel",
           text: "Cancel",
-          size: "small",
           variant: "neutral",
           onPress: () => closeEditDialog(),
         }),
         ui.button({
           key: "edit-provider-save",
           text: saving ? "Saving..." : "Save",
-          size: "small",
-          variant: "primary",
+          variant: "contrast",
           disabled: saving,
           onPress: submit,
         }),
@@ -1710,6 +1714,13 @@ export default plugin.defineWindow((ctx) => {
           onPress: view.Handler(() => openEditProvider(provider)),
         }),
         ui.button({
+          text: "Edit (prompts)",
+          size: "small",
+          variant: "ghost",
+          disabled: isEditingProvider(provider.id),
+          onPress: view.Handler(() => editProviderPrompts(provider)),
+        }),
+        ui.button({
           text: refreshLabel,
           size: "small",
           variant: "outline",
@@ -2053,7 +2064,14 @@ export default plugin.defineWindow((ctx) => {
       id: EDIT_DIALOG_ID,
       title: "Edit provider",
       size: "normal",
-      render: (view: View) => safeNode("Edit provider", () => editProviderDialog(view)),
+      render: (view: View) =>
+        safeNode("Edit provider", () =>
+          view.Memo(
+            "edit-provider-dialog",
+            `${changed.Version()}|${editIdEditor?.Version() ?? 0}|${editNameEditor?.Version() ?? 0}|${editUrlEditor?.Version() ?? 0}|${editDialog?.saving === true ? 1 : 0}|${editDialog?.error ?? ""}`,
+            () => editProviderDialog(view),
+          ),
+        ),
       onDismiss: () => editDialogDismissed(),
     })
     editDialogReady = true

@@ -37,6 +37,7 @@ function makeUi() {
           if (name === "dialogHeader") return node("dialogHeader", args[0] ?? {})
           if (name === "settingsList") return node("settingsList", args[0] ?? {}, Array.isArray(args[1]) ? args[1] : [])
           if (name === "settingsRow") return node("settingsRow", args[0] ?? {}, args[1] ? [args[1]] : [])
+          if (name === "box") return node("box", args[0] ?? {}, Array.isArray(args[1]) ? args[1] : [])
           if (name === "col" || name === "row" || name === "frame") {
             return node(String(name), args[0] ?? {}, Array.isArray(args[1]) ? args[1] : [])
           }
@@ -637,16 +638,14 @@ test("GUI Edit provider opens a modal that shows the provider and saves ID, name
   assert.equal(open.id, "edit-provider")
   assert.deepEqual(open.data, { providerID: "proxy" })
   const tree = gui.dialogTree()
-  const header = gui.walk(tree, (entry) => entry.kind === "dialogHeader")[0]
-  assert.ok(header, "modal has its own header")
-  assert.equal(header.props.title, "Edit provider — proxy")
-  assert.equal(header.props.description.includes("proxy (My Proxy)"), true, "modal says which provider is edited")
+  const texts = gui.walk(tree, (entry) => entry.kind === "text").map((entry) => String(entry.props.text ?? ""))
+  assert.equal(texts.some((text) => text === "Edit provider — proxy"), true, "modal has its own header")
+  assert.equal(texts.some((text) => text.includes("proxy (My Proxy)")), true, "modal says which provider is edited")
+  for (const label of ["Provider ID", "Display name", "Base URL"]) {
+    assert.equal(texts.includes(label), true, `modal shows the ${label} label`)
+  }
   const fields = gui.walk(tree, (entry) => entry.kind === "field")
   assert.equal(fields.length, 3, "modal shows ID, name and base URL fields at once")
-  assert.deepEqual(
-    fields.map((entry) => entry.props.label),
-    ["Provider ID", "Display name", "Base URL"],
-  )
   assert.deepEqual(
     fields.map((entry) => entry.props.editor.Text()),
     ["proxy", "My Proxy", "https://api.example.com/v1"],

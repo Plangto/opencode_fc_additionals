@@ -5,6 +5,11 @@ All notable changes to `@plangto/opencode_fc_additionals_v2` are documented here
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [1.7.19] - 2026-12-22
+
+### Fixed
+- **Edit provider modal:** layout and controls now match the official OpenCode Desktop form dialog: plain title row, divider, body, spacer footer, large fields, plain button handlers and host-managed auto-focus of the first field. Removed the forced `Focus()` call after open. Added an explicit **Edit (prompts)** button on the provider detail page as a fallback that uses the native prompt dialogs.
+
 ## [1.7.18] - 2026-12-22
 
 ### Fixed
