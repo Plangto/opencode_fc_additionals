@@ -473,6 +473,11 @@ test("GUI auto-compact sits above the composer (composer.before), not the header
   const button = gui.walk(tree, (entry) => entry.kind === "button")[0]
   assert.ok(button)
   assert.equal(button.props.text, "Auto-compact · 100k")
+  const pill = gui.walk(tree, (entry) => entry.kind === "row" && entry.props.radius === 999)[0]
+  assert.ok(pill, "button sits in a rounded pill with its own background")
+  assert.equal(pill.props.fill, "surface-2")
+  assert.notEqual(pill.props.w, "full", "pill is content-sized and does not cover the row")
+  assert.equal(gui.walk(tree, (entry) => entry.props?.w === "full").length, 0, "no full-width backdrop")
   button.props.onPress()
   await new Promise((resolve) => setTimeout(resolve, 15))
   const call = gui.calls.find((entry) => entry.method === "setSessionAutoCompact")

@@ -5,6 +5,12 @@ All notable changes to `@plangto/opencode_fc_additionals_v2` are documented here
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [1.7.13] - 2026-12-21
+
+### Changed
+- **Auto-compact pill:** the button above the writing box now sits in a small rounded pill with its own background (`surface-2` fill, thin border); the label is muted while Off.
+- **Non-blocking:** the slot is content-sized (no full-width row or backdrop), so it no longer covers the text behind its row.
+
 ## [1.7.12] - 2026-12-21
 
 ### Changed
