@@ -123,11 +123,35 @@ interface EditAccountDialogState {
   readonly originalLabel: string
   readonly labelEditor: TextEditor
   readonly keyEditor: TextEditor
+  readonly maskEditor: TextEditor
   readonly connections: TextEditorConnection[]
   originalKey?: string
   keyShown: boolean
   loadingKey: boolean
-  keyLoadError: string
+  saving: boolean
+  error: string
+}
+
+interface AddAccountDialogState {
+  readonly providerID: string
+  readonly labelEditor: TextEditor
+  readonly keyEditor: TextEditor
+  readonly maskEditor: TextEditor
+  readonly connections: TextEditorConnection[]
+  keyShown: boolean
+  saving: boolean
+  error: string
+}
+
+interface AddProviderDialogState {
+  readonly idEditor: TextEditor
+  readonly nameEditor: TextEditor
+  readonly urlEditor: TextEditor
+  readonly keyEditor: TextEditor
+  readonly maskEditor: TextEditor
+  readonly connections: TextEditorConnection[]
+  keyShown: boolean
+  apiStyle: "openai" | "anthropic"
   saving: boolean
   error: string
 }
@@ -211,11 +235,43 @@ export default plugin.defineWindow((ctx) => {
   let accountDialogReady = false
   let accountLabelEditor: TextEditor | undefined
   let accountKeyEditor: TextEditor | undefined
+  let accountMaskEditor: TextEditor | undefined
   try {
     accountLabelEditor = ctx.CreateEditor("")
     accountKeyEditor = ctx.CreateEditor("")
+    accountMaskEditor = ctx.CreateEditor("")
   } catch {
     // Host text editors are unavailable; account Edit falls back to prompts.
+  }
+  const ADD_ACCOUNT_DIALOG_ID = "add-account"
+  let addAccountDialog: AddAccountDialogState | undefined
+  let addAccountDialogReady = false
+  let addAccountLabelEditor: TextEditor | undefined
+  let addAccountKeyEditor: TextEditor | undefined
+  let addAccountMaskEditor: TextEditor | undefined
+  try {
+    addAccountLabelEditor = ctx.CreateEditor("")
+    addAccountKeyEditor = ctx.CreateEditor("")
+    addAccountMaskEditor = ctx.CreateEditor("")
+  } catch {
+    // Host text editors are unavailable; Add account falls back to prompts.
+  }
+  const ADD_PROVIDER_DIALOG_ID = "add-provider"
+  let addProviderDialog: AddProviderDialogState | undefined
+  let addProviderDialogReady = false
+  let addProviderIdEditor: TextEditor | undefined
+  let addProviderNameEditor: TextEditor | undefined
+  let addProviderUrlEditor: TextEditor | undefined
+  let addProviderKeyEditor: TextEditor | undefined
+  let addProviderMaskEditor: TextEditor | undefined
+  try {
+    addProviderIdEditor = ctx.CreateEditor("")
+    addProviderNameEditor = ctx.CreateEditor("")
+    addProviderUrlEditor = ctx.CreateEditor("")
+    addProviderKeyEditor = ctx.CreateEditor("")
+    addProviderMaskEditor = ctx.CreateEditor("")
+  } catch {
+    // Host text editors are unavailable; Add provider falls back to prompts.
   }
 
   function touch(): void {
@@ -417,6 +473,11 @@ export default plugin.defineWindow((ctx) => {
   }
 
   function addProviderFlow(): void {
+    openAddProvider()
+  }
+
+  /** Fallback when host text editors or custom dialogs are unavailable. */
+  function addProviderPrompts(): void {
     if (isBusy("add-provider")) return
     task.spawn(async () => {
       try {
@@ -553,7 +614,7 @@ export default plugin.defineWindow((ctx) => {
 
   function openEditAccount(provider: ProviderStatus, account: ProviderAccount): void {
     if (accountDialog?.saving) return
-    if (!accountDialogReady || !accountLabelEditor || !accountKeyEditor) {
+    if (!accountDialogReady || !accountLabelEditor || !accountKeyEditor || !accountMaskEditor) {
       editAccountPrompts(provider, account)
       return
     }
@@ -561,6 +622,7 @@ export default plugin.defineWindow((ctx) => {
     try {
       accountLabelEditor.SetText(account.label)
       accountKeyEditor.SetText("")
+      accountMaskEditor.SetText("")
     } catch (cause) {
       Toast.Error("Edit account", errorText(cause))
       return
@@ -571,10 +633,10 @@ export default plugin.defineWindow((ctx) => {
       originalLabel: account.label,
       labelEditor: accountLabelEditor,
       keyEditor: accountKeyEditor,
+      maskEditor: accountMaskEditor,
       connections: [],
       keyShown: false,
       loadingKey: true,
-      keyLoadError: "",
       saving: false,
       error: "",
     }
@@ -610,14 +672,17 @@ export default plugin.defineWindow((ctx) => {
       if (accountDialog !== state) return
       if (res?.ok && typeof res.apiKey === "string" && res.apiKey.length > 0) {
         state.originalKey = res.apiKey
-        state.keyLoadError = ""
-        if (!state.keyEditor.Text()) state.keyEditor.SetText(res.apiKey)
+        state.error = ""
+        if (!state.keyEditor.Text()) {
+          state.keyEditor.SetText(res.apiKey)
+          state.maskEditor.SetText("•".repeat(res.apiKey.length))
+        }
       } else {
-        state.keyLoadError = res?.message ?? "Could not read the current API key. Enter a new key to replace it."
+        state.error = res?.message ?? "Could not read the current API key. Enter a new key to replace it."
       }
     } catch (cause) {
       if (accountDialog !== state) return
-      state.keyLoadError = `Could not read the current API key: ${errorText(cause)}`
+      state.error = `Could not read the current API key: ${errorText(cause)}`
     } finally {
       if (accountDialog === state) {
         state.loadingKey = false
@@ -629,6 +694,10 @@ export default plugin.defineWindow((ctx) => {
   function toggleAccountKey(state: EditAccountDialogState): void {
     if (accountDialog !== state || state.loadingKey) return
     state.keyShown = !state.keyShown
+    if (!state.keyShown) {
+      const length = state.keyEditor.Text().length
+      state.maskEditor.SetText(length > 0 ? "•".repeat(length) : "")
+    }
     touch()
   }
 
@@ -897,7 +966,7 @@ export default plugin.defineWindow((ctx) => {
       ]),
       ui.box({ w: "full", h: 1, opacity: 0.5, fill: "border-strong" }),
       ui.col({ key: "edit-account-dialog-body", w: "full", px: 16, pt: 16, pb: 8, gap: 16 }, [
-        ui.text(`Editing account '${state.originalLabel}' for ${summary}. Use the eye button to show or hide the current API key.`, {
+        ui.text(`Editing account '${state.originalLabel}' for ${summary}. Use the eye icon to show or hide the current API key.`, {
           size: 13,
           weight: "regular",
           lineHeight: 20,
@@ -911,7 +980,17 @@ export default plugin.defineWindow((ctx) => {
           state.labelEditor,
           { placeholder: state.originalLabel },
         ),
-        accountKeyField(state, saving, view),
+        apiKeyField(view, {
+          keyPrefix: "edit-account-key",
+          label: "API key",
+          keyEditor: state.keyEditor,
+          maskEditor: state.maskEditor,
+          keyShown: state.keyShown,
+          loading: state.loadingKey,
+          saving,
+          onToggle: () => toggleAccountKey(state),
+          placeholder: "Enter API key",
+        }),
         ...(state.error
           ? [
               ui.text(state.error, {
@@ -944,47 +1023,527 @@ export default plugin.defineWindow((ctx) => {
     ])
   }
 
-  function accountKeyField(state: EditAccountDialogState, saving: boolean, view: View): UiNode {
-    const loading = state.loadingKey
-    const hasKey = state.keyEditor.Text().length > 0
-    const hint = loading
-      ? "Loading the current API key..."
-      : state.keyLoadError
-        ? `${state.keyLoadError} Enter a new key to replace it, or leave it empty to keep the current key.`
-        : "The current key is hidden as dots. Use the eye button to show or hide it. Change the key to replace it."
-    return ui.col({ key: "edit-account-key-group", w: "full", gap: 8 }, [
-      ui.text("API key", { size: 13, weight: "medium", lineHeight: 16, color: "text-chrome" }),
-      ui.box({ key: "edit-account-key-shell", w: "full", h: 32 }, [
+  function apiKeyField(
+    view: View,
+    options: {
+      readonly keyPrefix: string
+      readonly label: string
+      readonly keyEditor: TextEditor
+      readonly maskEditor: TextEditor
+      readonly keyShown: boolean
+      readonly loading?: boolean
+      readonly saving: boolean
+      readonly onToggle: () => void
+      readonly placeholder: string
+    },
+  ): UiNode {
+    const loading = options.loading === true
+    return ui.col({ key: `${options.keyPrefix}-group`, w: "full", gap: 8 }, [
+      ui.text(options.label, { size: 13, weight: "medium", lineHeight: 16, color: "text-chrome" }),
+      ui.box({ key: `${options.keyPrefix}-shell`, w: "full", h: 32 }, [
         ui.field({
-          key: "edit-account-key",
-          editor: state.keyEditor,
+          key: `${options.keyPrefix}-${options.keyShown ? "shown" : "hidden"}`,
+          editor: options.keyShown ? options.keyEditor : options.maskEditor,
           size: "large",
           w: "full",
           pr: 36,
           mono: true,
-          secure: !state.keyShown,
-          disabled: loading || saving,
-          placeholder: loading ? "Loading current key..." : "Enter API key",
+          readOnly: !options.keyShown,
+          disabled: loading || options.saving,
+          placeholder: loading ? "Loading current key..." : options.keyShown ? options.placeholder : "",
         }),
         ui.iconButton({
-          key: "edit-account-key-eye",
-          icon: "eye",
-          label: state.keyShown ? "Hide API key" : "Show API key",
-          help: state.keyShown ? "Hide API key" : "Show API key",
+          key: `${options.keyPrefix}-eye`,
+          icon: options.keyShown ? "outline-eye-slash" : "outline-eye",
+          label: options.keyShown ? "Hide API key" : "Show API key",
+          help: options.keyShown ? "Hide API key" : "Show API key",
           variant: "ghost",
           size: "small",
-          color: state.keyShown ? "icon-strong" : "icon-weak",
+          color: "icon-strong",
           pin: { right: 4, top: 4 },
           raise: true,
-          disabled: loading || saving || !hasKey,
-          onPress: view.Handler(() => toggleAccountKey(state)),
+          disabled: loading || options.saving,
+          onPress: view.Handler(options.onToggle),
         }),
       ]),
-      ui.text(hint, {
-        size: 11,
-        color: state.keyLoadError ? "status-danger" : "text-weak",
-        wrap: true,
-      }),
+    ])
+  }
+
+  function disposeAddAccountDialog(): void {
+    const state = addAccountDialog
+    if (!state) return
+    for (const connection of state.connections) {
+      try {
+        connection.Disconnect()
+      } catch {
+        // The editor signal is already gone after a hot reload.
+      }
+    }
+    addAccountDialog = undefined
+  }
+
+  function closeAddAccountDialog(): void {
+    disposeAddAccountDialog()
+    try {
+      Dialog.Close()
+    } catch {
+      // The dialog may already be closed.
+    }
+    touch()
+  }
+
+  function addAccountDialogDismissed(): void {
+    disposeAddAccountDialog()
+    touch()
+  }
+
+  function openAddAccount(provider: ProviderStatus): void {
+    if (addAccountDialog?.saving) return
+    if (!addAccountDialogReady || !addAccountLabelEditor || !addAccountKeyEditor || !addAccountMaskEditor) {
+      addAccountPrompts(provider)
+      return
+    }
+    disposeAddAccountDialog()
+    try {
+      addAccountLabelEditor.SetText("")
+      addAccountKeyEditor.SetText("")
+      addAccountMaskEditor.SetText("")
+    } catch (cause) {
+      Toast.Error("Add account", errorText(cause))
+      return
+    }
+    const state: AddAccountDialogState = {
+      providerID: provider.id,
+      labelEditor: addAccountLabelEditor,
+      keyEditor: addAccountKeyEditor,
+      maskEditor: addAccountMaskEditor,
+      connections: [],
+      keyShown: true,
+      saving: false,
+      error: "",
+    }
+    addAccountDialog = state
+    const submit = (): void => {
+      task.spawn(async () => {
+        await saveAddAccount(state)
+      })
+    }
+    state.connections.push(
+      state.labelEditor.Submitted.Connect(submit),
+      state.keyEditor.Submitted.Connect(submit),
+    )
+    try {
+      Dialog.Open(ADD_ACCOUNT_DIALOG_ID, { providerID: provider.id })
+    } catch (cause) {
+      disposeAddAccountDialog()
+      Toast.Error("Add account", errorText(cause))
+      return
+    }
+    touch()
+  }
+
+  function toggleAddAccountKey(state: AddAccountDialogState): void {
+    if (addAccountDialog !== state) return
+    state.keyShown = !state.keyShown
+    if (!state.keyShown) {
+      const length = state.keyEditor.Text().length
+      state.maskEditor.SetText(length > 0 ? "•".repeat(length) : "")
+    }
+    touch()
+  }
+
+  async function saveAddAccount(state: AddAccountDialogState): Promise<void> {
+    if (addAccountDialog !== state || state.saving) return
+    const label = state.labelEditor.Text().trim()
+    const apiKey = state.keyEditor.Text().trim()
+    if (!label) {
+      state.error = "Account name is required."
+      touch()
+      return
+    }
+    if (label.length > 64) {
+      state.error = "Account name must be 64 characters or fewer."
+      touch()
+      return
+    }
+    if (!apiKey) {
+      state.error = "API key is required."
+      touch()
+      return
+    }
+    state.saving = true
+    state.error = ""
+    touch()
+    try {
+      const res = await callRpc<ActionResult>("addAccount", {
+        providerID: state.providerID,
+        label,
+        apiKey,
+      })
+      if (res?.ok) {
+        Toast.Success("Account added", res.message ?? `Account '${label}' added.`)
+        disposeAddAccountDialog()
+        try {
+          Dialog.Close()
+        } catch {
+          // The dialog may already be closed.
+        }
+        touch()
+        await loadStatus()
+      } else {
+        state.saving = false
+        state.error = res?.message ?? "Request failed."
+        touch()
+      }
+    } catch (cause) {
+      state.saving = false
+      state.error = errorText(cause)
+      touch()
+    }
+  }
+
+  function addAccountDialogView(view: View): UiNode | null {
+    const state = addAccountDialog
+    if (!state) return null
+    const provider = providers.find((entry) => entry.id === state.providerID)
+    const summary = provider?.name && provider.name !== provider.id ? `${state.providerID} (${provider.name})` : state.providerID
+    const saving = state.saving
+    const submit = (): void => {
+      task.spawn(async () => {
+        await saveAddAccount(state)
+      })
+    }
+    return ui.col({ key: "add-account-dialog", w: "full" }, [
+      ui.row({ key: "add-account-dialog-title", w: "full", pad: 16, align: "center" }, [
+        ui.text(`Add account — ${state.providerID}`, {
+          size: 13,
+          weight: "medium",
+          lineHeight: 16,
+          tracking: -0.04,
+          color: "text-chrome",
+        }),
+      ]),
+      ui.box({ w: "full", h: 1, opacity: 0.5, fill: "border-strong" }),
+      ui.col({ key: "add-account-dialog-body", w: "full", px: 16, pt: 16, pb: 8, gap: 16 }, [
+        ui.text(`Add an API key account for ${summary}. Use the eye button to hide or show the key.`, {
+          size: 13,
+          weight: "regular",
+          lineHeight: 20,
+          wrap: true,
+          color: "text-muted",
+        }),
+        editProviderField(
+          "add-account-label",
+          "Account name",
+          "1 to 64 characters. This name is shown in Providers+.",
+          state.labelEditor,
+          { placeholder: "Personal" },
+        ),
+        apiKeyField(view, {
+          keyPrefix: "add-account-key",
+          label: "API key",
+          keyEditor: state.keyEditor,
+          maskEditor: state.maskEditor,
+          keyShown: state.keyShown,
+          saving,
+          onToggle: () => toggleAddAccountKey(state),
+          placeholder: "sk-...",
+        }),
+        ...(state.error
+          ? [
+              ui.text(state.error, {
+                key: "add-account-dialog-error",
+                size: 11,
+                lineHeight: 16,
+                wrap: true,
+                color: "status-danger",
+                role: "status",
+              }),
+            ]
+          : []),
+      ]),
+      ui.row({ key: "add-account-dialog-footer", w: "full", pad: 16, gap: 8 }, [
+        ui.spacer(),
+        ui.button({
+          key: "add-account-cancel",
+          text: "Cancel",
+          variant: "neutral",
+          onPress: () => closeAddAccountDialog(),
+        }),
+        ui.button({
+          key: "add-account-save",
+          text: saving ? "Adding..." : "Add account",
+          variant: "contrast",
+          disabled: saving,
+          onPress: submit,
+        }),
+      ]),
+    ])
+  }
+
+  function disposeAddProviderDialog(): void {
+    const state = addProviderDialog
+    if (!state) return
+    for (const connection of state.connections) {
+      try {
+        connection.Disconnect()
+      } catch {
+        // The editor signal is already gone after a hot reload.
+      }
+    }
+    addProviderDialog = undefined
+  }
+
+  function closeAddProviderDialog(): void {
+    disposeAddProviderDialog()
+    try {
+      Dialog.Close()
+    } catch {
+      // The dialog may already be closed.
+    }
+    touch()
+  }
+
+  function addProviderDialogDismissed(): void {
+    disposeAddProviderDialog()
+    touch()
+  }
+
+  function openAddProvider(): void {
+    if (addProviderDialog?.saving) return
+    if (
+      !addProviderDialogReady ||
+      !addProviderIdEditor ||
+      !addProviderNameEditor ||
+      !addProviderUrlEditor ||
+      !addProviderKeyEditor ||
+      !addProviderMaskEditor
+    ) {
+      addProviderPrompts()
+      return
+    }
+    disposeAddProviderDialog()
+    try {
+      addProviderIdEditor.SetText("")
+      addProviderNameEditor.SetText("")
+      addProviderUrlEditor.SetText("")
+      addProviderKeyEditor.SetText("")
+      addProviderMaskEditor.SetText("")
+    } catch (cause) {
+      Toast.Error("Add provider", errorText(cause))
+      return
+    }
+    const state: AddProviderDialogState = {
+      idEditor: addProviderIdEditor,
+      nameEditor: addProviderNameEditor,
+      urlEditor: addProviderUrlEditor,
+      keyEditor: addProviderKeyEditor,
+      maskEditor: addProviderMaskEditor,
+      connections: [],
+      keyShown: true,
+      apiStyle: "openai",
+      saving: false,
+      error: "",
+    }
+    addProviderDialog = state
+    const submit = (): void => {
+      task.spawn(async () => {
+        await saveAddProvider(state)
+      })
+    }
+    state.connections.push(
+      state.idEditor.Submitted.Connect(submit),
+      state.nameEditor.Submitted.Connect(submit),
+      state.urlEditor.Submitted.Connect(submit),
+      state.keyEditor.Submitted.Connect(submit),
+    )
+    try {
+      Dialog.Open(ADD_PROVIDER_DIALOG_ID, {})
+    } catch (cause) {
+      disposeAddProviderDialog()
+      Toast.Error("Add provider", errorText(cause))
+      return
+    }
+    touch()
+  }
+
+  function toggleAddProviderKey(state: AddProviderDialogState): void {
+    if (addProviderDialog !== state) return
+    state.keyShown = !state.keyShown
+    if (!state.keyShown) {
+      const length = state.keyEditor.Text().length
+      state.maskEditor.SetText(length > 0 ? "•".repeat(length) : "")
+    }
+    touch()
+  }
+
+  async function saveAddProvider(state: AddProviderDialogState): Promise<void> {
+    if (addProviderDialog !== state || state.saving) return
+    const providerID = state.idEditor.Text().trim()
+    const name = state.nameEditor.Text().trim()
+    const baseURL = state.urlEditor.Text().trim()
+    const apiKey = state.keyEditor.Text().trim()
+    if (!providerID) {
+      state.error = "Provider ID is required."
+      touch()
+      return
+    }
+    if (!baseURL) {
+      state.error = "Base URL is required."
+      touch()
+      return
+    }
+    state.saving = true
+    state.error = ""
+    touch()
+    try {
+      const input: Record<string, unknown> = {
+        providerID,
+        baseURL,
+        apiStyle: state.apiStyle,
+      }
+      if (name) input.name = name
+      if (apiKey) input.apiKey = apiKey
+      const res = await callRpc<ActionResult>("addProvider", input)
+      if (res?.ok) {
+        Toast.Success("Provider added", res.message ?? `Provider '${providerID}' added.`)
+        removedProviderIDs.delete(providerID)
+        selectProvider(providerID)
+        disposeAddProviderDialog()
+        try {
+          Dialog.Close()
+        } catch {
+          // The dialog may already be closed.
+        }
+        touch()
+        await loadStatus()
+      } else {
+        state.saving = false
+        state.error = res?.message ?? "Request failed."
+        touch()
+      }
+    } catch (cause) {
+      state.saving = false
+      state.error = errorText(cause)
+      touch()
+    }
+  }
+
+  function addProviderDialogView(view: View): UiNode | null {
+    const state = addProviderDialog
+    if (!state) return null
+    const saving = state.saving
+    const submit = (): void => {
+      task.spawn(async () => {
+        await saveAddProvider(state)
+      })
+    }
+    return ui.col({ key: "add-provider-dialog", w: "full" }, [
+      ui.row({ key: "add-provider-dialog-title", w: "full", pad: 16, align: "center" }, [
+        ui.text("Add provider", {
+          size: 13,
+          weight: "medium",
+          lineHeight: 16,
+          tracking: -0.04,
+          color: "text-chrome",
+        }),
+      ]),
+      ui.box({ w: "full", h: 1, opacity: 0.5, fill: "border-strong" }),
+      ui.col({ key: "add-provider-dialog-body", w: "full", px: 16, pt: 16, pb: 8, gap: 16 }, [
+        ui.text("Add a dynamic provider to your global OpenCode config. Use the eye button to hide or show the API key.", {
+          size: 13,
+          weight: "regular",
+          lineHeight: 20,
+          wrap: true,
+          color: "text-muted",
+        }),
+        editProviderField(
+          "add-provider-id",
+          "Provider ID",
+          "Alphanumeric, hyphens and underscores only. Saved to your global OpenCode config.",
+          state.idEditor,
+          { placeholder: "my-proxy" },
+        ),
+        editProviderField(
+          "add-provider-name",
+          "Display name",
+          "Optional. Leave empty to use the ID.",
+          state.nameEditor,
+          { placeholder: "My Proxy" },
+        ),
+        editProviderField(
+          "add-provider-url",
+          "Base URL",
+          "API endpoint shared by all projects.",
+          state.urlEditor,
+          { placeholder: "https://api.example.com/v1" },
+        ),
+        apiKeyField(view, {
+          keyPrefix: "add-provider-key",
+          label: "API key",
+          keyEditor: state.keyEditor,
+          maskEditor: state.maskEditor,
+          keyShown: state.keyShown,
+          saving,
+          onToggle: () => toggleAddProviderKey(state),
+          placeholder: "sk-...",
+        }),
+        ui.col({ key: "edit-add-provider-style-group", w: "full", gap: 6 }, [
+          ui.text("API style", { size: 13, weight: "medium", lineHeight: 16, color: "text-chrome" }),
+          ui.row({ gap: 6, wrap: true }, [
+            ui.button({
+              key: "add-provider-style-openai",
+              text: "OpenAI-compatible",
+              size: "small",
+              variant: state.apiStyle === "openai" ? "contrast" : "outline",
+              disabled: saving,
+              onPress: () => {
+                state.apiStyle = "openai"
+                touch()
+              },
+            }),
+            ui.button({
+              key: "add-provider-style-anthropic",
+              text: "Anthropic Messages",
+              size: "small",
+              variant: state.apiStyle === "anthropic" ? "contrast" : "outline",
+              disabled: saving,
+              onPress: () => {
+                state.apiStyle = "anthropic"
+                touch()
+              },
+            }),
+          ]),
+        ]),
+        ...(state.error
+          ? [
+              ui.text(state.error, {
+                key: "add-provider-dialog-error",
+                size: 11,
+                lineHeight: 16,
+                wrap: true,
+                color: "status-danger",
+                role: "status",
+              }),
+            ]
+          : []),
+      ]),
+      ui.row({ key: "add-provider-dialog-footer", w: "full", pad: 16, gap: 8 }, [
+        ui.spacer(),
+        ui.button({
+          key: "add-provider-cancel",
+          text: "Cancel",
+          variant: "neutral",
+          onPress: () => closeAddProviderDialog(),
+        }),
+        ui.button({
+          key: "add-provider-save",
+          text: saving ? "Adding..." : "Add provider",
+          variant: "contrast",
+          disabled: saving,
+          onPress: submit,
+        }),
+      ]),
     ])
   }
 
@@ -1485,6 +2044,11 @@ export default plugin.defineWindow((ctx) => {
   }
 
   function addAccountFlow(provider: ProviderStatus): void {
+    openAddAccount(provider)
+  }
+
+  /** Fallback when host text editors or custom dialogs are unavailable. */
+  function addAccountPrompts(provider: ProviderStatus): void {
     const key = `add-account:${provider.id}`
     if (isBusy(key)) return
     task.spawn(async () => {
@@ -2047,7 +2611,9 @@ export default plugin.defineWindow((ctx) => {
     if (provider.lastError) badges.push(ui.badge({ text: "error", variant: "danger" }))
     const refreshing = isBusy(`refresh:${provider.id}`)
     const addingModel = isBusy(`add-model:${provider.id}`)
-    const addingAccount = isBusy(`add-account:${provider.id}`)
+    const addingAccount =
+      isBusy(`add-account:${provider.id}`) ||
+      (addAccountDialog?.providerID === provider.id && addAccountDialog.saving === true)
     const refreshLabel = refreshing ? "Refreshing..." : "Refresh models"
     const accounts = Array.isArray(provider.accounts) ? provider.accounts : []
     const deleting = isBusy(`remove-provider:${provider.id}`)
@@ -2219,7 +2785,7 @@ export default plugin.defineWindow((ctx) => {
         size: "small",
         variant: "primary",
         icon: "plus",
-        disabled: isBusy("add-provider"),
+        disabled: isBusy("add-provider") || addProviderDialog?.saving === true,
         onPress: view.Handler(() => addProviderFlow()),
       }),
       ui.button({
@@ -2435,7 +3001,7 @@ export default plugin.defineWindow((ctx) => {
   })
 
   register("dialog edit-account", () => {
-    if (typeof ctx.AddDialog !== "function" || !accountLabelEditor || !accountKeyEditor) return
+    if (typeof ctx.AddDialog !== "function" || !accountLabelEditor || !accountKeyEditor || !accountMaskEditor) return
     ctx.AddDialog({
       id: EDIT_ACCOUNT_DIALOG_ID,
       title: "Edit account",
@@ -2444,13 +3010,67 @@ export default plugin.defineWindow((ctx) => {
         safeNode("Edit account", () =>
           view.Memo(
             "edit-account-dialog",
-            `${changed.Version()}|${accountLabelEditor?.Version() ?? 0}|${accountKeyEditor?.Version() ?? 0}|${accountDialog?.saving === true ? 1 : 0}|${accountDialog?.error ?? ""}|${accountDialog?.keyShown === true ? 1 : 0}|${accountDialog?.loadingKey === true ? 1 : 0}|${accountDialog?.keyLoadError ?? ""}`,
+            `${changed.Version()}|${accountLabelEditor?.Version() ?? 0}|${accountKeyEditor?.Version() ?? 0}|${accountMaskEditor?.Version() ?? 0}|${accountDialog?.saving === true ? 1 : 0}|${accountDialog?.error ?? ""}|${accountDialog?.keyShown === true ? 1 : 0}|${accountDialog?.loadingKey === true ? 1 : 0}`,
             () => editAccountDialog(view),
           ),
         ),
       onDismiss: () => accountDialogDismissed(),
     })
     accountDialogReady = true
+  })
+
+  register("dialog add-account", () => {
+    if (
+      typeof ctx.AddDialog !== "function" ||
+      !addAccountLabelEditor ||
+      !addAccountKeyEditor ||
+      !addAccountMaskEditor
+    ) {
+      return
+    }
+    ctx.AddDialog({
+      id: ADD_ACCOUNT_DIALOG_ID,
+      title: "Add account",
+      size: "normal",
+      render: (view: View) =>
+        safeNode("Add account", () =>
+          view.Memo(
+            "add-account-dialog",
+            `${changed.Version()}|${addAccountLabelEditor?.Version() ?? 0}|${addAccountKeyEditor?.Version() ?? 0}|${addAccountMaskEditor?.Version() ?? 0}|${addAccountDialog?.saving === true ? 1 : 0}|${addAccountDialog?.error ?? ""}|${addAccountDialog?.keyShown === true ? 1 : 0}`,
+            () => addAccountDialogView(view),
+          ),
+        ),
+      onDismiss: () => addAccountDialogDismissed(),
+    })
+    addAccountDialogReady = true
+  })
+
+  register("dialog add-provider", () => {
+    if (
+      typeof ctx.AddDialog !== "function" ||
+      !addProviderIdEditor ||
+      !addProviderNameEditor ||
+      !addProviderUrlEditor ||
+      !addProviderKeyEditor ||
+      !addProviderMaskEditor
+    ) {
+      return
+    }
+    ctx.AddDialog({
+      id: ADD_PROVIDER_DIALOG_ID,
+      title: "Add provider",
+      size: "normal",
+      render: (view: View) =>
+        safeNode("Add provider", () =>
+          view.Memo(
+            "add-provider-dialog",
+            `${changed.Version()}|${addProviderIdEditor?.Version() ?? 0}|${addProviderNameEditor?.Version() ?? 0}|${addProviderUrlEditor?.Version() ?? 0}|${addProviderKeyEditor?.Version() ?? 0}|${addProviderMaskEditor?.Version() ?? 0}|${addProviderDialog?.saving === true ? 1 : 0}|${addProviderDialog?.error ?? ""}|${addProviderDialog?.keyShown === true ? 1 : 0}|${addProviderDialog?.apiStyle ?? ""}`,
+            () => addProviderDialogView(view),
+          ),
+        ),
+      onDismiss: () => addProviderDialogDismissed(),
+    })
+    addProviderDialogReady = true
   })
 
   register("command open", () =>
