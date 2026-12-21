@@ -3245,7 +3245,10 @@ export function createService(host: Host, options: PluginOptions, runtime: Servi
       latestContextTokens.delete(sessionID)
       autoCompactPending.delete(sessionID)
       sessionThinking.delete(sessionID)
+      sessionOverrides.delete(sessionID)
       void host.storage?.remove(`${SESSION_THINKING_STORAGE_PREFIX}${sessionID}`).catch(() => undefined)
+      void host.storage?.remove(`${SESSION_AUTO_COMPACT_STORAGE_PREFIX}${sessionID}`).catch(() => undefined)
+      void host.storage?.remove(`${SESSION_CONTEXT_STORAGE_PREFIX}${sessionID}`).catch(() => undefined)
     }
   }
 
@@ -3497,6 +3500,7 @@ export function createService(host: Host, options: PluginOptions, runtime: Servi
       if (tokens === 0) {
         sessionAutoCompact.delete(sessionID)
         autoCompactPending.delete(sessionID)
+        latestContextTokens.delete(sessionID)
         if (storage) await storage.remove(`${SESSION_AUTO_COMPACT_STORAGE_PREFIX}${sessionID}`)
       } else {
         sessionAutoCompact.set(sessionID, tokens)

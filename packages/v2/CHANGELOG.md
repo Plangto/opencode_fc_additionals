@@ -5,6 +5,12 @@ All notable changes to `@plangto/opencode_fc_additionals_v2` are documented here
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [1.7.28] - 2026-12-21
+
+### Fixed
+- **Auto-compact turn-off:** turning off a session threshold now also clears its cached token count and pending compaction state, and deleting a session removes its stored context, auto-compact and thinking settings.
+- **Compaction safety:** the plugin no longer queues a compaction when the host has no compaction API, and it avoids leaving pending state behind.
+
 ## [1.7.27] - 2026-12-21
 
 ### Fixed
