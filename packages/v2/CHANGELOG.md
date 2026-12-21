@@ -5,6 +5,11 @@ All notable changes to `@plangto/opencode_fc_additionals_v2` are documented here
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [1.7.15] - 2026-12-21
+
+### Added
+- **Edit provider:** new RPC method `updateProvider({ providerID, newProviderID?, name?, baseURL? })` changes a provider's display name, base URL or ID in the global OpenCode config (renaming also moves this plugin's per-provider options). The Desktop Providers+ list and detail have an **Edit** button. `status` now includes the provider `name`.
+
 ## [1.7.14] - 2026-12-21
 
 ### Changed

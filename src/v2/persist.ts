@@ -546,6 +546,114 @@ export async function removeProvider(
   throw new ConfigError(`Config ${directory} kept changing while saving; nothing was overwritten. Try again.`, "conflict")
 }
 
+/**
+ * Updates `providers.<id>` in the global OpenCode config: display name, base URL and the
+ * provider ID (renaming the key and moving this plugin's per-provider options with it).
+ * Comments, formatting, unknown keys and other providers are preserved.
+ */
+export async function updateProvider(
+  directory: string,
+  providerID: string,
+  /** `name: ""` removes the display name; a different `newProviderID` renames the provider. */
+  update: { readonly newProviderID?: string; readonly name?: string; readonly baseURL?: string },
+  options: {
+    readonly signal?: AbortSignal
+    /** Test seam: how long to wait for a live lock owner (default 10 s). */
+    readonly lockTimeout?: number
+  } = {},
+): Promise<{ readonly path: string; readonly providerID: string }> {
+  if (!path.isAbsolute(directory)) throw new ConfigError("Location directory must be absolute", "invalid")
+  const newProviderID = update.newProviderID ?? providerID
+  for (let attempt = 0; attempt < MAX_ATTEMPTS; attempt++) {
+    throwIfAborted(options.signal)
+    const target = await canonicalTarget(directory)
+    const sameTarget = async () => {
+      const again = await canonicalTarget(directory)
+      return again.path === target.path && again.canonical === target.canonical && again.exists === target.exists
+    }
+    const outcome = await withLock(target.canonical, () =>
+      withFileLock(target.canonical, options.signal, options.lockTimeout ?? LOCK_TIMEOUT, async (held) => {
+        if (!(await sameTarget())) return undefined
+        const original = target.exists ? await fs.readFile(target.canonical, "utf8") : undefined
+        if (original === undefined) throw new ConfigError(`Provider '${providerID}' does not exist in ${target.path}`, "invalid")
+        const next = editUpdateProvider(original, target.path, providerID, newProviderID, update)
+        const precommit = async () => {
+          await held.verify()
+          if (!(await sameTarget())) throw new Conflict()
+        }
+        try {
+          await atomicWrite(target.canonical, next, original, options.signal, undefined, precommit)
+        } catch (error) {
+          if (error instanceof Conflict) return undefined
+          throw error
+        }
+        return { path: target.path, providerID: newProviderID }
+      }),
+    )
+    if (outcome) return outcome
+  }
+  throw new ConfigError(`Config ${directory} kept changing while saving; nothing was overwritten. Try again.`, "conflict")
+}
+
+function editUpdateProvider(
+  text: string,
+  file: string,
+  providerID: string,
+  newProviderID: string,
+  update: { readonly name?: string; readonly baseURL?: string },
+): string {
+  const config = parseConfig(text, file)
+  const providers = config.providers
+  if (providers !== undefined && (typeof providers !== "object" || providers === null || Array.isArray(providers))) {
+    throw new ConfigError(`Refusing to modify ${file}: "providers" must be an object`, "malformed")
+  }
+  const map = providers as Record<string, unknown> | undefined
+  const existing = map?.[providerID]
+  if (existing === undefined) {
+    throw new ConfigError(`Provider '${providerID}' does not exist in ${file}`, "invalid")
+  }
+  if (!isRecord(existing)) {
+    throw new ConfigError(`Refusing to modify ${file}: providers.${providerID} must be an object`, "malformed")
+  }
+  if (newProviderID !== providerID && map?.[newProviderID] !== undefined) {
+    throw new ConfigError(`Provider '${newProviderID}' already exists in ${file}`, "duplicate")
+  }
+  let next = text
+  const apply = (jsonPath: (string | number)[], value: unknown) => {
+    next = applyEdits(next, modify(next, jsonPath, value, FORMAT))
+  }
+  if (update.name !== undefined) {
+    apply(["providers", providerID, "name"], update.name.length > 0 ? update.name : undefined)
+  }
+  if (update.baseURL !== undefined) {
+    const settings = existing.settings
+    if (settings !== undefined && !isRecord(settings)) {
+      throw new ConfigError(`Refusing to modify ${file}: providers.${providerID}.settings must be an object`, "malformed")
+    }
+    apply(["providers", providerID, "settings", "baseURL"], update.baseURL)
+  }
+  if (newProviderID !== providerID) {
+    const updated = (parseConfig(next, file).providers as Record<string, unknown>)[providerID]
+    apply(["providers", providerID], undefined)
+    apply(["providers", newProviderID], updated)
+    // Move this plugin's per-provider options with the renamed provider so model settings survive.
+    const plugins = parseConfig(next, file).plugins
+    if (Array.isArray(plugins)) {
+      plugins.forEach((entry, index) => {
+        if (pluginEntryPackage(entry) === undefined || !isRecord(entry)) return
+        const entryOptions = entry.options
+        if (!isRecord(entryOptions) || !isRecord(entryOptions.providers)) return
+        if (!(providerID in entryOptions.providers)) return
+        const value = entryOptions.providers[providerID]
+        apply(["plugins", index, "options", "providers", providerID], undefined)
+        apply(["plugins", index, "options", "providers", newProviderID], value)
+      })
+    }
+  }
+  parseConfig(next, file)
+  return next.endsWith("\n") ? next : `${next}\n`
+}
+
 function editRemoveProvider(text: string, file: string, providerID: string): string {
   const config = parseConfig(text, file)
   const providers = config.providers

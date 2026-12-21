@@ -94,6 +94,7 @@ test("default export matches the V2 loader contract { id, setup } and is not a V
     "setSessionThinking",
     "status",
     "switchAccount",
+    "updateProvider",
   ])
 })
 

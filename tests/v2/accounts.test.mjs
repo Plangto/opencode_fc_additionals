@@ -149,6 +149,46 @@ test("a provider with models: {} stays eligible even when the host already carri
   }
 })
 
+test("updateProvider edits name and baseURL and renames providers.<id> with plugin options", async () => {
+  const directory = await tempDir()
+  const configFile = testConfigPath(directory, "opencode.jsonc")
+  await fs.writeFile(
+    configFile,
+    JSON.stringify(
+      {
+        plugins: [{ package: "@plangto/opencode_fc_additionals_v2@1.7.15", options: { providers: { proxy: { autoRefresh: false } } } }],
+        providers: { proxy: { name: "Proxy", settings: { baseURL: fixture.baseURL } } },
+      },
+      null,
+      2,
+    ),
+  )
+  const { host, cleanup, handlers } = await boot({ directory, configFromFile: true })
+  try {
+    const edited = await handlers.updateProvider({ providerID: "proxy", name: "My Proxy", baseURL: "https://api2.example.com/v1" })
+    assert.equal(edited.ok, true, JSON.stringify(edited))
+    assert.equal(edited.providerID, "proxy")
+    let config = JSON.parse(await fs.readFile(configFile, "utf8"))
+    assert.equal(config.providers.proxy.name, "My Proxy")
+    assert.equal(config.providers.proxy.settings.baseURL, "https://api2.example.com/v1")
+
+    const renamed = await handlers.updateProvider({ providerID: "proxy", newProviderID: "proxy2" })
+    assert.equal(renamed.ok, true, JSON.stringify(renamed))
+    assert.equal(renamed.providerID, "proxy2")
+    config = JSON.parse(await fs.readFile(configFile, "utf8"))
+    assert.equal(config.providers.proxy, undefined)
+    assert.equal(config.providers.proxy2.name, "My Proxy")
+    assert.equal(config.plugins[0].options.providers.proxy2.autoRefresh, false)
+    assert.equal(config.plugins[0].options.providers.proxy, undefined)
+
+    const invalid = await handlers.updateProvider({ providerID: "proxy2", newProviderID: "bad id!" })
+    assert.equal(invalid.ok, false)
+    assert.equal(invalid.code, "invalid")
+  } finally {
+    await cleanup()
+  }
+})
+
 test("removeProvider deletes providers.<id> globally, reloads the host and drops status", async () => {
   const { host, cleanup, directory, handlers } = await boot({ configFromFile: true })
   try {

@@ -6,13 +6,13 @@ import { discoverAndEnrich, enrichManualModel, refreshModelsDevCatalog, warmMode
 import { applyLimitOverrides, applyNativeModel, applyThinkingPreference, thinkingVariant, toNativeModel, toNativeModels, type ModelLimitOverride, type NativeModel, type ThinkingPreference } from "./model.js"
 import type { PluginOptions, ModelOptions, ProviderOptions } from "./options.js"
 import { DEFAULT_REQUEST_TIMEOUT_SECONDS, MAX_REQUEST_TIMEOUT_SECONDS, MIN_REQUEST_TIMEOUT_SECONDS } from "./options.js"
-import { ConfigError, persistAutoRefresh, persistManualModels, persistModelLimit, persistModelThinking, persistProvider, persistRequestTimeout, readConfiguredModelsSync, readProviders, removeProvider as removeProviderFromConfig, resolveGlobalConfigDir, type PersistedModel } from "./persist.js"
+import { ConfigError, persistAutoRefresh, persistManualModels, persistModelLimit, persistModelThinking, persistProvider, persistRequestTimeout, readConfiguredModelsSync, readProviders, removeProvider as removeProviderFromConfig, resolveGlobalConfigDir, updateProvider as updateProviderInConfig, type PersistedModel } from "./persist.js"
 import { markSettingsSaved, readCachedInventories, recentSettingsSaveSources, removeCachedInventory, writeCachedInventory, type CachedInventory } from "./inventory-cache.js"
-import { MODEL_TYPES, isModelType, type AddAccountInput, type AddModelLimit, type AddModelResult, type AddProviderResult, type ManageResult, type ModelDetail, type ModelType, type ProviderAccount, type ProviderStatus, type RefreshResult, type RemoveAccountInput, type RemoveProviderInput, type SessionContextInfo, type SessionThinkingEntry, type SetAutoRefreshResult, type SetModelLimitInput, type SetModelLimitResult, type SetModelThinkingInput, type SetModelThinkingResult, type SetRequestTimeoutResult, type SetSessionAutoCompactInput, type SetSessionAutoCompactResult, type SetSessionContextInput, type SetSessionContextResult, type SetSessionThinkingInput, type SetSessionThinkingResult, type SettingsInfo, type SwitchAccountInput } from "./rpc.js"
+import { MODEL_TYPES, isModelType, type AddAccountInput, type AddModelLimit, type AddModelResult, type AddProviderResult, type ManageResult, type ModelDetail, type ModelType, type ProviderAccount, type ProviderStatus, type RefreshResult, type RemoveAccountInput, type RemoveProviderInput, type SessionContextInfo, type SessionThinkingEntry, type SetAutoRefreshResult, type SetModelLimitInput, type SetModelLimitResult, type SetModelThinkingInput, type SetModelThinkingResult, type SetRequestTimeoutResult, type SetSessionAutoCompactInput, type SetSessionAutoCompactResult, type SetSessionContextInput, type SetSessionContextResult, type SetSessionThinkingInput, type SetSessionThinkingResult, type SettingsInfo, type SwitchAccountInput, type UpdateProviderInput } from "./rpc.js"
 import { SESSION_AUTO_COMPACT_MAX, SESSION_AUTO_COMPACT_MIN, SESSION_AUTO_COMPACT_STORAGE_PREFIX, SESSION_CONTEXT_MAX, SESSION_CONTEXT_MIN, SESSION_CONTEXT_STORAGE_PREFIX, SESSION_THINKING_STORAGE_PREFIX, autoCompactThreshold, contextOverrideLimit, derivedContextModelID, formatTokens, parseDerivedContextModelID } from "./session-context.js"
 import { CancelledError, SafeError, checkBaseURL, displayURL, fingerprint, isHttpUrl, safeMessage, urlSecrets } from "./secure.js"
 
-export type { AddAccountInput, AddModelResult, AddProviderResult, ManageResult, ProviderAccount, ProviderStatus, RefreshResult, RemoveAccountInput, RemoveProviderInput, SetAutoRefreshInput, SetAutoRefreshResult, SetModelLimitInput, SetModelLimitResult, SetModelThinkingInput, SetModelThinkingResult, SetRequestTimeoutResult, SetSessionAutoCompactInput, SetSessionAutoCompactResult, SetSessionThinkingInput, SetSessionThinkingResult, SettingsInfo, SwitchAccountInput } from "./rpc.js"
+export type { AddAccountInput, AddModelResult, AddProviderResult, ManageResult, ProviderAccount, ProviderStatus, RefreshResult, RemoveAccountInput, RemoveProviderInput, SetAutoRefreshInput, SetAutoRefreshResult, SetModelLimitInput, SetModelLimitResult, SetModelThinkingInput, SetModelThinkingResult, SetRequestTimeoutResult, SetSessionAutoCompactInput, SetSessionAutoCompactResult, SetSessionThinkingInput, SetSessionThinkingResult, SettingsInfo, SwitchAccountInput, UpdateProviderInput } from "./rpc.js"
 
 export const NATIVE_PACKAGE = "@opencode/ai/providers/openai-compatible"
 /** Native Anthropic Messages-style package: same discovery, different wire protocol. */
@@ -153,6 +153,7 @@ interface CredentialTarget {
 }
 
 interface Candidate extends CredentialTarget {
+  readonly name?: string
   readonly baseURL: string
   readonly displayStyle: DisplayStyle
   readonly style: ApiStyle
@@ -164,6 +165,7 @@ interface Candidate extends CredentialTarget {
 
 /** Facts about every enabled provider in the latest fold, eligible or not. */
 interface Fact extends CredentialTarget {
+  readonly name?: string
   readonly baseURL?: string
   readonly package?: string
   /** Built-in/catalog-backed provider (credential integration linked); not a project config provider. */
@@ -419,8 +421,10 @@ export function createService(host: Host, options: PluginOptions, runtime: Servi
       const integrationID = (record.provider.integrationID as string | undefined) ?? id
       const settingsKey = stringSetting(record.provider.settings, "apiKey")
       const pkg = record.provider.package
+      const displayName = typeof record.provider.name === "string" && record.provider.name.length > 0 ? record.provider.name : undefined
       known.set(id, {
         id,
+        ...(displayName ? { name: displayName } : {}),
         integrationID,
         ...(baseURL ? { baseURL } : {}),
         ...(pkg ? { package: pkg } : {}),
@@ -442,6 +446,7 @@ export function createService(host: Host, options: PluginOptions, runtime: Servi
       }
       next.set(id, {
         id,
+        ...(displayName ? { name: displayName } : {}),
         baseURL,
         integrationID,
         ...(settingsKey ? { settingsKey } : {}),
@@ -1308,8 +1313,10 @@ export function createService(host: Host, options: PluginOptions, runtime: Servi
       const modelDetails = statusModelDetails(id)
       const modelIDs = modelDetails?.map((detail) => detail.id) ?? entry?.models.map((model) => model.id) ?? []
       const accounts = accountCache.get(id)
+      const name = facts.get(id)?.name ?? candidates.get(id)?.name
       return {
         id,
+        ...(name ? { name } : {}),
         baseURL: baseURL ? displayURL(baseURL) : "",
         models: modelIDs.length,
         modelIDs,
@@ -2180,6 +2187,93 @@ export function createService(host: Host, options: PluginOptions, runtime: Servi
     return serialize(
       signal,
       () => removeProviderLocked(input, signal),
+      () => ({ ok: false, code: "cancelled", message: "Cancelled: the request was aborted or the plugin was unloaded. Nothing was changed." }),
+    )
+  }
+
+  async function updateProviderLocked(input: UpdateProviderInput, signal: AbortSignal): Promise<ManageResult> {
+    const idError = validateProviderId(input.providerID)
+    if (idError) return { ok: false, code: "invalid", message: idError }
+    const id = input.providerID
+    const newID = input.newProviderID?.trim() || id
+    const renamed = newID !== id
+    if (renamed) {
+      const newError = validateProviderId(newID)
+      if (newError) return { ok: false, code: "invalid", message: newError }
+    }
+    let baseURL: string | undefined
+    if (input.baseURL !== undefined) {
+      const checked = checkBaseURL(normalizeBaseURL(input.baseURL))
+      if (!checked.ok) return { ok: false, code: "invalid", message: checked.message }
+      baseURL = normalizeBaseURL(checked.url.href)
+    }
+    const name = input.name !== undefined ? input.name.trim() : undefined
+    if (name !== undefined && name.length > 256) {
+      return { ok: false, code: "invalid", message: "Display name must be 256 characters or fewer." }
+    }
+    await ensureObserved(signal)
+    await ensureOwnership(signal)
+    checkpoint(signal)
+    let configPath: string
+    try {
+      const updated = await updateProviderInConfig(
+        resolveGlobalConfigDir(),
+        id,
+        {
+          ...(renamed ? { newProviderID: newID } : {}),
+          ...(name !== undefined ? { name } : {}),
+          ...(baseURL !== undefined ? { baseURL } : {}),
+        },
+        { signal },
+      )
+      configPath = updated.path
+      noteSettingsSaved()
+    } catch (error) {
+      if (error instanceof CancelledError) throw error
+      if (error instanceof ConfigError && error.code === "changed") {
+        return { ok: false, code: "conflict", message: error.message }
+      }
+      if (error instanceof ConfigError && (error.code === "invalid" || error.code === "conflict")) {
+        return { ok: false, code: error.code, message: error.message }
+      }
+      return { ok: false, code: "config_error", message: safeMessage(error) }
+    }
+    checkpoint(signal)
+    const forget = (pid: string) => {
+      retirePending(pid)
+      drop(pid)
+      prepared.delete(pid)
+      optionOverrides.delete(pid)
+      customModels.delete(pid)
+      candidates.delete(pid)
+      facts.delete(pid)
+    }
+    forget(id)
+    if (renamed) forget(newID)
+    let reloadWarning = ""
+    try {
+      await reloadHost(signal)
+    } catch (error) {
+      if (error instanceof CancelledError) throw error
+      reloadWarning = ` OpenCode reload failed: ${safeMessage(error)}`
+    }
+    forget(id)
+    if (renamed) forget(newID)
+    await refreshAccountCache()
+    return {
+      ok: true,
+      providerID: newID,
+      message: renamed
+        ? `Provider '${id}' renamed to '${newID}' in ${configPath}.${reloadWarning}`
+        : `Provider '${newID}' updated in ${configPath}.${reloadWarning}`,
+    }
+  }
+
+  function updateProvider(input: UpdateProviderInput, call: CallOptions = {}): Promise<ManageResult> {
+    const signal = link(call.signal)
+    return serialize(
+      signal,
+      () => updateProviderLocked(input, signal),
       () => ({ ok: false, code: "cancelled", message: "Cancelled: the request was aborted or the plugin was unloaded. Nothing was changed." }),
     )
   }
@@ -3353,6 +3447,7 @@ export function createService(host: Host, options: PluginOptions, runtime: Servi
     switchAccount,
     removeAccount,
     removeProvider,
+    updateProvider,
     setAutoRefresh,
     setModelThinking,
     setModelLimit,

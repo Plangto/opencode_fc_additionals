@@ -78,6 +78,7 @@ const providerStatus = {
   type: "object",
   properties: {
     id: { type: "string" },
+    name: { type: "string" },
     baseURL: { type: "string" },
     models: { type: "integer", minimum: 0 },
     modelIDs: strings,
@@ -562,6 +563,20 @@ export const DynamicProvidersRpc = {
       },
       output: manageOutput,
     },
+    updateProvider: {
+      input: {
+        type: "object",
+        properties: {
+          providerID,
+          newProviderID: providerID,
+          name: { type: "string", maxLength: 256 },
+          baseURL: { type: "string", minLength: 1, maxLength: 2048 },
+        },
+        required: ["providerID"],
+        additionalProperties: false,
+      },
+      output: manageOutput,
+    },
   },
   events: {},
 } as const satisfies Rpc.PortableDefinition
@@ -599,6 +614,8 @@ export interface ModelDetail {
 /** Secret-free per-provider state, safe to return over RPC and tool output. */
 export interface ProviderStatus {
   readonly id: string
+  /** Configured display name, when set. */
+  readonly name?: string
   readonly baseURL: string
   readonly models: number
   readonly modelIDs: readonly string[]
@@ -845,6 +862,14 @@ export type RemoveProviderInput = {
   readonly providerID: string
 }
 
+export type UpdateProviderInput = {
+  readonly providerID: string
+  readonly newProviderID?: string
+  /** Empty string clears the display name. */
+  readonly name?: string
+  readonly baseURL?: string
+}
+
 export type ModelThinkingErrorCode = (typeof MODEL_THINKING_ERROR_CODES)[number]
 
 export type SetModelThinkingInput = {
@@ -939,6 +964,7 @@ export function isProviderStatus(value: unknown): value is ProviderStatus {
   return (
     isRecord(value) &&
     typeof value.id === "string" &&
+    optional(value.name, (v) => typeof v === "string") &&
     typeof value.baseURL === "string" &&
     isCount(value.models) &&
     isStrings(value.modelIDs) &&

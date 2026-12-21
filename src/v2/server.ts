@@ -1,12 +1,12 @@
 ﻿import type { Plugin } from "@opencode/plugin"
 import { parseOptions } from "./options.js"
 import { DynamicProvidersRpc, MODEL_TYPES, isModelType } from "./rpc.js"
-import { createService, legacyEnvName, type AddAccountInput, type AddModelInput, type AddProviderInput, type RefreshResult, type RemoveAccountInput, type RemoveProviderInput, type SetAutoRefreshInput, type SetAutoRefreshResult, type SetModelLimitInput, type SetModelLimitResult, type SetModelThinkingInput, type SetModelThinkingResult, type SetSessionThinkingInput, type SwitchAccountInput } from "./service.js"
+import { createService, legacyEnvName, type AddAccountInput, type AddModelInput, type AddProviderInput, type RefreshResult, type RemoveAccountInput, type RemoveProviderInput, type SetAutoRefreshInput, type SetAutoRefreshResult, type SetModelLimitInput, type SetModelLimitResult, type SetModelThinkingInput, type SetModelThinkingResult, type SetSessionThinkingInput, type SwitchAccountInput, type UpdateProviderInput } from "./service.js"
 
 export const id = "opencode-fc-additionals-v2"
 
 export { DynamicProvidersRpc, RPC_ID } from "./rpc.js"
-export type { AddAccountInput, AddModelResult, AddProviderResult, ManageResult, ProviderAccount, ProviderStatus, RefreshResult, RemoveAccountInput, RemoveProviderInput, SetAutoRefreshResult, SetModelLimitResult, SetModelThinkingResult, SetSessionThinkingResult, SwitchAccountInput } from "./rpc.js"
+export type { AddAccountInput, AddModelResult, AddProviderResult, ManageResult, ProviderAccount, ProviderStatus, RefreshResult, RemoveAccountInput, RemoveProviderInput, SetAutoRefreshResult, SetModelLimitResult, SetModelThinkingResult, SetSessionThinkingResult, SwitchAccountInput, UpdateProviderInput } from "./rpc.js"
 
 function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === "object" && value !== null && !Array.isArray(value)
@@ -106,6 +106,27 @@ export function parseRemoveProviderInput(raw: unknown): RemoveProviderInput | st
   const providerID = optionalString(raw.providerID)?.trim()
   if (!providerID) return "Invalid input: providerID is required."
   return { providerID }
+}
+
+export function parseUpdateProviderInput(raw: unknown): UpdateProviderInput | string {
+  if (!isRecord(raw)) return "Invalid input: expected an object."
+  const providerID = optionalString(raw.providerID)?.trim()
+  if (!providerID) return "Invalid input: providerID is required."
+  if (raw.newProviderID !== undefined && (typeof raw.newProviderID !== "string" || !raw.newProviderID.trim())) {
+    return "Invalid input: newProviderID must be a non-empty string."
+  }
+  if (raw.name !== undefined && typeof raw.name !== "string") return "Invalid input: name must be a string."
+  if (raw.baseURL !== undefined && (typeof raw.baseURL !== "string" || !raw.baseURL.trim())) {
+    return "Invalid input: baseURL must be a non-empty string."
+  }
+  const newProviderID = optionalString(raw.newProviderID)?.trim()
+  const baseURL = optionalString(raw.baseURL)?.trim()
+  return {
+    providerID,
+    ...(newProviderID ? { newProviderID } : {}),
+    ...(typeof raw.name === "string" ? { name: raw.name } : {}),
+    ...(baseURL ? { baseURL } : {}),
+  }
 }
 
 export function parseSetAutoRefreshInput(raw: unknown): SetAutoRefreshInput | string {
@@ -379,6 +400,11 @@ const setup: Plugin.Plugin["setup"] = async (ctx) => {
       const parsed = parseRemoveProviderInput(input)
       if (typeof parsed === "string") return { ok: false, code: "invalid", message: parsed }
       return service.removeProvider(parsed, { signal: context?.signal })
+    },
+    updateProvider: async (input, context) => {
+      const parsed = parseUpdateProviderInput(input)
+      if (typeof parsed === "string") return { ok: false, code: "invalid", message: parsed }
+      return service.updateProvider(parsed, { signal: context?.signal })
     },
   })
 

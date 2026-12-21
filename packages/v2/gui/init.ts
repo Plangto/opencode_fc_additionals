@@ -28,6 +28,7 @@ interface ProviderAccount {
 
 interface ProviderStatus {
   readonly id: string
+  readonly name?: string
   readonly baseURL: string
   readonly models: number
   readonly modelIDs: readonly string[]
@@ -412,6 +413,88 @@ export default plugin.defineWindow((ctx) => {
         Toast.Error("Provider not added", errorText(cause))
       } finally {
         end("add-provider")
+      }
+    })
+  }
+
+  function editProviderFlow(provider: ProviderStatus): void {
+    const key = `edit-provider:${provider.id}`
+    if (isBusy(key)) return
+    task.spawn(async () => {
+      try {
+        const idRaw = await Dialog.PromptAsync({
+          title: `Edit provider — Provider ID (${provider.id})`,
+          body: "Alphanumeric, hyphens and underscores only. Changing the ID renames providers.<id> in your global OpenCode config.",
+          initial: provider.id,
+          placeholder: provider.id,
+          confirmLabel: "Next",
+        })
+        if (idRaw === null) return
+        const newProviderID = idRaw.trim() || provider.id
+
+        const nameRaw = await Dialog.PromptAsync({
+          title: `Edit provider — Display name (${provider.id})`,
+          body: "Enter the display name. Leave the value to keep it. Type - to remove the name.",
+          initial: provider.name ?? provider.id,
+          placeholder: "My Proxy",
+          confirmLabel: "Next",
+        })
+        if (nameRaw === null) return
+        const nameTrimmed = nameRaw.trim()
+
+        const urlRaw = await Dialog.PromptAsync({
+          title: `Edit provider — Base URL (${provider.id})`,
+          body: "API endpoint shared by all projects. Leave the value to keep it.",
+          initial: provider.baseURL,
+          placeholder: "https://api.example.com/v1",
+          confirmLabel: "Save",
+        })
+        if (urlRaw === null) return
+        const baseURL = urlRaw.trim()
+
+        const input: Record<string, unknown> = { providerID: provider.id }
+        if (newProviderID !== provider.id) input.newProviderID = newProviderID
+        const currentName = provider.name ?? provider.id
+        if (nameTrimmed === "-") input.name = ""
+        else if (nameTrimmed !== "" && nameTrimmed !== currentName) input.name = nameTrimmed
+        if (baseURL !== "" && baseURL !== provider.baseURL) input.baseURL = baseURL
+        if (Object.keys(input).length === 1) {
+          Toast.Info("Provider not changed", "Nothing to save.")
+          return
+        }
+        if (!begin(key)) return
+        const res = await callRpc<ActionResult>("updateProvider", input)
+        if (res?.ok) {
+          const finalID = typeof res.providerID === "string" && res.providerID ? res.providerID : newProviderID
+          Toast.Success("Provider updated", res.message ?? `Provider '${finalID}' updated.`)
+          if (finalID !== provider.id) {
+            removedProviderIDs.add(provider.id)
+            autoRefreshDesired.delete(provider.id)
+            autoRefreshConfirmed.delete(provider.id)
+            providers = providers.map((entry) =>
+              entry.id === provider.id
+                ? {
+                    ...entry,
+                    id: finalID,
+                    ...(input.name !== undefined
+                      ? typeof input.name === "string" && input.name.length > 0
+                        ? { name: input.name }
+                        : {}
+                      : {}),
+                  }
+                : entry,
+            )
+            cacheProviders()
+          }
+          selectProvider(finalID)
+          await loadStatus()
+        } else {
+          Toast.Error("Provider not updated", res?.message ?? "Request failed.")
+        }
+      } catch (cause) {
+        Toast.Error("Provider not updated", errorText(cause))
+      } finally {
+        end(key)
       }
     })
   }
@@ -1227,6 +1310,9 @@ export default plugin.defineWindow((ctx) => {
               ui.text(provider.id, { size: 13, weight: "semibold", color: "text-strong" }),
               ...badges,
             ]),
+            ...(provider.name && provider.name !== provider.id
+              ? [ui.text(provider.name, { size: 11, color: "text-base", truncate: true })]
+              : []),
             ui.text(provider.baseURL, { size: 11, mono: true, color: "text-weak", truncate: true }),
             ...(activeAccount
               ? [ui.text(`Account: ${activeAccount.label}`, { size: 11, color: "text-weak", truncate: true })]
@@ -1245,6 +1331,14 @@ export default plugin.defineWindow((ctx) => {
             size: "small",
             disabled: refreshing,
             onPress: view.Handler(() => startRefresh(provider.id)),
+          }),
+          ui.button({
+            key: `edit-${provider.id}`,
+            text: isBusy(`edit-provider:${provider.id}`) ? "Saving..." : "Edit",
+            size: "small",
+            variant: "outline",
+            disabled: isBusy(`edit-provider:${provider.id}`),
+            onPress: view.Handler(() => editProviderFlow(provider)),
           }),
           ui.button({ text: "Open", size: "small", variant: "outline", onPress: open }),
         ],
@@ -1324,6 +1418,9 @@ export default plugin.defineWindow((ctx) => {
         ui.text(provider.id, { size: 17, weight: "semibold", color: "text-strong" }),
         ...badges,
       ]),
+      ...(provider.name && provider.name !== provider.id
+        ? [ui.text(provider.name, { size: 13, color: "text-base", wrap: true })]
+        : []),
       ui.text(provider.baseURL, { size: 12, mono: true, color: "text-weak", wrap: true }),
       ...(provider.lastError
         ? [
@@ -1334,6 +1431,13 @@ export default plugin.defineWindow((ctx) => {
           ]
         : []),
       ui.row({ w: "full", align: "center", gap: 8, wrap: true }, [
+        ui.button({
+          text: isBusy(`edit-provider:${provider.id}`) ? "Saving..." : "Edit provider",
+          size: "small",
+          variant: "outline",
+          disabled: isBusy(`edit-provider:${provider.id}`),
+          onPress: view.Handler(() => editProviderFlow(provider)),
+        }),
         ui.button({
           text: refreshLabel,
           size: "small",
