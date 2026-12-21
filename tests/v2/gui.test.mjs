@@ -746,7 +746,7 @@ test("GUI Edit account modal loads the key hidden as dots and an eye button reve
   assert.equal(fields()[1].props.editor.Text().includes(secret), false, "the hidden field holds no key text")
   assert.equal(fields()[1].props.readOnly, true, "the hidden dots field takes no typing")
   const hiddenFieldKey = fields()[1].props.key
-  assert.equal(eye().props.icon, "outline-eye")
+  assert.equal(eye().props.icon, "outline-eye-slash", "the hidden state shows a slashed eye")
   assert.equal(eye().props.label, "Show API key")
   assert.equal(eye().props.color, "icon-strong", "the eye is white in the hidden state")
   assert.equal(eye().props.pin?.right !== undefined, true, "the eye button sits inside the field on the right")
@@ -757,13 +757,13 @@ test("GUI Edit account modal loads the key hidden as dots and an eye button reve
   assert.equal(fields()[1].props.editor.Text(), secret, "the eye reveals the current key in the editable field")
   assert.equal(fields()[1].props.readOnly, false, "the visible key field takes typing")
   assert.notEqual(fields()[1].props.key, hiddenFieldKey, "the keyed field is replaced when the view changes")
-  assert.equal(eye().props.icon, "outline-eye-slash", "the eye shows a slash while the key is visible")
+  assert.equal(eye().props.icon, "outline-eye", "the visible state shows an open eye")
   assert.equal(eye().props.label, "Hide API key")
   assert.equal(eye().props.color, "icon-strong", "the eye is white in the visible state")
   eye().props.onPress()
   assert.match(fields()[1].props.editor.Text(), /^•+$/, "the eye hides the key as dots again")
   assert.equal(fields()[1].props.readOnly, true, "the hidden field is read-only again")
-  assert.equal(eye().props.icon, "outline-eye")
+  assert.equal(eye().props.icon, "outline-eye-slash")
 
   fields()[0].props.editor.SetText("Personal 2")
   gui
@@ -801,14 +801,14 @@ test("GUI Add account and Add provider modals include a white eye button for the
     gui.walk(gui.dialogTree(), (entry) => entry.kind === "iconButton" && String(entry.props.key ?? "").includes("eye"))[0]
   assert.equal(accountFields().length, 2)
   assert.equal(accountFields()[1].props.readOnly, false, "the new account key starts visible and editable")
-  assert.equal(accountEye().props.icon, "outline-eye-slash")
+  assert.equal(accountEye().props.icon, "outline-eye")
   assert.equal(accountEye().props.color, "icon-strong")
   accountFields()[0].props.editor.SetText("New Account")
   accountFields()[1].props.editor.SetText("sk-test-new-account")
   accountEye().props.onPress()
   assert.match(accountFields()[1].props.editor.Text(), /^•+$/, "the eye hides the new account key as dots")
   assert.equal(accountFields()[1].props.readOnly, true)
-  assert.equal(accountEye().props.icon, "outline-eye")
+  assert.equal(accountEye().props.icon, "outline-eye-slash")
   assert.equal(accountEye().props.color, "icon-strong")
   gui
     .walk(gui.dialogTree(), (entry) => entry.kind === "button" && entry.props.text === "Add account")
@@ -832,7 +832,7 @@ test("GUI Add account and Add provider modals include a white eye button for the
   const providerEye = () =>
     gui.walk(gui.dialogTree(), (entry) => entry.kind === "iconButton" && String(entry.props.key ?? "").includes("eye"))[0]
   assert.equal(providerFields().length, 4, "provider modal has ID, name, URL and API key fields")
-  assert.equal(providerEye().props.icon, "outline-eye-slash")
+  assert.equal(providerEye().props.icon, "outline-eye")
   assert.equal(providerEye().props.color, "icon-strong")
   providerFields()[0].props.editor.SetText("new-proxy")
   providerFields()[1].props.editor.SetText("New Proxy")

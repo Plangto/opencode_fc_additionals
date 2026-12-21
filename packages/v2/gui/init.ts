@@ -1054,7 +1054,7 @@ export default plugin.defineWindow((ctx) => {
         }),
         ui.iconButton({
           key: `${options.keyPrefix}-eye`,
-          icon: options.keyShown ? "outline-eye-slash" : "outline-eye",
+          icon: options.keyShown ? "outline-eye" : "outline-eye-slash",
           label: options.keyShown ? "Hide API key" : "Show API key",
           help: options.keyShown ? "Hide API key" : "Show API key",
           variant: "ghost",
