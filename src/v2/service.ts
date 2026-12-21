@@ -2191,6 +2191,129 @@ export function createService(host: Host, options: PluginOptions, runtime: Servi
     )
   }
 
+  interface CapturedKeyAccount {
+    readonly credentialID: string
+    readonly label: string
+    readonly key: string
+    readonly active: boolean
+  }
+
+  /**
+   * Reads key credentials of an integration before its provider config is renamed or reloaded.
+   * OpenCode keys credentials by integration ID, so a renamed provider loses its accounts
+   * unless the plugin copies them to the new ID.
+   */
+  async function captureKeyAccounts(integrationID: string): Promise<{ accounts: CapturedKeyAccount[]; skipped: string[] }> {
+    const accounts: CapturedKeyAccount[] = []
+    const skipped: string[] = []
+    let info: unknown
+    try {
+      const result = await host.integration.get({ integrationID })
+      info = isRecord(result) && isRecord(result.data) ? result.data : result
+    } catch {
+      return { accounts, skipped }
+    }
+    const connections = isRecord(info) && Array.isArray(info.connections) ? info.connections : []
+    if (connections.length === 0) return { accounts, skipped }
+    const hidden = await hiddenAccountIds()
+    let activeID: string | undefined
+    try {
+      const active = await host.integration.connection.active(integrationID)
+      if (isRecord(active) && active.type === "credential" && typeof active.id === "string") activeID = active.id
+    } catch {
+      activeID = undefined
+    }
+    const seen = new Set<string>()
+    for (const connection of connections) {
+      if (!isRecord(connection) || connection.type !== "credential" || typeof connection.id !== "string") continue
+      if (hidden.has(connection.id) || seen.has(connection.id)) continue
+      seen.add(connection.id)
+      const label = typeof connection.label === "string" && connection.label.trim() ? connection.label.trim() : "API key"
+      let value: unknown
+      try {
+        value = await host.integration.connection.resolve(connection as Parameters<typeof host.integration.connection.resolve>[0])
+      } catch {
+        value = undefined
+      }
+      if (!isRecord(value) || value.type !== "key" || typeof value.key !== "string" || value.key.length === 0) {
+        // OAuth and external accounts cannot be copied through the plugin API.
+        skipped.push(label)
+        continue
+      }
+      accounts.push({ credentialID: connection.id, label, key: value.key, active: connection.id === activeID })
+    }
+    // Copy inactive accounts first and the old active account last, so the new integration selects it.
+    accounts.sort((a, b) => Number(a.active) - Number(b.active))
+    return { accounts, skipped }
+  }
+
+  async function integrationHasKeyMethod(integrationID: string): Promise<boolean> {
+    let info: unknown
+    try {
+      const result = await host.integration.get({ integrationID })
+      info = isRecord(result) && isRecord(result.data) ? result.data : result
+    } catch {
+      return false
+    }
+    const methods = isRecord(info) && Array.isArray(info.methods) ? info.methods : []
+    return methods.some((method: unknown) => isRecord(method) && method.type === "key")
+  }
+
+  /** Waits for OpenCode to adopt the renamed provider's integration before storing its keys. */
+  async function connectKeyWhenReady(
+    integrationID: string,
+    account: CapturedKeyAccount,
+    signal: AbortSignal,
+  ): Promise<void> {
+    let lastError: unknown
+    for (let attempt = 0; attempt < 20; attempt++) {
+      if (attempt > 0) await abortableDelay(100, signal)
+      checkpoint(signal)
+      if (!(await integrationHasKeyMethod(integrationID))) {
+        lastError = lastError ?? new Error("the new integration is not ready yet")
+        continue
+      }
+      try {
+        await host.integration.connect.key({ integrationID, key: account.key, label: account.label })
+        return
+      } catch (error) {
+        lastError = error
+      }
+    }
+    throw lastError ?? new Error("the new integration is not ready yet")
+  }
+
+  /** Copies captured key accounts to the renamed integration and removes old copies after all moved. */
+  async function restoreKeyAccounts(
+    newID: string,
+    captured: { accounts: readonly CapturedKeyAccount[]; skipped: readonly string[] },
+    signal: AbortSignal,
+  ): Promise<string> {
+    const failed = [...captured.skipped]
+    let moved = 0
+    for (const account of captured.accounts) {
+      try {
+        await connectKeyWhenReady(newID, account, signal)
+        moved++
+      } catch {
+        failed.push(account.label)
+      }
+    }
+    let note = moved > 0 ? ` Copied ${moved} account(s) to '${newID}'.` : ""
+    if (failed.length > 0) note += ` Could not copy account(s): ${failed.join(", ")}. Enter their key again for '${newID}'.`
+    // Remove the old credentials only after every old account was copied, so no key is lost.
+    if (moved === captured.accounts.length && failed.length === 0 && host.credential?.remove) {
+      for (const account of captured.accounts) {
+        try {
+          await host.credential.remove({ credentialID: account.credentialID })
+        } catch {
+          // Keeping an old copy is safer than failing the rename.
+        }
+      }
+    }
+    return note
+  }
+
   async function updateProviderLocked(input: UpdateProviderInput, signal: AbortSignal): Promise<ManageResult> {
     const idError = validateProviderId(input.providerID)
     if (idError) return { ok: false, code: "invalid", message: idError }
@@ -2213,6 +2336,8 @@ export function createService(host: Host, options: PluginOptions, runtime: Servi
     }
     await ensureObserved(signal)
     await ensureOwnership(signal)
+    // Capture stored accounts before the rename removes the old integration from OpenCode.
+    const capturedAccounts = renamed ? await captureKeyAccounts(integrationIdOf(id)) : { accounts: [], skipped: [] }
     checkpoint(signal)
     let configPath: string
     try {
@@ -2259,12 +2384,25 @@ export function createService(host: Host, options: PluginOptions, runtime: Servi
     }
     forget(id)
     if (renamed) forget(newID)
+    let renameNote = ""
+    if (renamed) {
+      renameNote = await restoreKeyAccounts(newID, capturedAccounts, signal)
+      // Discover models again under the new provider ID with the copied accounts.
+      try {
+        const refreshed = await refreshLocked({ providerID: newID, clearCache: true }, signal)
+        const failure = refreshed.errors[0]
+        if (failure !== undefined) renameNote += ` Model refresh failed: ${failure}`
+      } catch (error) {
+        if (error instanceof CancelledError) throw error
+        renameNote += ` Model refresh failed: ${safeMessage(error)}`
+      }
+    }
     await refreshAccountCache()
     return {
       ok: true,
       providerID: newID,
       message: renamed
-        ? `Provider '${id}' renamed to '${newID}' in ${configPath}.${reloadWarning}`
+        ? `Provider '${id}' renamed to '${newID}' in ${configPath}.${renameNote}${reloadWarning}`
         : `Provider '${newID}' updated in ${configPath}.${reloadWarning}`,
     }
   }

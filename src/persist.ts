@@ -195,3 +195,83 @@ export async function updateProviderInLocalConfig(
   await atomicWrite(target.path, next.endsWith("\n") ? next : `${next}\n`)
   return { path: target.path, providerId: newProviderId }
 }
+
+interface ReadConfigResult {
+  target: { path: string; exists: boolean }
+  original: string
+  config: LocalConfig
+}
+
+async function readConfigForEdit(): Promise<ReadConfigResult> {
+  const target = await resolveGlobalConfigPath()
+  if (!target.exists) throw new Error("Global OpenCode config does not exist.")
+  const original = await fs.readFile(target.path, "utf8")
+  const config = parseConfig(original, target.path)
+  if (
+    config.provider !== undefined &&
+    (typeof config.provider !== "object" || config.provider === null || Array.isArray(config.provider))
+  ) {
+    throw new Error(`Refusing to modify ${target.path}: "provider" must be an object`)
+  }
+  return { target, original, config }
+}
+
+/** Removes `provider.<id>` from the global OpenCode config, keeping comments and other entries. */
+export async function removeProviderFromLocalConfig(providerId: string): Promise<{ path: string }> {
+  const { target, original, config } = await readConfigForEdit()
+  if ((config.provider ?? {})[providerId] === undefined) {
+    throw new Error(`Provider '${providerId}' does not exist in ${target.path}`)
+  }
+  const next = applyEdits(original, modify(original, ["provider", providerId], undefined, FORMAT))
+  parseConfig(next, target.path)
+  await atomicWrite(target.path, next.endsWith("\n") ? next : `${next}\n`)
+  return { path: target.path }
+}
+
+/** Turns 5h auto refresh on or off for one provider in the global OpenCode config. */
+export async function setProviderAutoRefreshInLocalConfig(
+  providerId: string,
+  enabled: boolean,
+): Promise<{ path: string }> {
+  const { target, original, config } = await readConfigForEdit()
+  const existing = (config.provider ?? {})[providerId]
+  if (existing === undefined) throw new Error(`Provider '${providerId}' does not exist in ${target.path}`)
+  const next = applyEdits(
+    original,
+    modify(original, ["provider", providerId, "autoRefresh"], enabled ? true : undefined, FORMAT),
+  )
+  parseConfig(next, target.path)
+  await atomicWrite(target.path, next.endsWith("\n") ? next : `${next}\n`)
+  return { path: target.path }
+}
+
+/** Sets or resets max input / output token limits on one model in `provider.<id>.models`.**/
+export async function updateModelLimitInLocalConfig(
+  providerId: string,
+  modelId: string,
+  limit: { input?: number; output?: number },
+): Promise<{ path: string }> {
+  const { target, original, config } = await readConfigForEdit()
+  const provider = (config.provider ?? {})[providerId]
+  if (provider === undefined) throw new Error(`Provider '${providerId}' does not exist in ${target.path}`)
+  const models = provider.models
+  if (models === undefined || typeof models !== "object" || models === null || Array.isArray(models)) {
+    throw new Error(`Provider '${providerId}' has no models to configure in ${target.path}`)
+  }
+  if ((models as Record<string, unknown>)[modelId] === undefined) {
+    throw new Error(`Model '${modelId}' does not exist in provider '${providerId}' in ${target.path}`)
+  }
+  let next = original
+  const apply = (jsonPath: (string | number)[], value: unknown) => {
+    next = applyEdits(next, modify(next, jsonPath, value, FORMAT))
+  }
+  for (const field of ["input", "output"] as const) {
+    const value = limit[field]
+    if (value === undefined) continue
+    if (!Number.isInteger(value) || value < 0) throw new Error("Token limit must be a whole number (0 for default).")
+    apply(["provider", providerId, "models", modelId, "limit", field], value === 0 ? undefined : value)
+  }
+  parseConfig(next, target.path)
+  await atomicWrite(target.path, next.endsWith("\n") ? next : `${next}\n`)
+  return { path: target.path }
+}

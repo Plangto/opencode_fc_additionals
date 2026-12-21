@@ -8,7 +8,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ## [Unreleased]
 
 ### Added
-- **V2 package 1.7.15-1.7.17**: new `updateProvider` RPC changes a provider's display name, base URL or ID (renaming moves `providers.<id>` and this plugin's per-provider options). The Desktop GUI Edit button opens one modal dialog for ID, display name and base URL. The V2 TUI Providers+ detail view has an **Edit provider** action (key `e`) with the same fields prefilled. See `packages/v2/CHANGELOG.md`.
+- **V2 package 1.7.15-1.7.20**: new `updateProvider` RPC changes a provider's display name, base URL or ID (renaming moves `providers.<id>` and this plugin's per-provider options). The Desktop GUI Edit button opens one modal dialog for ID, display name and base URL. The V2 TUI Providers+ detail view has an **Edit provider** action (key `e`) with the same fields prefilled. See `packages/v2/CHANGELOG.md`.
+- **V1 TUI parity:** new `/providers` Providers+ menu (provider list, add, refresh all, edit, add models, reload one provider, auto refresh, model settings, delete), plus `/delete-provider`, `/model-settings` and per-provider 5h `autoRefresh` with a server timer. New `delete-provider` and `model-settings` agent tools.
+
+### Fixed
+- **Edit provider keeps keys, accounts and model IDs:** V2 `updateProvider` now captures the provider's stored key accounts before a rename, copies them to the new provider ID (active account stays active), removes the old copies when all moved, and re-discovers models under the new ID. Config models and plugin options move with the provider. V1 rename keeps the provider object (models, config API key/options) and warns when a key was stored in the auth store, because OpenCode keys auth entries by provider ID.
 
 ## [2.4.0] - 2026-12-21
 

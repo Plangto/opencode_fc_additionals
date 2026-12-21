@@ -3,7 +3,12 @@ import { tool } from "@opencode-ai/plugin"
 import { discoverAndEnrich } from "./discovery.js"
 import { sanitizeErrorMessage, sanitizeUrl } from "./security.js"
 import { reloadAllProviders, addProvider, validateAddProviderParams, validateEditProviderParams, persistProviderApiKey } from "./commands.js"
-import { persistProvidersToLocalConfig, updateProviderInLocalConfig } from "./persist.js"
+import {
+  persistProvidersToLocalConfig,
+  removeProviderFromLocalConfig,
+  updateModelLimitInLocalConfig,
+  updateProviderInLocalConfig,
+} from "./persist.js"
 import { shouldDiscover, getApiKey, type ProviderConfig, type OpenCodeConfig } from "./types.js"
 
 export const id = "opencode-fc-additionals"
@@ -19,6 +24,43 @@ export const server: Plugin = async ({ client }) => {
       service: id,
     },
   })
+
+  /** Refreshes providers with `autoRefresh: true` every 5 hours, like the V2 plugin. */
+  async function autoRefreshTick(): Promise<void> {
+    const { data: config } = await client.config.get()
+    const providers = (config?.provider as Record<string, ProviderConfig>) ?? {}
+    const auto: Record<string, ProviderConfig> = {}
+    for (const [providerId, provider] of Object.entries(providers)) {
+      if (provider.autoRefresh === true && provider.options?.baseURL) auto[providerId] = provider
+    }
+    if (Object.keys(auto).length === 0) return
+    const result = await reloadAllProviders(auto)
+    if (result.totalModels > 0) {
+      await persistProvidersToLocalConfig(client, auto, result.updatedProviderIds)
+    }
+    await client.app.log({
+      body: {
+        level: "info",
+        message: `Auto refresh: reloaded ${result.totalModels} model(s) from ${result.providerCount} provider(s).`,
+        service: id,
+      },
+    })
+  }
+
+  const autoRefreshTimer = setInterval(() => {
+    void autoRefreshTick().catch((error) => {
+      void client.app
+        .log({
+          body: {
+            level: "warn",
+            message: `Auto refresh failed: ${sanitizeErrorMessage(error)}`,
+            service: id,
+          },
+        })
+        .catch(() => undefined)
+    })
+  }, 5 * 60 * 60 * 1000)
+  autoRefreshTimer.unref?.()
 
   return {
     config: async (cfg: OpenCodeConfig) => {
@@ -216,16 +258,83 @@ export const server: Plugin = async ({ client }) => {
           if (validationError) return validationError
 
           try {
+            let existing: ProviderConfig = {}
+            try {
+              const { data: config } = await client.config.get()
+              existing = ((config?.provider as Record<string, ProviderConfig>) ?? {})[args.providerId] ?? {}
+            } catch {
+              // The config client is optional for the rename warning.
+            }
             const saved = await updateProviderInLocalConfig(args.providerId, {
               ...(params.newProviderId !== undefined ? { newProviderId: params.newProviderId } : {}),
               ...(params.name !== undefined ? { name: params.name } : {}),
               ...(params.baseURL !== undefined ? { baseURL: params.baseURL } : {}),
             })
-            return saved.providerId !== args.providerId
-              ? `Provider '${args.providerId}' renamed to '${saved.providerId}' in ${saved.path}. Restart OpenCode to apply the change.`
-              : `Provider '${saved.providerId}' updated in ${saved.path}. Restart OpenCode to apply the change.`
+            if (saved.providerId !== args.providerId) {
+              const warning = existing.options?.apiKey
+                ? ""
+                : " OpenCode stores auth keys per provider ID; if this provider had a key in the auth store, set it again for the new ID."
+              return `Provider '${args.providerId}' renamed to '${saved.providerId}' in ${saved.path}. Models and config options were kept.${warning} Restart OpenCode to apply the change.`
+            }
+            return `Provider '${saved.providerId}' updated in ${saved.path}. Restart OpenCode to apply the change.`
           } catch (error) {
             return `Failed to update provider: ${sanitizeErrorMessage(error)}`
+          }
+        },
+      }),
+
+      "delete-provider": tool({
+        description:
+          "Delete a provider from the global OpenCode config. Removes provider.<id> and keeps comments " +
+          "and other providers. Restart OpenCode to apply the change.",
+        args: {
+          providerId: tool.schema.string().describe("Provider ID to delete"),
+        },
+        async execute(args) {
+          try {
+            const saved = await removeProviderFromLocalConfig(args.providerId.trim())
+            return `Provider '${args.providerId.trim()}' deleted from ${saved.path}. Restart OpenCode to apply the change.`
+          } catch (error) {
+            return `Failed to delete provider: ${sanitizeErrorMessage(error)}`
+          }
+        },
+      }),
+
+      "model-settings": tool({
+        description:
+          "Set or reset the max input / max output token limits of one model in provider.<id>.models. " +
+          "Use 0 to restore the default. Restart OpenCode or reload models to apply.",
+        args: {
+          providerId: tool.schema.string().describe("Provider ID that owns the model"),
+          modelId: tool.schema.string().describe("Model ID as written under provider.<id>.models"),
+          input: tool.schema
+            .number()
+            .int()
+            .min(0)
+            .optional()
+            .describe("Max input tokens (0 restores the default)"),
+          output: tool.schema
+            .number()
+            .int()
+            .min(0)
+            .optional()
+            .describe("Max output tokens (0 restores the default)"),
+        },
+        async execute(args) {
+          if (args.input === undefined && args.output === undefined) {
+            return "Nothing to update: provide input and/or output token limits."
+          }
+          try {
+            const saved = await updateModelLimitInLocalConfig(args.providerId.trim(), args.modelId.trim(), {
+              ...(args.input !== undefined ? { input: args.input } : {}),
+              ...(args.output !== undefined ? { output: args.output } : {}),
+            })
+            const parts: string[] = []
+            if (args.input !== undefined) parts.push(`max input ${args.input === 0 ? "default" : args.input}`)
+            if (args.output !== undefined) parts.push(`max output ${args.output === 0 ? "default" : args.output}`)
+            return `Model '${args.providerId.trim()}/${args.modelId.trim()}' limits saved (${parts.join(", ")}) in ${saved.path}. Restart OpenCode or reload models to apply.`
+          } catch (error) {
+            return `Failed to update model limits: ${sanitizeErrorMessage(error)}`
           }
         },
       }),

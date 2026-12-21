@@ -4,7 +4,7 @@ import fs from "node:fs/promises"
 import tui, { id as tuiID } from "../../packages/v2/dist/v2/tui.js"
 import { rpcApi } from "../../packages/v2/dist/v2/client.js"
 import { createProvidersModel, metadataLine, modelTypeBadge } from "../../packages/v2/dist/v2/providers-ui.js"
-import { runAddModel, runAddProvider, runEditProvider, runSessionContext, runSettingsPlus } from "../../packages/v2/dist/v2/flows.js"
+import { runAccounts, runAddModel, runAddProvider, runEditProvider, runModelSettings, runRemoveProvider, runSessionContext, runSettingsPlus } from "../../packages/v2/dist/v2/flows.js"
 import { RPC_ID } from "../../packages/v2/dist/v2/rpc.js"
 import { assertNoSecret, until } from "./helpers.mjs"
 
@@ -93,6 +93,10 @@ function createContext({ prompts = [], confirms = [], selects = [], responses = 
           addProvider: method("addProvider"),
           addModel: method("addModel"),
           updateProvider: method("updateProvider"),
+          removeProvider: method("removeProvider"),
+          addAccount: method("addAccount"),
+          switchAccount: method("switchAccount"),
+          removeAccount: method("removeAccount"),
           setAutoRefresh: method("setAutoRefresh"),
           setModelThinking: method("setModelThinking"),
           setModelLimit: method("setModelLimit"),
@@ -511,14 +515,16 @@ test("fc_additionals lists providers (always with add-provider and refresh-all) 
   model.activate(2)
   assert.equal(model.view(), "detail")
   assert.equal(model.selected(), "proxy")
-  assert.deepEqual(model.rows().slice(0, 5), [
+  assert.deepEqual(model.rows().slice(0, 7), [
     { kind: "action", id: "edit" },
     { kind: "action", id: "add-model" },
     { kind: "action", id: "auto" },
     { kind: "action", id: "reload" },
+    { kind: "action", id: "accounts" },
+    { kind: "action", id: "delete" },
     { kind: "action", id: "back" },
   ])
-  const modelRows = model.rows().slice(5)
+  const modelRows = model.rows().slice(7)
   assert.deepEqual(modelRows, [
     { kind: "model", id: "a" },
     { kind: "model", id: "b" },
@@ -546,31 +552,86 @@ test("fc_additionals detail never truncates model IDs: every model is a selectab
   assert.equal(models[29].id, "vendor/model-29")
 })
 
-test("choosing a model in Providers+ points to OpenCode's model picker instead of opening a thinking picker", async () => {
+test("choosing a model in Providers+ opens Model Settings", async () => {
   const { model, calls, toasts } = await createModel({
-    sessionId: "ses_1",
+    prompts: ["64000"],
+    selects: ["input"],
     responses: {
       status: { providers: STATUS_PROVIDERS },
-      getSessionContext: { sessionID: "ses_1", providerID: "proxy", modelID: "a" },
-      setSessionThinking: { ok: true, message: "not expected", sessionID: "ses_1", providerID: "proxy", modelID: "a", enabled: true, effort: "high", applied: true, persisted: true },
+      setModelLimit: { ok: true, message: "Max input for 'proxy/a' set to 64000.", providerID: "proxy", modelID: "a", limit: { input: 64000 }, persisted: true },
     },
   })
   model.activate(2) // open proxy
-  model.activate(5) // choose model a
-  assert.equal(model.view(), "detail")
-  assert.equal(model.selectedModel(), undefined)
+  model.activate(7) // choose model a
+  await until(() => calls.some((c) => c.type === "rpc" && c.name === "setModelLimit"), 2000, "model settings save")
+  const field = calls.find((c) => c.type === "select" && /Model settings/.test(c.title))
+  assert.ok(field, "model settings select opened")
+  assert.deepEqual(field.values, ["input", "output"])
+  const prompt = calls.find((c) => c.type === "prompt")
+  assert.match(prompt.title, /Max input/)
+  assert.deepEqual(calls.find((c) => c.type === "rpc" && c.name === "setModelLimit").input, {
+    providerID: "proxy",
+    modelID: "a",
+    input: 64000,
+  })
   assert.equal(calls.some((c) => c.type === "rpc" && c.name === "setSessionThinking"), false)
   assert.equal(calls.some((c) => c.name === "setModelThinking"), false, "global default thinking is never written")
-  assert.equal(toasts.at(-1).variant, "info")
-  assert.match(toasts.at(-1).message, /model picker/i)
+  assert.equal(toasts.at(-1).variant, "success")
 })
 
-test("choosing a model without thinking options also points to OpenCode's model picker", async () => {
-  const { model, toasts } = await createModel({ responses: { status: { providers: STATUS_PROVIDERS } }, select: "proxy" })
-  model.activate(6) // model b has no thinking support
-  assert.equal(model.view(), "detail")
-  assert.equal(model.selectedModel(), undefined)
-  assert.match(toasts.at(-1).message, /model picker/i)
+/**
+ * createContext selects the first option unless `selects` supplies answers. Model settings
+ * therefore needs an explicit field answer; prompts supply the new token limit.
+ */
+test("Model Settings flow sends the chosen field and limit to setModelLimit", async () => {
+  const { ctx, calls, toasts } = createContext({
+    prompts: ["64k"],
+    selects: ["input"],
+    responses: {
+      setModelLimit: { ok: true, message: "Max input for 'proxy/a' set to 64000.", providerID: "proxy", modelID: "a", limit: { input: 64000 }, persisted: true },
+    },
+  })
+  await runModelSettings(ctx, "proxy", "a", { id: "a", name: "A", context: 128000, output: 8192 })
+  assert.deepEqual(calls.filter((c) => c.type === "rpc").map((c) => [c.name, c.input]), [
+    ["setModelLimit", { providerID: "proxy", modelID: "a", input: 64000 }],
+  ])
+  assert.equal(toasts.at(-1).variant, "success")
+})
+
+test("delete provider flow confirms, calls removeProvider and reports success", async () => {
+  const { ctx, calls, confirms, toasts } = createContext({
+    confirms: [true],
+    responses: {
+      removeProvider: { ok: true, message: "Provider 'proxy' removed from /remote/project/opencode.jsonc.", providerID: "proxy" },
+    },
+  })
+  const removed = await runRemoveProvider(ctx, "proxy")
+  assert.equal(removed, true)
+  assert.deepEqual(calls.filter((c) => c.type === "rpc").map((c) => [c.name, c.input]), [
+    ["removeProvider", { providerID: "proxy" }],
+  ])
+  assert.equal(toasts.at(-1).variant, "success")
+})
+
+test("accounts flow adds, switches and removes accounts through RPCs", async () => {
+  const account1 = { id: "cred_1", label: "Personal", method: "key", active: true }
+  const account2 = { id: "cred_2", label: "Work", method: "key", active: false }
+  const status = (accounts) => ({ providers: [{ id: "proxy", baseURL: "https://api.example.com/v1", models: 1, modelIDs: ["a"], modelDetails: [{ id: "a", name: "a" }], accounts }] })
+  const { ctx, calls, toasts } = createContext({
+    prompts: ["Work", "sk-test-work"],
+    selects: ["add", "done"],
+    responses: {
+      status: [status([account1]), status([account1]), status([account2, account1]), status([account2, account1])],
+      addAccount: { ok: true, message: "Account 'Work' added for 'proxy'.", providerID: "proxy", accounts: [account1, account2] },
+    },
+  })
+  await runAccounts(ctx, "proxy")
+  const rpc = calls.filter((c) => c.type === "rpc" && c.name !== "status")
+  assert.deepEqual(rpc.map((c) => [c.name, c.input]), [
+    ["addAccount", { providerID: "proxy", label: "Work", apiKey: "sk-test-work" }],
+  ])
+  assert.equal(toasts.at(-1).variant, "success")
+  assertNoSecret(toasts, "accounts toasts", ["sk-test-work"])
 })
 
 test("refresh-all in the list view calls refresh once and adopts the returned status", async () => {

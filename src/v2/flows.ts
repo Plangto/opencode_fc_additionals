@@ -414,6 +414,256 @@ async function askAddedModelThinking(
   }
 }
 
+/**
+ * Deletes a provider from the global config. Without `providerID` the provider is picked first.
+ * Returns true when the provider was deleted.
+ */
+export async function runRemoveProvider(ctx: Context, providerID?: string): Promise<boolean> {
+  const client = api(ctx)
+  let selected = providerID
+  if (selected === undefined) {
+    let providers: Awaited<ReturnType<typeof client.status>>
+    try {
+      providers = await client.status()
+    } catch (error) {
+      ctx.ui.toast.show({ title: "Delete provider failed", message: errorMessage(error), variant: "error" })
+      return false
+    }
+    if (providers.length === 0) {
+      ctx.ui.toast.show({ message: "No providers configured.", variant: "warning" })
+      return false
+    }
+    selected = await ctx.ui.dialog.select<string>({
+      title: "Delete provider - which provider?",
+      options: providers.map((provider) => ({
+        title: provider.name && provider.name !== provider.id ? `${provider.id} — ${provider.name}` : provider.id,
+        value: provider.id,
+        description: `${provider.baseURL} - ${provider.models} model(s)`,
+      })),
+    })
+    if (selected === undefined) {
+      ctx.ui.toast.show({ message: "Delete provider cancelled.", variant: "info" })
+      return false
+    }
+  }
+  const confirmed = await ctx.ui.dialog.confirm({
+    title: `Delete provider — ${selected}`,
+    message: `Remove '${selected}' from your global OpenCode config? This cannot be undone.`,
+    label: { confirm: "Delete provider", cancel: "Cancel" },
+  })
+  if (confirmed !== true) {
+    ctx.ui.toast.show({ message: "Delete provider cancelled.", variant: "info" })
+    return false
+  }
+  ctx.ui.toast.show({ message: `Deleting provider '${selected}'...`, variant: "info" })
+  try {
+    const result = await client.removeProvider({ providerID: selected })
+    if (!result.ok) {
+      ctx.ui.toast.show({ title: "Delete provider failed", message: result.message, variant: "error", duration: 8000 })
+      return false
+    }
+    ctx.ui.toast.show({ message: result.message, variant: "success", duration: 6000 })
+    return true
+  } catch (error) {
+    ctx.ui.toast.show({ title: "Delete provider failed", message: errorMessage(error), variant: "error" })
+    return false
+  }
+}
+
+/** Model Settings: changes the max input / max output token limit of one model. */
+export async function runModelSettings(
+  ctx: Context,
+  providerID: string,
+  modelID: string,
+  detail?: ModelDetail,
+): Promise<boolean> {
+  const client = api(ctx)
+  let model = detail
+  if (model === undefined) {
+    try {
+      const providers = await client.status()
+      model = providers.find((provider) => provider.id === providerID)?.modelDetails?.find((entry) => entry.id === modelID)
+    } catch (error) {
+      ctx.ui.toast.show({ title: "Model settings failed", message: errorMessage(error), variant: "error" })
+      return false
+    }
+  }
+  if (model === undefined) {
+    ctx.ui.toast.show({ title: "Model settings failed", message: `Model '${providerID}/${modelID}' was not found.`, variant: "error" })
+    return false
+  }
+  const field = await ctx.ui.dialog.select<"input" | "output">({
+    title: `Model settings — ${providerID}/${modelID} (thinking is set in the model picker)`,
+    options: [
+      { value: "input", title: `Max input: ${model.inputLimit ?? model.context ?? "default"}`, description: "Change max input tokens" },
+      { value: "output", title: `Max output: ${model.output ?? "default"}`, description: "Change max output tokens" },
+    ],
+  })
+  if (field === undefined) {
+    ctx.ui.toast.show({ message: "Model settings unchanged.", variant: "info" })
+    return false
+  }
+  const current = field === "input" ? (model.inputLimit ?? model.context) : model.output
+  const label = field === "input" ? "Max input" : "Max output"
+  const raw = await ctx.ui.dialog.prompt({
+    title: `${label} — ${providerID}/${modelID}`,
+    description: "Enter a token limit (e.g. 128000 or 128k). Enter 0 for the default.",
+    placeholder: "default",
+    ...(current !== undefined ? { value: String(current) } : {}),
+  })
+  if (raw === undefined) {
+    ctx.ui.toast.show({ message: "Model settings unchanged.", variant: "info" })
+    return false
+  }
+  const trimmed = raw.trim()
+  const value = trimmed === "" || trimmed === "0" ? 0 : parseTokenCount(trimmed)
+  if (value === null || value === undefined || value < 0) {
+    ctx.ui.toast.show({ message: "Invalid limit. Enter a whole number (e.g. 128000 or 128k), or 0 for the default.", variant: "error" })
+    return false
+  }
+  try {
+    const result = await client.setModelLimit({ providerID, modelID, [field]: value })
+    if (!result.ok) {
+      ctx.ui.toast.show({ title: "Setting not saved", message: result.message, variant: "error", duration: 8000 })
+      return false
+    }
+    ctx.ui.toast.show({
+      message: result.message,
+      variant: result.persisted ? "success" : "warning",
+      duration: result.persisted ? 4000 : 8000,
+    })
+    return true
+  } catch (error) {
+    ctx.ui.toast.show({ title: "Setting not saved", message: errorMessage(error), variant: "error" })
+    return false
+  }
+}
+
+/** Accounts menu: add, switch and remove stored accounts for one provider. */
+export async function runAccounts(ctx: Context, providerID: string): Promise<boolean> {
+  const client = api(ctx)
+  let changed = false
+  for (;;) {
+    let providers: Awaited<ReturnType<ProvidersApi["status"]>>
+    try {
+      providers = await client.status()
+    } catch (error) {
+      ctx.ui.toast.show({ title: "Accounts failed", message: errorMessage(error), variant: "error" })
+      return changed
+    }
+    const provider = providers.find((entry) => entry.id === providerID)
+    if (provider === undefined) {
+      ctx.ui.toast.show({ message: `Provider '${providerID}' was not found.`, variant: "warning" })
+      return changed
+    }
+    const accounts = provider.accounts ?? []
+    const stored = accounts.filter((account) => account.method !== "env")
+    const options: Array<{ readonly title: string; readonly value: string; readonly description: string }> = [
+      { title: "+ Add account…", value: "add", description: "Store a named API key in OpenCode credentials" },
+    ]
+    for (const account of accounts) {
+      if (account.method === "env") {
+        options.push({ title: `Environment: ${account.label.replace(/^Environment:\s*/, "")}${account.active ? " ✓" : ""}`, value: "noop", description: "Set by environment variables" })
+      } else if (account.active) {
+        options.push({ title: `Active: ${account.label}`, value: "noop", description: "Current account" })
+      } else {
+        options.push({ title: `Switch to: ${account.label}`, value: `use:${account.id}`, description: "Make this the active account" })
+      }
+    }
+    if (stored.length > 0) {
+      options.push({ title: "Remove account…", value: "remove", description: "Delete a stored account" })
+    }
+    options.push({ title: "Done", value: "done", description: "Close the accounts menu" })
+    const pick = await ctx.ui.dialog.select<string>({
+      title: `Accounts — ${providerID} (${accounts.length > 0 ? `${accounts.length} account(s)` : "no accounts yet"})`,
+      options,
+    })
+    if (pick === undefined || pick === "done") return changed
+    if (pick === "add") {
+      const labelRaw = await ctx.ui.dialog.prompt({
+        title: `Add account — ${providerID}`,
+        description: "Enter a name for this account.",
+        placeholder: "Personal",
+      })
+      if (labelRaw === undefined) continue
+      const label = labelRaw.trim()
+      if (!label) {
+        ctx.ui.toast.show({ message: "Account name is required.", variant: "warning" })
+        continue
+      }
+      const keyRaw = await ctx.ui.dialog.prompt({
+        title: `Add account — API key (${label}) - NOT masked, visible as you type`,
+        description:
+          "Warning: this field shows the key in plain text on screen. The key is stored with OpenCode credentials on the server, never in config.",
+        placeholder: "sk-...",
+      })
+      if (keyRaw === undefined) continue
+      const apiKey = keyRaw.trim()
+      if (!apiKey) {
+        ctx.ui.toast.show({ message: "API key is required.", variant: "warning" })
+        continue
+      }
+      try {
+        const result = await client.addAccount({ providerID, label, apiKey })
+        if (!result.ok) {
+          ctx.ui.toast.show({ title: "Account not added", message: result.message, variant: "error", duration: 8000 })
+          continue
+        }
+        changed = true
+        ctx.ui.toast.show({ message: result.message, variant: "success", duration: 5000 })
+      } catch (error) {
+        ctx.ui.toast.show({ title: "Account not added", message: errorMessage(error), variant: "error" })
+      }
+      continue
+    }
+    if (pick.startsWith("use:")) {
+      const accountID = pick.slice(4)
+      try {
+        const result = await client.switchAccount({ providerID, accountID })
+        if (!result.ok) {
+          ctx.ui.toast.show({ title: "Account not switched", message: result.message, variant: "error", duration: 8000 })
+          continue
+        }
+        changed = true
+        ctx.ui.toast.show({ message: result.message, variant: "success", duration: 5000 })
+      } catch (error) {
+        ctx.ui.toast.show({ title: "Account not switched", message: errorMessage(error), variant: "error" })
+      }
+      continue
+    }
+    if (pick === "remove") {
+      if (stored.length === 0) continue
+      const accountID = await ctx.ui.dialog.select<string>({
+        title: `Remove account — ${providerID}`,
+        options: stored.map((account) => ({
+          title: `${account.label}${account.active ? " (active)" : ""}`,
+          value: account.id,
+          description: account.active ? "Active account; OpenCode switches to another account" : "Stored credential",
+        })),
+      })
+      if (accountID === undefined) continue
+      const account = stored.find((entry) => entry.id === accountID)
+      const confirmed = await ctx.ui.dialog.confirm({
+        title: `Remove account — ${providerID}`,
+        message: `Remove account '${account?.label ?? accountID}'?`,
+        label: { confirm: "Remove account", cancel: "Cancel" },
+      })
+      if (confirmed !== true) continue
+      try {
+        const result = await client.removeAccount({ providerID, accountID })
+        if (!result.ok) {
+          ctx.ui.toast.show({ title: "Account not removed", message: result.message, variant: "error", duration: 8000 })
+          continue
+        }
+        changed = true
+        ctx.ui.toast.show({ message: result.message, variant: "success", duration: 5000 })
+      } catch (error) {
+        ctx.ui.toast.show({ title: "Account not removed", message: errorMessage(error), variant: "error" })
+      }
+    }
+  }
+}
+
 /** Settings+ flow: shared plugin settings outside Providers+ (currently the provider request timeout). */
 export async function runSettingsPlus(ctx: Context): Promise<boolean> {
   const client = api(ctx)

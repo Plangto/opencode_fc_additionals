@@ -149,15 +149,25 @@ test("a provider with models: {} stays eligible even when the host already carri
   }
 })
 
-test("updateProvider edits name and baseURL and renames providers.<id> with plugin options", async () => {
+test("updateProvider edits name and baseURL, keeps models and options, and renames with accounts", async () => {
   const directory = await tempDir()
   const configFile = testConfigPath(directory, "opencode.jsonc")
   await fs.writeFile(
     configFile,
     JSON.stringify(
       {
-        plugins: [{ package: "@plangto/opencode_fc_additionals_v2@1.7.15", options: { providers: { proxy: { autoRefresh: false } } } }],
-        providers: { proxy: { name: "Proxy", settings: { baseURL: fixture.baseURL } } },
+        plugins: [
+          {
+            package: "@plangto/opencode_fc_additionals_v2@1.7.15",
+            options: { providers: { proxy: { autoRefresh: false } } },
+          },
+        ],
+        providers: {
+          proxy: {
+            name: "Proxy",
+            settings: { baseURL: fixture.baseURL },
+          },
+        },
       },
       null,
       2,
@@ -165,25 +175,106 @@ test("updateProvider edits name and baseURL and renames providers.<id> with plug
   )
   const { host, cleanup, handlers } = await boot({ directory, configFromFile: true })
   try {
+    // Simulate core reacting to config.updated: re-read the config file on integration reload.
+    const originalIntegrationReload = host.integration.reload
+    host.integration.reload = async () => {
+      await host.configReload()
+      await originalIntegrationReload()
+    }
+    const added1 = await handlers.addAccount({ providerID: "proxy", label: "Personal", apiKey: KEY_ONE })
+    assert.equal(added1.ok, true, JSON.stringify(added1))
+    const added2 = await handlers.addAccount({ providerID: "proxy", label: "Work", apiKey: KEY_TWO })
+    assert.equal(added2.ok, true, JSON.stringify(added2))
+
     const edited = await handlers.updateProvider({ providerID: "proxy", name: "My Proxy", baseURL: "https://api2.example.com/v1" })
     assert.equal(edited.ok, true, JSON.stringify(edited))
     assert.equal(edited.providerID, "proxy")
     let config = JSON.parse(await fs.readFile(configFile, "utf8"))
     assert.equal(config.providers.proxy.name, "My Proxy")
     assert.equal(config.providers.proxy.settings.baseURL, "https://api2.example.com/v1")
+    // Point back to the local fixture so the rename refresh finds models.
+    const restored = await handlers.updateProvider({ providerID: "proxy", baseURL: fixture.baseURL })
+    assert.equal(restored.ok, true, JSON.stringify(restored))
 
     const renamed = await handlers.updateProvider({ providerID: "proxy", newProviderID: "proxy2" })
     assert.equal(renamed.ok, true, JSON.stringify(renamed))
     assert.equal(renamed.providerID, "proxy2")
+    assert.match(renamed.message, /Copied 2 account\(s\) to 'proxy2'/)
     config = JSON.parse(await fs.readFile(configFile, "utf8"))
     assert.equal(config.providers.proxy, undefined)
     assert.equal(config.providers.proxy2.name, "My Proxy")
     assert.equal(config.plugins[0].options.providers.proxy2.autoRefresh, false)
     assert.equal(config.plugins[0].options.providers.proxy, undefined)
 
+    const status = await handlers.status({})
+    const renamedProvider = status.providers.find((p) => p.id === "proxy2")
+    assert.ok(renamedProvider, "renamed provider is listed")
+    assert.deepEqual(
+      renamedProvider.accounts.map((a) => [a.label, a.active]),
+      [
+        ["Personal", false],
+        ["Work", true],
+      ],
+    )
+    const renamedRecord = host.records().get("proxy2")
+    assert.ok(renamedRecord, "renamed provider is loaded by the host")
+    assert.deepEqual(
+      [...renamedRecord.models.keys()],
+      ["model-two"],
+      "models reload under the new ID with the migrated active account",
+    )
+
+    const switched = await handlers.switchAccount({
+      providerID: "proxy2",
+      accountID: renamedProvider.accounts.find((a) => a.label === "Personal").id,
+    })
+    assert.equal(switched.ok, true, JSON.stringify(switched))
+    assert.deepEqual([...host.records().get("proxy2").models.keys()], ["model-one"])
+
     const invalid = await handlers.updateProvider({ providerID: "proxy2", newProviderID: "bad id!" })
     assert.equal(invalid.ok, false)
     assert.equal(invalid.code, "invalid")
+  } finally {
+    await cleanup()
+  }
+})
+
+test("updateProvider rename moves config models and plugin options to the new ID", async () => {
+  const directory = await tempDir()
+  const configFile = testConfigPath(directory, "opencode.jsonc")
+  await fs.writeFile(
+    configFile,
+    JSON.stringify(
+      {
+        plugins: [{ package: "@plangto/opencode_fc_additionals_v2@1.7.15", options: { providers: { proxy: { autoRefresh: false } } } }],
+        providers: {
+          proxy: {
+            name: "Proxy",
+            settings: { baseURL: fixture.baseURL },
+            models: { "custom-model": { name: "Custom", limit: { input: 1000, output: 100 } } },
+          },
+        },
+      },
+      null,
+      2,
+    ),
+  )
+  const { host, cleanup, handlers } = await boot({ directory, configFromFile: true })
+  try {
+    const originalIntegrationReload = host.integration.reload
+    host.integration.reload = async () => {
+      await host.configReload()
+      await originalIntegrationReload()
+    }
+    const renamed = await handlers.updateProvider({ providerID: "proxy", newProviderID: "proxy2" })
+    assert.equal(renamed.ok, true, JSON.stringify(renamed))
+    assert.equal(renamed.providerID, "proxy2")
+    const config = JSON.parse(await fs.readFile(configFile, "utf8"))
+    assert.equal(config.providers.proxy, undefined)
+    assert.equal(config.providers.proxy2.models["custom-model"].name, "Custom")
+    assert.equal(config.providers.proxy2.models["custom-model"].limit.input, 1000)
+    assert.equal(config.plugins[0].options.providers.proxy2.autoRefresh, false)
+    assert.equal(config.plugins[0].options.providers.proxy, undefined)
   } finally {
     await cleanup()
   }

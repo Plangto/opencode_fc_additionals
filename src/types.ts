@@ -15,6 +15,8 @@ export interface ProviderConfig {
    * Use it when two providers expose the same model IDs and the duplicates are ambiguous.
    */
   modelPrefix?: string
+  /** Refresh models in the background every 5 hours. */
+  autoRefresh?: boolean
   options?: {
     baseURL?: string
     apiKey?: string

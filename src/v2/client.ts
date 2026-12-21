@@ -7,6 +7,7 @@ import {
   isRefreshResult,
   isSessionContextInfo,
   isSetAutoRefreshResult,
+  isSetModelLimitResult,
   isSetModelThinkingResult,
   isSetRequestTimeoutResult,
   isSetSessionAutoCompactResult,
@@ -14,15 +15,20 @@ import {
   isSetSessionThinkingResult,
   isSettingsInfo,
   isStatusResult,
+  type AddAccountInput,
   type AddModelLimit,
   type AddModelResult,
   type AddProviderResult,
   type ManageResult,
   type ModelType,
   type RefreshResult,
+  type RemoveAccountInput,
+  type RemoveProviderInput,
   type SessionAutoCompactErrorCode,
   type SessionContextInfo,
   type SetAutoRefreshResult,
+  type SetModelLimitInput,
+  type SetModelLimitResult,
   type SetModelThinkingInput,
   type SetModelThinkingResult,
   type SetRequestTimeoutResult,
@@ -33,6 +39,7 @@ import {
   type SetSessionThinkingResult,
   type SettingsInfo,
   type StatusResult,
+  type SwitchAccountInput,
   type UpdateProviderInput,
 } from "./rpc.js"
 
@@ -80,6 +87,31 @@ export function rpcApi(ctx: Context) {
     },
     updateProvider: async (input: UpdateProviderInput): Promise<ManageResult> => {
       const result: unknown = await client.updateProvider(input, options)
+      if (!isManageResult(result)) throw new UnexpectedResult()
+      return result
+    },
+    removeProvider: async (input: RemoveProviderInput): Promise<ManageResult> => {
+      const result: unknown = await client.removeProvider(input, options)
+      if (!isManageResult(result)) throw new UnexpectedResult()
+      return result
+    },
+    setModelLimit: async (input: SetModelLimitInput): Promise<SetModelLimitResult> => {
+      const result: unknown = await client.setModelLimit(input, options)
+      if (!isSetModelLimitResult(result)) throw new UnexpectedResult()
+      return result
+    },
+    addAccount: async (input: AddAccountInput): Promise<ManageResult> => {
+      const result: unknown = await client.addAccount(input, options)
+      if (!isManageResult(result)) throw new UnexpectedResult()
+      return result
+    },
+    switchAccount: async (input: SwitchAccountInput): Promise<ManageResult> => {
+      const result: unknown = await client.switchAccount(input, options)
+      if (!isManageResult(result)) throw new UnexpectedResult()
+      return result
+    },
+    removeAccount: async (input: RemoveAccountInput): Promise<ManageResult> => {
+      const result: unknown = await client.removeAccount(input, options)
       if (!isManageResult(result)) throw new UnexpectedResult()
       return result
     },

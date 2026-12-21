@@ -5,6 +5,14 @@ All notable changes to `@plangto/opencode_fc_additionals_v2` are documented here
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [1.7.20] - 2026-12-21
+
+### Fixed
+- **Edit provider keeps keys, accounts and model IDs:** renaming a provider now copies its stored key accounts to the new provider ID before OpenCode reloads, keeps the same active account, removes the old copies when every account moved, and re-discovers models under the new ID. Config `providers.<id>.models` and plugin options move with the rename. OAuth/external accounts cannot be copied; the result message names them.
+
+### Added
+- **TUI parity with the Desktop GUI:** Providers+ detail now has **Accounts** (`u`: add/switch/remove accounts) and **Delete provider** (`d`), and choosing a model opens **Model Settings** for max input/output tokens. New RPC client methods: `removeProvider`, `setModelLimit`, `addAccount`, `switchAccount`, `removeAccount`.
+
 ## [1.7.19] - 2026-12-22
 
 ### Fixed
