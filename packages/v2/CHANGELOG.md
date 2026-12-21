@@ -5,6 +5,12 @@ All notable changes to `@plangto/opencode_fc_additionals_v2` are documented here
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [1.7.21] - 2026-12-21
+
+### Changed
+- **Edit provider:** removed the extra **Edit (prompts)** button from the provider detail view. Use the single **Edit provider** button; the prompt flow stays only as an automatic fallback when host text editors or dialogs are unavailable.
+- **Auto refresh toggle:** removed the changing "saving..." label and busy-key state, so toggling does not shift the row or flash busy indicators. The switch still flips at once, coalesces rapid clicks, and keeps the new state through status reloads.
+
 ## [1.7.20] - 2026-12-21
 
 ### Fixed

@@ -957,9 +957,6 @@ export default plugin.defineWindow((ctx) => {
   function drainAutoRefresh(providerID: string): void {
     if (autoRefreshSaving.has(providerID)) return
     autoRefreshSaving.add(providerID)
-    const key = `auto:${providerID}`
-    busyKeys.add(key)
-    touch()
     task.spawn(async () => {
       try {
         while (autoRefreshDesired.has(providerID)) {
@@ -993,7 +990,6 @@ export default plugin.defineWindow((ctx) => {
         }
       } finally {
         autoRefreshSaving.delete(providerID)
-        if (busyKeys.delete(key)) touch()
       }
     })
   }
@@ -1682,7 +1678,6 @@ export default plugin.defineWindow((ctx) => {
     if (provider.lastError) badges.push(ui.badge({ text: "error", variant: "danger" }))
     const refreshing = isBusy(`refresh:${provider.id}`)
     const addingModel = isBusy(`add-model:${provider.id}`)
-    const togglingAuto = isBusy(`auto:${provider.id}`)
     const addingAccount = isBusy(`add-account:${provider.id}`)
     const refreshLabel = refreshing ? "Refreshing..." : "Refresh models"
     const accounts = Array.isArray(provider.accounts) ? provider.accounts : []
@@ -1714,13 +1709,6 @@ export default plugin.defineWindow((ctx) => {
           onPress: view.Handler(() => openEditProvider(provider)),
         }),
         ui.button({
-          text: "Edit (prompts)",
-          size: "small",
-          variant: "ghost",
-          disabled: isEditingProvider(provider.id),
-          onPress: view.Handler(() => editProviderPrompts(provider)),
-        }),
-        ui.button({
           text: refreshLabel,
           size: "small",
           variant: "outline",
@@ -1737,7 +1725,7 @@ export default plugin.defineWindow((ctx) => {
           onPress: view.Handler(() => addModelsFlow(provider, sessionId)),
         }),
         ui.row({ align: "center", gap: 6 }, [
-          ui.text(togglingAuto ? "Auto refresh (5h) saving..." : "Auto refresh (5h)", { size: 12, color: "text-base" }),
+          ui.text("Auto refresh (5h)", { size: 12, color: "text-base" }),
           ui.switch({
             checked: provider.autoRefresh === true,
             onChange: view.Handler((event) =>
