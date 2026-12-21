@@ -88,6 +88,35 @@ interface SessionContextState {
   readonly thinkingPreferences?: readonly SessionThinkingPreference[]
 }
 
+interface TextEditorConnection {
+  Disconnect(): void
+}
+
+interface TextEditorSignal {
+  Connect(callback: (text: string) => void): TextEditorConnection
+}
+
+interface TextEditor {
+  Text(): string
+  SetText(text: string): void
+  Version(): number
+  Focus(): void
+  readonly Changed: TextEditorSignal
+  readonly Submitted: TextEditorSignal
+}
+
+interface EditProviderDialogState {
+  readonly providerID: string
+  readonly originalName: string
+  readonly originalBaseURL: string
+  readonly idEditor: TextEditor
+  readonly nameEditor: TextEditor
+  readonly urlEditor: TextEditor
+  readonly connections: TextEditorConnection[]
+  saving: boolean
+  error: string
+}
+
 function parseContextInput(raw: string): number | null {
   const text = raw.trim().replaceAll(/[,_\s]/g, "")
   if (text.length === 0) return 0
@@ -147,6 +176,11 @@ export default plugin.defineWindow((ctx) => {
   let statusRetry: ReturnType<typeof setTimeout> | undefined
   let missingStatusRetries = 0
   let errorStatusRetries = 0
+  const EDIT_DIALOG_ID = "edit-provider"
+  let editDialog: EditProviderDialogState | undefined
+  let editIdEditor: TextEditor | undefined
+  let editNameEditor: TextEditor | undefined
+  let editUrlEditor: TextEditor | undefined
 
   function touch(): void {
     changed.Fire()
@@ -417,86 +451,242 @@ export default plugin.defineWindow((ctx) => {
     })
   }
 
-  function editProviderFlow(provider: ProviderStatus): void {
-    const key = `edit-provider:${provider.id}`
-    if (isBusy(key)) return
-    task.spawn(async () => {
+  function isEditingProvider(providerID: string): boolean {
+    return editDialog?.providerID === providerID && editDialog.saving
+  }
+
+  function disposeEditDialog(): void {
+    const state = editDialog
+    if (!state) return
+    for (const connection of state.connections) {
       try {
-        const idRaw = await Dialog.PromptAsync({
-          title: `Edit provider — Provider ID (${provider.id})`,
-          body: "Alphanumeric, hyphens and underscores only. Changing the ID renames providers.<id> in your global OpenCode config.",
-          initial: provider.id,
-          placeholder: provider.id,
-          confirmLabel: "Next",
-        })
-        if (idRaw === null) return
-        const newProviderID = idRaw.trim() || provider.id
-
-        const nameRaw = await Dialog.PromptAsync({
-          title: `Edit provider — Display name (${provider.id})`,
-          body: "Enter the display name. Leave the value to keep it. Type - to remove the name.",
-          initial: provider.name ?? provider.id,
-          placeholder: "My Proxy",
-          confirmLabel: "Next",
-        })
-        if (nameRaw === null) return
-        const nameTrimmed = nameRaw.trim()
-
-        const urlRaw = await Dialog.PromptAsync({
-          title: `Edit provider — Base URL (${provider.id})`,
-          body: "API endpoint shared by all projects. Leave the value to keep it.",
-          initial: provider.baseURL,
-          placeholder: "https://api.example.com/v1",
-          confirmLabel: "Save",
-        })
-        if (urlRaw === null) return
-        const baseURL = urlRaw.trim()
-
-        const input: Record<string, unknown> = { providerID: provider.id }
-        if (newProviderID !== provider.id) input.newProviderID = newProviderID
-        const currentName = provider.name ?? provider.id
-        if (nameTrimmed === "-") input.name = ""
-        else if (nameTrimmed !== "" && nameTrimmed !== currentName) input.name = nameTrimmed
-        if (baseURL !== "" && baseURL !== provider.baseURL) input.baseURL = baseURL
-        if (Object.keys(input).length === 1) {
-          Toast.Info("Provider not changed", "Nothing to save.")
-          return
-        }
-        if (!begin(key)) return
-        const res = await callRpc<ActionResult>("updateProvider", input)
-        if (res?.ok) {
-          const finalID = typeof res.providerID === "string" && res.providerID ? res.providerID : newProviderID
-          Toast.Success("Provider updated", res.message ?? `Provider '${finalID}' updated.`)
-          if (finalID !== provider.id) {
-            removedProviderIDs.add(provider.id)
-            autoRefreshDesired.delete(provider.id)
-            autoRefreshConfirmed.delete(provider.id)
-            providers = providers.map((entry) =>
-              entry.id === provider.id
-                ? {
-                    ...entry,
-                    id: finalID,
-                    ...(input.name !== undefined
-                      ? typeof input.name === "string" && input.name.length > 0
-                        ? { name: input.name }
-                        : {}
-                      : {}),
-                  }
-                : entry,
-            )
-            cacheProviders()
-          }
-          selectProvider(finalID)
-          await loadStatus()
-        } else {
-          Toast.Error("Provider not updated", res?.message ?? "Request failed.")
-        }
-      } catch (cause) {
-        Toast.Error("Provider not updated", errorText(cause))
-      } finally {
-        end(key)
+        connection.Disconnect()
+      } catch {
+        // The editor signal is already gone after a hot reload.
       }
-    })
+    }
+    editDialog = undefined
+  }
+
+  function closeEditDialog(): void {
+    if (editDialog?.saving) return
+    disposeEditDialog()
+    try {
+      Dialog.Close()
+    } catch {
+      // The dialog may already be closed.
+    }
+    touch()
+  }
+
+  function editDialogDismissed(): void {
+    if (editDialog?.saving) return
+    disposeEditDialog()
+    touch()
+  }
+
+  function openEditProvider(provider: ProviderStatus): void {
+    if (editDialog?.saving) return
+    disposeEditDialog()
+    try {
+      editIdEditor = editIdEditor ?? ctx.CreateEditor(provider.id)
+      editNameEditor = editNameEditor ?? ctx.CreateEditor("")
+      editUrlEditor = editUrlEditor ?? ctx.CreateEditor(provider.baseURL)
+      editIdEditor.SetText(provider.id)
+      editNameEditor.SetText(provider.name ?? "")
+      editUrlEditor.SetText(provider.baseURL)
+    } catch (cause) {
+      Toast.Error("Edit provider", errorText(cause))
+      return
+    }
+    const state: EditProviderDialogState = {
+      providerID: provider.id,
+      originalName: provider.name ?? "",
+      originalBaseURL: provider.baseURL,
+      idEditor: editIdEditor,
+      nameEditor: editNameEditor,
+      urlEditor: editUrlEditor,
+      connections: [],
+      saving: false,
+      error: "",
+    }
+    editDialog = state
+    const submit = (): void => {
+      task.spawn(async () => {
+        await saveEditProvider(state)
+      })
+    }
+    state.connections.push(
+      state.idEditor.Submitted.Connect(submit),
+      state.nameEditor.Submitted.Connect(submit),
+      state.urlEditor.Submitted.Connect(submit),
+    )
+    try {
+      Dialog.Open(EDIT_DIALOG_ID, { providerID: provider.id })
+    } catch (cause) {
+      disposeEditDialog()
+      Toast.Error("Edit provider", errorText(cause))
+      return
+    }
+    touch()
+  }
+
+  async function saveEditProvider(state: EditProviderDialogState): Promise<void> {
+    if (editDialog !== state || state.saving) return
+    const newProviderID = state.idEditor.Text().trim() || state.providerID
+    const name = state.nameEditor.Text().trim()
+    const baseURL = state.urlEditor.Text().trim()
+    if (!baseURL) {
+      state.error = "Base URL is required."
+      touch()
+      return
+    }
+    const input: Record<string, unknown> = { providerID: state.providerID }
+    if (newProviderID !== state.providerID) input.newProviderID = newProviderID
+    if (name !== state.originalName) input.name = name
+    if (baseURL !== state.originalBaseURL) input.baseURL = baseURL
+    if (Object.keys(input).length === 1) {
+      Toast.Info("Provider not changed", "Nothing to save.")
+      return
+    }
+    state.saving = true
+    state.error = ""
+    touch()
+    try {
+      const res = await callRpc<ActionResult>("updateProvider", input)
+      if (res?.ok) {
+        const finalID = typeof res.providerID === "string" && res.providerID ? res.providerID : newProviderID
+        Toast.Success("Provider updated", res.message ?? `Provider '${finalID}' updated.`)
+        if (finalID !== state.providerID) {
+          removedProviderIDs.add(state.providerID)
+          autoRefreshDesired.delete(state.providerID)
+          autoRefreshConfirmed.delete(state.providerID)
+          providers = providers.map((entry) =>
+            entry.id === state.providerID
+              ? {
+                  ...entry,
+                  id: finalID,
+                  ...(input.name !== undefined
+                    ? typeof input.name === "string" && input.name.length > 0
+                      ? { name: input.name }
+                      : { name: undefined }
+                    : {}),
+                }
+              : entry,
+          )
+          cacheProviders()
+        }
+        selectProvider(finalID)
+        disposeEditDialog()
+        try {
+          Dialog.Close()
+        } catch {
+          // The dialog may already be closed.
+        }
+        touch()
+        await loadStatus()
+      } else {
+        state.saving = false
+        state.error = res?.message ?? "Request failed."
+        touch()
+      }
+    } catch (cause) {
+      state.saving = false
+      state.error = errorText(cause)
+      touch()
+    }
+  }
+
+  function editProviderField(
+    key: string,
+    label: string,
+    hint: string,
+    editor: TextEditor,
+    props: Record<string, unknown> = {},
+  ): UiNode {
+    return ui.col({ key: `edit-${key}-group`, w: "full", gap: 4 }, [
+      ui.text(label, { size: 12, weight: "semibold", color: "text-strong" }),
+      ui.field({ key: `edit-${key}`, editor, w: "full", label, ...props }),
+      ui.text(hint, { size: 11, color: "text-weak", wrap: true }),
+    ])
+  }
+
+  function editProviderDialog(view: View): UiNode | null {
+    const state = editDialog
+    if (!state) return null
+    const provider = providers.find((entry) => entry.id === state.providerID)
+    const currentName = provider?.name ?? state.originalName
+    const summary = currentName && currentName !== state.providerID ? `${state.providerID} (${currentName})` : state.providerID
+    const saving = state.saving
+    return ui.col({ key: "edit-provider-dialog", w: "full", shrink: true, minH: 0 }, [
+      ui.dialogHeader({
+        key: "edit-provider-dialog-header",
+        title: `Edit provider — ${state.providerID}`,
+        description: `Editing ${summary}. Changes save to your global OpenCode config.`,
+      }),
+      ui.col({ key: "edit-provider-dialog-body", w: "full", px: 16, pt: 4, gap: 12, shrink: true, minH: 0 }, [
+        editProviderField(
+          "id",
+          "Provider ID",
+          "Alphanumeric, hyphens and underscores only. Changing it renames the provider.",
+          state.idEditor,
+          { mono: true, placeholder: state.providerID },
+        ),
+        editProviderField("name", "Display name", "Optional. Leave empty to use the ID.", state.nameEditor, {
+          placeholder: state.providerID,
+        }),
+        editProviderField("base-url", "Base URL", "API endpoint shared by all projects.", state.urlEditor, {
+          mono: true,
+          placeholder: "https://api.example.com/v1",
+        }),
+        ...(state.error
+          ? [
+              ui.frame(
+                {
+                  key: "edit-provider-dialog-error",
+                  w: "full",
+                  px: 10,
+                  py: 8,
+                  fill: "status-danger-bg",
+                  border: "status-danger",
+                  borderWidth: 1,
+                  radius: 6,
+                },
+                [ui.text(state.error, { size: 12, color: "status-danger", wrap: true })],
+              ),
+            ]
+          : []),
+      ]),
+      ui.row({ key: "edit-provider-dialog-footer", w: "full", pad: 16, gap: 8, justify: "end", align: "center" }, [
+        ui.button({
+          key: "edit-provider-cancel",
+          text: "Cancel",
+          size: "small",
+          variant: "neutral",
+          disabled: saving,
+          onPress: view.Handler(() => closeEditDialog()),
+        }),
+        ui.button({
+          key: "edit-provider-save",
+          text: saving ? "Saving..." : "Save",
+          size: "small",
+          variant: "primary",
+          disabled: saving,
+          onPress: view.Handler(() => {
+            task.spawn(async () => {
+              await saveEditProvider(state)
+            })
+          }),
+        }),
+      ]),
+    ])
+  }
+
+  function editDialogVersion(): string {
+    const state = editDialog
+    if (!state) return `${changed.Version()}:closed`
+    const provider = providers.find((entry) => entry.id === state.providerID)
+    return `${changed.Version()}:${state.providerID}:${state.saving ? 1 : 0}:${state.error}:${provider?.name ?? ""}:${provider?.baseURL ?? ""}`
   }
 
   function addModelsFlow(provider: ProviderStatus, sessionId?: string): void {
@@ -1334,11 +1524,11 @@ export default plugin.defineWindow((ctx) => {
           }),
           ui.button({
             key: `edit-${provider.id}`,
-            text: isBusy(`edit-provider:${provider.id}`) ? "Saving..." : "Edit",
+            text: isEditingProvider(provider.id) ? "Saving..." : "Edit",
             size: "small",
             variant: "outline",
-            disabled: isBusy(`edit-provider:${provider.id}`),
-            onPress: view.Handler(() => editProviderFlow(provider)),
+            disabled: isEditingProvider(provider.id),
+            onPress: view.Handler(() => openEditProvider(provider)),
           }),
           ui.button({ text: "Open", size: "small", variant: "outline", onPress: open }),
         ],
@@ -1432,11 +1622,11 @@ export default plugin.defineWindow((ctx) => {
         : []),
       ui.row({ w: "full", align: "center", gap: 8, wrap: true }, [
         ui.button({
-          text: isBusy(`edit-provider:${provider.id}`) ? "Saving..." : "Edit provider",
+          text: isEditingProvider(provider.id) ? "Saving..." : "Edit provider",
           size: "small",
           variant: "outline",
-          disabled: isBusy(`edit-provider:${provider.id}`),
-          onPress: view.Handler(() => editProviderFlow(provider)),
+          disabled: isEditingProvider(provider.id),
+          onPress: view.Handler(() => openEditProvider(provider)),
         }),
         ui.button({
           text: refreshLabel,
@@ -1675,7 +1865,7 @@ export default plugin.defineWindow((ctx) => {
       return view.Memo(
         inSettings ? "providers-plus-settings" : "providers-plus",
         `${changed.Version()}:${inSettings ? 1 : 0}:${loading}:${selected ?? ""}:${[...busyKeys].sort().join(",")}:${error}:${sid ?? ""}:${providers
-          .map((provider) => `${provider.id}:${provider.models}:${provider.autoRefresh === true}:${provider.pending === true}:${provider.lastError ?? ""}:${(provider.accounts ?? []).map((account) => `${account.id}:${account.label}:${account.active ? 1 : 0}`).join(",")}`)
+          .map((provider) => `${provider.id}:${provider.name ?? ""}:${provider.baseURL}:${provider.models}:${provider.autoRefresh === true}:${provider.pending === true}:${provider.lastError ?? ""}:${(provider.accounts ?? []).map((account) => `${account.id}:${account.label}:${account.active ? 1 : 0}`).join(",")}`)
           .join("|")}`,
         () => buildPanel(view, sid, inSettings),
       )
@@ -1775,6 +1965,20 @@ export default plugin.defineWindow((ctx) => {
   } catch {
     // Composer slots are optional on older hosts; TUI /session-context still works.
   }
+
+  register("dialog edit-provider", () => {
+    if (typeof ctx.AddDialog !== "function") return
+    ctx.AddDialog({
+      id: EDIT_DIALOG_ID,
+      title: "Edit provider",
+      size: "normal",
+      render: (view: View) =>
+        safeNode("Edit provider", () =>
+          view.Memo("edit-provider-dialog", editDialogVersion(), () => (editDialog ? editProviderDialog(view) : null)),
+        ),
+      onDismiss: () => editDialogDismissed(),
+    })
+  })
 
   register("command open", () =>
     ctx.AddCommand({

@@ -5,6 +5,11 @@ All notable changes to `@plangto/opencode_fc_additionals_v2` are documented here
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [1.7.16] - 2026-12-21
+
+### Changed
+- **Edit provider dialog:** the Providers+ **Edit** button now opens one modal dialog for the provider. It shows which provider is being edited and has Provider ID, Display name and Base URL fields together, plus Cancel and Save buttons. Errors show inside the dialog.
+
 ## [1.7.15] - 2026-12-21
 
 ### Added

@@ -33,6 +33,8 @@ function makeUi() {
           if (name === "button") return node("button", args[0] ?? {})
           if (name === "switch") return node("switch", args[0] ?? {})
           if (name === "iconButton") return node("iconButton", args[0] ?? {})
+          if (name === "field") return node("field", args[0] ?? {})
+          if (name === "dialogHeader") return node("dialogHeader", args[0] ?? {})
           if (name === "settingsList") return node("settingsList", args[0] ?? {}, Array.isArray(args[1]) ? args[1] : [])
           if (name === "settingsRow") return node("settingsRow", args[0] ?? {}, args[1] ? [args[1]] : [])
           if (name === "col" || name === "row" || name === "frame") {
@@ -64,6 +66,9 @@ async function createGui({ selected = "", providers = [], props = {}, statusExtr
   const settingsPages = {}
   const slots = []
   const commands = []
+  const dialogs = []
+  const editors = []
+  let currentDialog = null
   let panelRender
   let defineWindow
   let currentStatus = providers
@@ -100,6 +105,42 @@ async function createGui({ selected = "", providers = [], props = {}, statusExtr
         },
         Connect: () => ({ Disconnect() {} }),
       }
+    },
+    CreateEditor(initial = "") {
+      let text = initial
+      const listeners = { Changed: [], Submitted: [] }
+      const signal = (list) => ({
+        Connect(callback) {
+          list.push(callback)
+          return {
+            Connected: true,
+            Disconnect() {
+              const index = list.indexOf(callback)
+              if (index >= 0) list.splice(index, 1)
+            },
+          }
+        },
+      })
+      const editor = {
+        Text: () => text,
+        SetText(value) {
+          text = value
+          for (const callback of [...listeners.Changed]) callback(text)
+        },
+        Version: () => 0,
+        Focus() {},
+        Changed: signal(listeners.Changed),
+        Submitted: signal(listeners.Submitted),
+        submit() {
+          for (const callback of [...listeners.Submitted]) callback(text)
+        },
+      }
+      editors.push(editor)
+      return editor
+    },
+    AddDialog(definition) {
+      dialogs.push(definition)
+      return { Withdraw() {} }
     },
     AddPanel(definition) {
       panelRender = definition.render
@@ -162,6 +203,14 @@ async function createGui({ selected = "", providers = [], props = {}, statusExtr
       return typeof select === "function" ? select(request?.options) : select
     },
     ConfirmAsync: async () => confirm,
+    Open(id, data) {
+      const spec = dialogs.find((entry) => entry.id === id)
+      currentDialog = spec ? { id, data, spec } : null
+    },
+    Close() {
+      currentDialog = null
+    },
+    IsOpen: (id) => currentDialog?.id === id,
   }
   services.Toast = {
     Success: (title, description) => toasts.push({ type: "success", title, description }),
@@ -218,6 +267,12 @@ async function createGui({ selected = "", providers = [], props = {}, statusExtr
     contextSlot,
     contextTree,
     commands,
+    dialogs,
+    editors,
+    openedDialog: () => currentDialog,
+    dialogTree() {
+      return currentDialog ? currentDialog.spec.render(view, { data: currentDialog.data }) : null
+    },
     walk,
     view,
     tree,
@@ -555,6 +610,109 @@ test("GUI Providers+ has no thinking picker; model Settings shows real max input
   const call = gui.calls.find((entry) => entry.method === "setModelLimit")
   assert.deepEqual(call.input, { providerID: "proxy", modelID: "a", input: 64000 })
   assert.equal(gui.toasts.at(-1).type, "success")
+})
+
+test("GUI Edit provider opens a modal that shows the provider and saves ID, name and base URL", async () => {
+  const provider = {
+    id: "proxy",
+    name: "My Proxy",
+    baseURL: "https://api.example.com/v1",
+    models: 1,
+    modelIDs: ["a"],
+    modelDetails: [{ id: "a", name: "Model A" }],
+  }
+  const gui = await createGui({
+    selected: "proxy",
+    providers: [provider],
+    rpcResults: {
+      updateProvider: { ok: true, providerID: "proxy2", message: "Provider 'proxy' renamed to 'proxy2'." },
+    },
+  })
+  const editButton = gui.buttons().find((entry) => entry.props.text === "Edit provider")
+  assert.ok(editButton, "detail view has an Edit provider button")
+  editButton.props.onPress()
+  await new Promise((resolve) => setTimeout(resolve, 15))
+  const open = gui.openedDialog()
+  assert.ok(open, "pressing Edit opens the modal")
+  assert.equal(open.id, "edit-provider")
+  assert.deepEqual(open.data, { providerID: "proxy" })
+  const tree = gui.dialogTree()
+  const header = gui.walk(tree, (entry) => entry.kind === "dialogHeader")[0]
+  assert.ok(header, "modal has its own header")
+  assert.equal(header.props.title, "Edit provider — proxy")
+  assert.equal(header.props.description.includes("proxy (My Proxy)"), true, "modal says which provider is edited")
+  const fields = gui.walk(tree, (entry) => entry.kind === "field")
+  assert.equal(fields.length, 3, "modal shows ID, name and base URL fields at once")
+  assert.deepEqual(
+    fields.map((entry) => entry.props.label),
+    ["Provider ID", "Display name", "Base URL"],
+  )
+  assert.deepEqual(
+    fields.map((entry) => entry.props.editor.Text()),
+    ["proxy", "My Proxy", "https://api.example.com/v1"],
+  )
+
+  fields[0].props.editor.SetText("proxy2")
+  fields[1].props.editor.SetText("Renamed Proxy")
+  fields[2].props.editor.SetText("https://api2.example.com/v1")
+  gui
+    .walk(gui.dialogTree(), (entry) => entry.kind === "button" && entry.props.text === "Save")
+    .at(0)
+    .props.onPress()
+  await new Promise((resolve) => setTimeout(resolve, 20))
+  const call = gui.calls.find((entry) => entry.method === "updateProvider")
+  assert.deepEqual(call.input, {
+    providerID: "proxy",
+    newProviderID: "proxy2",
+    name: "Renamed Proxy",
+    baseURL: "https://api2.example.com/v1",
+  })
+  assert.equal(gui.openedDialog(), null, "modal closes after a successful save")
+  assert.equal(gui.toasts.at(-1).type, "success")
+  assert.equal(gui.selected(), "proxy2")
+})
+
+test("GUI Edit provider modal shows errors, sends only changed fields, and cancels", async () => {
+  const provider = {
+    id: "proxy",
+    baseURL: "https://api.example.com/v1",
+    models: 1,
+    modelIDs: ["a"],
+    modelDetails: [{ id: "a", name: "Model A" }],
+  }
+  let rpcResults = {
+    updateProvider: { ok: false, message: "Provider 'other' already exists in opencode.json" },
+  }
+  const gui = await createGui({ providers: [provider], rpcResults })
+  const editButton = gui.buttons().find((entry) => entry.props.text === "Edit")
+  assert.ok(editButton, "provider list row has an Edit button")
+  editButton.props.onPress()
+  await new Promise((resolve) => setTimeout(resolve, 15))
+  assert.equal(gui.openedDialog()?.id, "edit-provider")
+
+  const fields = gui.walk(gui.dialogTree(), (entry) => entry.kind === "field")
+  fields[0].props.editor.SetText("other")
+  gui
+    .walk(gui.dialogTree(), (entry) => entry.kind === "button" && entry.props.text === "Save")
+    .at(0)
+    .props.onPress()
+  await new Promise((resolve) => setTimeout(resolve, 20))
+  const call = gui.calls.find((entry) => entry.method === "updateProvider")
+  assert.deepEqual(call.input, { providerID: "proxy", newProviderID: "other" }, "unchanged fields are not sent")
+  assert.ok(gui.openedDialog(), "modal stays open on an error")
+  assert.equal(
+    gui.walk(gui.dialogTree(), (entry) => entry.kind === "text").some((entry) =>
+      String(entry.props.text ?? "").includes("already exists"),
+    ),
+    true,
+    "server error shows inside the modal",
+  )
+
+  gui
+    .walk(gui.dialogTree(), (entry) => entry.kind === "button" && entry.props.text === "Cancel")
+    .at(0)
+    .props.onPress()
+  assert.equal(gui.openedDialog(), null, "Cancel closes the modal")
 })
 
 test("GUI model Settings dialog shows effective max input (not default) and no max context option", async () => {
