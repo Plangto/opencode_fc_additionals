@@ -5,6 +5,12 @@ All notable changes to `@plangto/opencode_fc_additionals_v2` are documented here
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [1.7.27] - 2026-12-21
+
+### Fixed
+- **Account edit safety:** editing a stored account no longer tries to restore the active account when the active connection is an environment variable or the host cannot switch credentials. The plugin now reports the problem before changing anything.
+- **Edit button visibility:** the GUI and TUI now show the Edit account action only for API key accounts. OAuth and external accounts can still be removed, but they cannot be edited.
+
 ## [1.7.26] - 2026-12-21
 
 ### Fixed

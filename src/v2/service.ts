@@ -2045,6 +2045,21 @@ export function createService(host: Host, options: PluginOptions, runtime: Servi
     if (finalLabel === account.label && newKey === undefined) {
       return { ok: true, providerID: id, message: `Account '${account.label}' not changed.`, accounts }
     }
+    const activeAccount = accounts.find((item) => item.active)
+    if (!account.active && activeAccount?.method === "env") {
+      return {
+        ok: false,
+        code: "credential_error",
+        message: `Cannot edit account '${account.label}' while '${activeAccount.label}' is the active account. Edit the active key account or unset the environment variable first.`,
+      }
+    }
+    if (!account.active && activeAccount && !host.credential?.activate) {
+      return {
+        ok: false,
+        code: "credential_error",
+        message: "This OpenCode version does not let plugins keep the active account when editing another account.",
+      }
+    }
     // OpenCode can only replace a credential by storing a new one. Read the current key
     // when the user keeps it, then copy it with the new name and/or the new key.
     let key = newKey
@@ -2058,7 +2073,7 @@ export function createService(host: Host, options: PluginOptions, runtime: Servi
         }
       }
     }
-    const activeBefore = accounts.find((item) => item.active)?.id
+    const activeBefore = activeAccount?.id
     try {
       await host.integration.connect.key({ integrationID: target.integrationID, key, label: finalLabel })
     } catch (error) {

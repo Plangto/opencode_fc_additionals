@@ -558,6 +558,7 @@ export async function runAccounts(ctx: Context, providerID: string): Promise<boo
     }
     const accounts = provider.accounts ?? []
     const stored = accounts.filter((account) => account.method !== "env")
+    const editable = accounts.filter((account) => account.method === "key")
     const options: Array<{ readonly title: string; readonly value: string; readonly description: string }> = [
       { title: "+ Add account…", value: "add", description: "Store a named API key in OpenCode credentials" },
     ]
@@ -570,8 +571,10 @@ export async function runAccounts(ctx: Context, providerID: string): Promise<boo
         options.push({ title: `Switch to: ${account.label}`, value: `use:${account.id}`, description: "Make this the active account" })
       }
     }
-    if (stored.length > 0) {
+    if (editable.length > 0) {
       options.push({ title: "Edit account…", value: "edit", description: "Change an account name or API key" })
+    }
+    if (stored.length > 0) {
       options.push({ title: "Remove account…", value: "remove", description: "Delete a stored account" })
     }
     options.push({ title: "Done", value: "done", description: "Close the accounts menu" })
@@ -633,17 +636,17 @@ export async function runAccounts(ctx: Context, providerID: string): Promise<boo
       continue
     }
     if (pick === "edit") {
-      if (stored.length === 0) continue
+      if (editable.length === 0) continue
       const accountID = await ctx.ui.dialog.select<string>({
         title: `Edit account — ${providerID}`,
-        options: stored.map((account) => ({
+        options: editable.map((account) => ({
           title: `${account.label}${account.active ? " (active)" : ""}`,
           value: account.id,
           description: "Change name or API key",
         })),
       })
       if (accountID === undefined) continue
-      const account = stored.find((entry) => entry.id === accountID)
+      const account = editable.find((entry) => entry.id === accountID)
       if (account === undefined) continue
       const labelRaw = await ctx.ui.dialog.prompt({
         title: `Edit account — Name (${account.label})`,

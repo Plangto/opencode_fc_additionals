@@ -2455,7 +2455,7 @@ export default plugin.defineWindow((ctx) => {
               }),
             ]
           : []),
-        ...(!isEnv
+        ...(!isEnv && account.method === "key"
           ? [
               ui.button({
                 text: editing ? "Saving..." : "Edit",
