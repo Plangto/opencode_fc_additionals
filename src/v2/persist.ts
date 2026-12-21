@@ -397,6 +397,20 @@ class Conflict extends Error {}
  * symlink, before the final re-read; a change landing between that re-read and rename(2)
  * is lost. That residual window is accepted: POSIX offers no compare-and-swap rename.
  */
+/** Windows fails rename with EPERM/EBUSY while another process briefly has the target open. */
+async function renameWithRetry(from: string, to: string): Promise<void> {
+  for (let attempt = 0; ; attempt++) {
+    try {
+      await fs.rename(from, to)
+      return
+    } catch (error) {
+      const code = (error as NodeJS.ErrnoException).code
+      if ((code !== "EPERM" && code !== "EBUSY" && code !== "EACCES") || attempt >= 12) throw error
+      await new Promise((resolve) => setTimeout(resolve, 10 + attempt * 5))
+    }
+  }
+}
+
 async function atomicWrite(
   file: string,
   text: string,
@@ -432,7 +446,7 @@ async function atomicWrite(
         // Filesystems without hard links: best-effort exclusive create via rename.
         if (code !== "EPERM" && code !== "ENOTSUP" && code !== "ENOSYS" && code !== "EOPNOTSUPP") throw error
         if (await fs.lstat(file).then(() => true, () => false)) throw new Conflict()
-        await fs.rename(temp, file)
+        await renameWithRetry(temp, file)
         created = false
       }
       return
@@ -440,7 +454,7 @@ async function atomicWrite(
     const current = await fs.readFile(file, "utf8").catch(() => undefined)
     if (current !== expected) throw new Conflict()
     throwIfAborted(signal)
-    await fs.rename(temp, file)
+    await renameWithRetry(temp, file)
     created = false
   } finally {
     if (created) await fs.unlink(temp).catch(() => undefined)
