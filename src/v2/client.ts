@@ -3,6 +3,7 @@ import {
   DynamicProvidersRpc,
   isAddModelResult,
   isAddProviderResult,
+  isManageResult,
   isRefreshResult,
   isSessionContextInfo,
   isSetAutoRefreshResult,
@@ -16,6 +17,7 @@ import {
   type AddModelLimit,
   type AddModelResult,
   type AddProviderResult,
+  type ManageResult,
   type ModelType,
   type RefreshResult,
   type SessionAutoCompactErrorCode,
@@ -31,6 +33,7 @@ import {
   type SetSessionThinkingResult,
   type SettingsInfo,
   type StatusResult,
+  type UpdateProviderInput,
 } from "./rpc.js"
 
 export { MODEL_TYPES } from "./rpc.js"
@@ -73,6 +76,11 @@ export function rpcApi(ctx: Context) {
     addModel: async (input: { providerID: string; modelIDs: string[]; type?: ModelType; limit?: AddModelLimit }): Promise<AddModelResult> => {
       const result: unknown = await client.addModel(input, options)
       if (!isAddModelResult(result)) throw new UnexpectedResult()
+      return result
+    },
+    updateProvider: async (input: UpdateProviderInput): Promise<ManageResult> => {
+      const result: unknown = await client.updateProvider(input, options)
+      if (!isManageResult(result)) throw new UnexpectedResult()
       return result
     },
     getSessionContext: async (input: { sessionID: string }): Promise<SessionContextInfo> => {

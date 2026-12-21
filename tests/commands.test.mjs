@@ -1,6 +1,6 @@
 import { test } from "node:test"
 import assert from "node:assert"
-import { reloadAllProviders } from "../dist/commands.js"
+import { reloadAllProviders, validateEditProviderParams } from "../dist/commands.js"
 
 const originalFetch = globalThis.fetch
 
@@ -76,4 +76,21 @@ test("reloadAllProviders includes providers with baseURL even without dynamic fl
   } finally {
     globalThis.fetch = originalFetch
   }
+})
+
+test("validateEditProviderParams accepts valid edits and rejects bad IDs, URLs and empty changes", () => {
+  assert.strictEqual(
+    validateEditProviderParams({
+      providerId: "proxy",
+      newProviderId: "proxy2",
+      name: "My Proxy",
+      baseURL: "https://api.example.com/v1",
+    }),
+    null,
+  )
+  assert.strictEqual(validateEditProviderParams({ providerId: "proxy", name: "" }), null)
+  assert.match(validateEditProviderParams({ providerId: "proxy", newProviderId: "bad id!" }), /Invalid Provider ID/)
+  assert.match(validateEditProviderParams({ providerId: "proxy", baseURL: "not-a-url" }), /Invalid Base URL/)
+  assert.match(validateEditProviderParams({ providerId: "proxy" }), /Nothing to update/)
+  assert.match(validateEditProviderParams({ providerId: "proxy", name: "x".repeat(257) }), /256 characters/)
 })

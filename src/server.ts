@@ -2,8 +2,8 @@
 import { tool } from "@opencode-ai/plugin"
 import { discoverAndEnrich } from "./discovery.js"
 import { sanitizeErrorMessage, sanitizeUrl } from "./security.js"
-import { reloadAllProviders, addProvider, validateAddProviderParams, persistProviderApiKey } from "./commands.js"
-import { persistProvidersToLocalConfig } from "./persist.js"
+import { reloadAllProviders, addProvider, validateAddProviderParams, validateEditProviderParams, persistProviderApiKey } from "./commands.js"
+import { persistProvidersToLocalConfig, updateProviderInLocalConfig } from "./persist.js"
 import { shouldDiscover, getApiKey, type ProviderConfig, type OpenCodeConfig } from "./types.js"
 
 export const id = "opencode-fc-additionals"
@@ -181,6 +181,52 @@ export const server: Plugin = async ({ client }) => {
           await persistProvidersToLocalConfig(client, providers, [args.providerId])
 
           return result.message
+        },
+      }),
+
+      "edit-provider": tool({
+        description:
+          "Edit an existing custom provider in the global OpenCode config: change its display name, " +
+          "base URL or provider ID. Renaming moves the whole provider entry to the new ID. " +
+          "Restart OpenCode to apply the change.",
+        args: {
+          providerId: tool.schema.string().describe("Existing provider ID to edit"),
+          newProviderId: tool.schema
+            .string()
+            .optional()
+            .describe("New provider ID (alphanumeric, hyphens, underscores only). Omit to keep the current ID"),
+          name: tool.schema
+            .string()
+            .optional()
+            .describe("New display name. Pass an empty string to remove the display name and use the ID"),
+          baseURL: tool.schema
+            .string()
+            .optional()
+            .describe("New base URL of the API endpoint (e.g. https://api.example.com/v1)"),
+        },
+        async execute(args) {
+          const newProviderId = args.newProviderId?.trim()
+          const params = {
+            providerId: args.providerId,
+            ...(newProviderId && newProviderId !== args.providerId ? { newProviderId } : {}),
+            ...(args.name !== undefined ? { name: args.name.trim() } : {}),
+            ...(args.baseURL !== undefined ? { baseURL: args.baseURL.trim() } : {}),
+          }
+          const validationError = validateEditProviderParams(params)
+          if (validationError) return validationError
+
+          try {
+            const saved = await updateProviderInLocalConfig(args.providerId, {
+              ...(params.newProviderId !== undefined ? { newProviderId: params.newProviderId } : {}),
+              ...(params.name !== undefined ? { name: params.name } : {}),
+              ...(params.baseURL !== undefined ? { baseURL: params.baseURL } : {}),
+            })
+            return saved.providerId !== args.providerId
+              ? `Provider '${args.providerId}' renamed to '${saved.providerId}' in ${saved.path}. Restart OpenCode to apply the change.`
+              : `Provider '${saved.providerId}' updated in ${saved.path}. Restart OpenCode to apply the change.`
+          } catch (error) {
+            return `Failed to update provider: ${sanitizeErrorMessage(error)}`
+          }
         },
       }),
     },

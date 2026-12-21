@@ -5,22 +5,24 @@ import {
   reloadAllProviders,
   addProvider,
   validateAddProviderParams,
+  validateEditProviderParams,
   validateProviderId,
   validateModelIds,
   persistProviderApiKey,
 } from "./commands.js"
 import { enrichManualModel } from "./discovery.js"
-import { persistProvidersToLocalConfig } from "./persist.js"
+import { persistProvidersToLocalConfig, updateProviderInLocalConfig } from "./persist.js"
 
 export const id = "opencode-fc-additionals"
 
-function showPrompt(api: TuiPluginApi, title: string, placeholder?: string): Promise<string | null> {
+function showPrompt(api: TuiPluginApi, title: string, placeholder?: string, initial?: string): Promise<string | null> {
   return new Promise((resolve) => {
     api.ui.dialog.replace(
       () =>
         api.ui.DialogPrompt({
           title,
           placeholder,
+          ...(initial !== undefined ? { value: initial } : {}),
           onConfirm: (value: string) => resolve(value),
           onCancel: () => resolve(null),
         }),
@@ -214,6 +216,94 @@ export const tui: TuiPlugin = async (api: TuiPluginApi) => {
         await persistProvidersToLocalConfig(api.client, providers, [providerId])
 
         api.ui.toast({ message: result.message, variant: "success" })
+      },
+    },
+    {
+      title: "Edit Provider",
+      value: "edit-provider",
+      description: "Change an existing provider's display name, base URL or provider ID",
+      slash: {
+        name: "edit-provider",
+      },
+      onSelect: async () => {
+        const { data: config } = await api.client.config.get()
+        const providers = (config?.provider as Record<string, ProviderConfig>) ?? {}
+        const ids = Object.keys(providers)
+        if (ids.length === 0) {
+          api.ui.toast({ message: "No providers configured. Use /add-provider first.", variant: "warning" })
+          return
+        }
+
+        const providerId = await showSelect<string>(
+          api,
+          "Edit provider - which provider?",
+          ids.map((pid) => ({
+            title: providers[pid]?.name && providers[pid].name !== pid ? `${pid} — ${providers[pid].name}` : pid,
+            value: pid,
+            description: `${providers[pid]?.options?.baseURL ?? providers[pid]?.api ?? ""}`,
+          })),
+        )
+        if (!providerId) return
+
+        const provider = providers[providerId] ?? {}
+        const currentURL = provider.options?.baseURL ?? provider.api ?? ""
+
+        const rawId = await showPrompt(
+          api,
+          `Provider ID (current: ${providerId})`,
+          "Alphanumeric, hyphens, underscores only",
+          providerId,
+        )
+        if (rawId === null) return
+        const newProviderId = rawId.trim() || providerId
+
+        const rawName = await showPrompt(
+          api,
+          `Display name (current: ${provider.name ?? providerId}) - leave empty to use the ID`,
+          "e.g. My Proxy",
+          provider.name ?? "",
+        )
+        if (rawName === null) return
+        const name = rawName.trim()
+
+        const rawURL = await showPrompt(
+          api,
+          `Base URL (current: ${currentURL})`,
+          "https://api.example.com/v1",
+          currentURL,
+        )
+        if (rawURL === null) return
+        const baseURL = rawURL.trim()
+
+        const changes = {
+          ...(newProviderId !== providerId ? { newProviderId } : {}),
+          ...(name !== (provider.name ?? "") ? { name } : {}),
+          ...(baseURL !== currentURL ? { baseURL } : {}),
+        }
+        if (Object.keys(changes).length === 0) {
+          api.ui.toast({ message: "Provider not changed. Nothing to save.", variant: "info" })
+          return
+        }
+
+        const validationError = validateEditProviderParams({ providerId, ...changes })
+        if (validationError) {
+          api.ui.toast({ message: validationError, variant: "error" })
+          return
+        }
+
+        try {
+          const saved = await updateProviderInLocalConfig(providerId, changes)
+          const message =
+            saved.providerId !== providerId
+              ? `Provider '${providerId}' renamed to '${saved.providerId}' in ${saved.path}. Restart OpenCode to apply the change.`
+              : `Provider '${saved.providerId}' updated in ${saved.path}. Restart OpenCode to apply the change.`
+          api.ui.toast({ message, variant: "success" })
+        } catch (error) {
+          api.ui.toast({
+            message: `Provider not updated: ${error instanceof Error ? error.message : String(error)}`,
+            variant: "error",
+          })
+        }
       },
     },
     {

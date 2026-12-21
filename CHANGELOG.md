@@ -7,6 +7,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+- **V2 package 1.7.15-1.7.17**: new `updateProvider` RPC changes a provider's display name, base URL or ID (renaming moves `providers.<id>` and this plugin's per-provider options). The Desktop GUI Edit button opens one modal dialog for ID, display name and base URL. The V2 TUI Providers+ detail view has an **Edit provider** action (key `e`) with the same fields prefilled. See `packages/v2/CHANGELOG.md`.
+
+## [2.4.0] - 2026-12-21
+
+### Added
+- `/edit-provider` TUI command: pick an existing provider, then change its Provider ID, display name or Base URL (current values are prefilled). Only changed fields are written to the global config; renaming moves the whole `provider.<id>` entry. Restart OpenCode to apply provider changes.
+- `edit-provider` agent tool: lets the AI agent change a provider's ID, display name or base URL in the global config (works in web, desktop and TUI).
+
 ### Fixed
 - **V2 package 1.7.14**: Auto-compact uses OpenCode's own small neutral button, content-sized (no stretched background).
 - **V2 package 1.7.13**: Auto-compact is a small rounded pill with its own background, content-sized so it does not cover text behind its row.

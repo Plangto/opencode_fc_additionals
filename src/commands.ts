@@ -153,6 +153,35 @@ export function validateAddProviderParams(
   return null
 }
 
+export interface EditProviderParams {
+  providerId: string
+  newProviderId?: string
+  /** Empty string removes the display name. */
+  name?: string
+  baseURL?: string
+}
+
+export function validateEditProviderParams(params: EditProviderParams): string | null {
+  const idError = validateProviderId(params.providerId)
+  if (idError) return idError
+  const newProviderId = params.newProviderId?.trim()
+  const renamed = newProviderId !== undefined && newProviderId.length > 0 && newProviderId !== params.providerId
+  if (renamed) {
+    const newError = validateProviderId(newProviderId)
+    if (newError) return newError
+  }
+  if (params.baseURL !== undefined && !isValidUrl(params.baseURL.trim())) {
+    return "Invalid Base URL. Please enter a full URL (including https://)."
+  }
+  if (params.name !== undefined && params.name.trim().length > 256) {
+    return "Display name must be 256 characters or fewer."
+  }
+  if (!renamed && params.name === undefined && params.baseURL === undefined) {
+    return "Nothing to update: provide a new provider ID, display name or base URL."
+  }
+  return null
+}
+
 export async function addProvider(
   params: AddProviderParams,
 ): Promise<AddProviderResult> {

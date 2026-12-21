@@ -1,5 +1,5 @@
 import { errorMessage, MODEL_TYPES, rpcApi, type Context, type ModelType, type ProvidersApi } from "./client.js"
-import type { AddModelResult, AddProviderResult, ModelDetail, RefreshResult, SetSessionContextResult } from "./rpc.js"
+import type { AddModelResult, AddProviderResult, ManageResult, ModelDetail, RefreshResult, SetSessionContextResult, UpdateProviderInput } from "./rpc.js"
 import { SESSION_CONTEXT_MIN, formatTokens, parseTokenCount } from "./session-context.js"
 
 /** User-facing wizard flows (prompts, selects, toasts). No filesystem or JSX here. */
@@ -136,6 +136,116 @@ export async function runAddProvider(ctx: Context): Promise<boolean> {
     duration: 6000,
   })
   return true
+}
+
+/**
+ * Edits a provider's ID, display name and base URL. Without `providerID` the provider is
+ * picked first; with it, the picker is skipped (Providers+ detail view). Returns the
+ * provider's final ID when saved (or unchanged), or `undefined` when cancelled or failed.
+ */
+export async function runEditProvider(ctx: Context, providerID?: string): Promise<string | undefined> {
+  const cancel = (message = "Edit provider cancelled."): undefined => {
+    ctx.ui.toast.show({ message, variant: "info" })
+    return undefined
+  }
+  const client = api(ctx)
+  let providers: Awaited<ReturnType<typeof client.status>>
+  try {
+    providers = await client.status()
+  } catch (error) {
+    ctx.ui.toast.show({ title: "Edit provider failed", message: errorMessage(error), variant: "error" })
+    return undefined
+  }
+
+  let selected = providerID
+  if (selected === undefined) {
+    if (providers.length === 0) {
+      ctx.ui.toast.show({
+        message: "No providers configured. Add a provider from Providers+ (/providers) first.",
+        variant: "warning",
+      })
+      return undefined
+    }
+    selected = await ctx.ui.dialog.select<string>({
+      title: "Edit provider - which provider?",
+      options: providers.map((provider) => ({
+        title: provider.name && provider.name !== provider.id ? `${provider.id} — ${provider.name}` : provider.id,
+        value: provider.id,
+        description: `${provider.baseURL} - ${provider.models} model(s)`,
+      })),
+    })
+    if (selected === undefined) return cancel()
+  }
+  const current = providers.find((provider) => provider.id === selected)
+  if (current === undefined) {
+    ctx.ui.toast.show({
+      title: "Edit provider failed",
+      message: `Provider '${selected}' was not found in the current status.`,
+      variant: "error",
+    })
+    return undefined
+  }
+
+  const rawID = await ctx.ui.dialog.prompt({
+    title: `Edit provider — Provider ID (${current.id})`,
+    description:
+      "Alphanumeric, hyphens or underscores. Changing the ID renames providers.<id> in your global OpenCode config.",
+    placeholder: current.id,
+    value: current.id,
+  })
+  if (rawID === undefined) return cancel()
+  const newProviderID = rawID.trim() || current.id
+  if (!PROVIDER_ID.test(newProviderID)) {
+    ctx.ui.toast.show({ message: "Invalid Provider ID. Use alphanumeric, hyphens, or underscores only.", variant: "error" })
+    return undefined
+  }
+
+  const rawName = await ctx.ui.dialog.prompt({
+    title: `Edit provider — Display name (${current.id})`,
+    description: "Optional. Leave empty to use the ID.",
+    placeholder: current.id,
+    value: current.name ?? "",
+  })
+  if (rawName === undefined) return cancel()
+  const name = rawName.trim()
+
+  const rawURL = await ctx.ui.dialog.prompt({
+    title: `Edit provider — Base URL (${current.id})`,
+    description: "API endpoint shared by all projects.",
+    placeholder: "https://api.example.com/v1",
+    value: current.baseURL,
+  })
+  if (rawURL === undefined) return cancel()
+  const baseURL = rawURL.trim()
+  if (!/^https?:\/\//i.test(baseURL)) {
+    ctx.ui.toast.show({ message: "Invalid Base URL. Please enter a full URL (including https://).", variant: "error" })
+    return undefined
+  }
+
+  const input: UpdateProviderInput = { providerID: current.id }
+  const changes: { newProviderID?: string; name?: string; baseURL?: string } = {}
+  if (newProviderID !== current.id) changes.newProviderID = newProviderID
+  if (name !== (current.name ?? "")) changes.name = name
+  if (baseURL !== current.baseURL) changes.baseURL = baseURL
+  if (Object.keys(changes).length === 0) {
+    ctx.ui.toast.show({ message: "Provider not changed. Nothing to save.", variant: "info" })
+    return current.id
+  }
+
+  ctx.ui.toast.show({ message: `Updating provider '${current.id}'...`, variant: "info" })
+  let result: ManageResult
+  try {
+    result = await client.updateProvider({ ...input, ...changes })
+  } catch (error) {
+    ctx.ui.toast.show({ title: "Edit provider failed", message: errorMessage(error), variant: "error" })
+    return undefined
+  }
+  if (!result.ok) {
+    ctx.ui.toast.show({ title: "Edit provider failed", message: result.message, variant: "error", duration: 8000 })
+    return undefined
+  }
+  ctx.ui.toast.show({ message: result.message, variant: "success", duration: 6000 })
+  return result.providerID ?? newProviderID
 }
 
 /**

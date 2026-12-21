@@ -129,3 +129,69 @@ export async function persistProvidersToLocalConfig(
   parseConfig(next, target.path)
   await atomicWrite(target.path, next.endsWith("\n") ? next : `${next}\n`)
 }
+
+export interface ProviderUpdate {
+  newProviderId?: string
+  /** Empty string removes the `name` field. */
+  name?: string
+  baseURL?: string
+}
+
+/**
+ * Updates `provider.<id>` in the global OpenCode config: display name, base URL and the
+ * provider ID (renaming the key). Comments, formatting, unknown keys and other providers
+ * are preserved.
+ */
+export async function updateProviderInLocalConfig(
+  providerId: string,
+  update: ProviderUpdate,
+): Promise<{ path: string; providerId: string }> {
+  const target = await resolveGlobalConfigPath()
+  if (!target.exists) throw new Error(`Provider '${providerId}' does not exist in the global OpenCode config.`)
+  const original = await fs.readFile(target.path, "utf8")
+  const config = parseConfig(original, target.path)
+  if (
+    config.provider !== undefined &&
+    (typeof config.provider !== "object" || config.provider === null || Array.isArray(config.provider))
+  ) {
+    throw new Error(`Refusing to modify ${target.path}: "provider" must be an object`)
+  }
+  const providers = config.provider ?? {}
+  const existing = providers[providerId]
+  if (existing === undefined) throw new Error(`Provider '${providerId}' does not exist in ${target.path}`)
+  if (typeof existing !== "object" || existing === null || Array.isArray(existing)) {
+    throw new Error(`Refusing to modify ${target.path}: provider.${providerId} must be an object`)
+  }
+  const newProviderId = update.newProviderId ?? providerId
+  if (newProviderId !== providerId && providers[newProviderId] !== undefined) {
+    throw new Error(`Provider '${newProviderId}' already exists in ${target.path}`)
+  }
+
+  let next = original
+  const apply = (jsonPath: (string | number)[], value: unknown) => {
+    next = applyEdits(next, modify(next, jsonPath, value, FORMAT))
+  }
+  if (update.name !== undefined) {
+    apply(["provider", providerId, "name"], update.name.length > 0 ? update.name : undefined)
+  }
+  if (update.baseURL !== undefined) {
+    if (
+      existing.options !== undefined &&
+      (typeof existing.options !== "object" || existing.options === null || Array.isArray(existing.options))
+    ) {
+      throw new Error(`Refusing to modify ${target.path}: provider.${providerId}.options must be an object`)
+    }
+    apply(["provider", providerId, "options", "baseURL"], update.baseURL)
+    if (existing.api !== undefined) apply(["provider", providerId, "api"], update.baseURL)
+  }
+  if (newProviderId !== providerId) {
+    const updated = (parseConfig(next, target.path).provider ?? {})[providerId]
+    apply(["provider", providerId], undefined)
+    apply(["provider", newProviderId], updated)
+  }
+
+  // Validate our own output before it can replace a working file.
+  parseConfig(next, target.path)
+  await atomicWrite(target.path, next.endsWith("\n") ? next : `${next}\n`)
+  return { path: target.path, providerId: newProviderId }
+}

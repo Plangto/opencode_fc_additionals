@@ -3,7 +3,7 @@ import type { JSX } from "@opentui/solid"
 import { jsx } from "@opentui/solid/jsx-runtime"
 import { createSignal } from "solid-js"
 import { errorMessage, rpcApi, type Context, type ProvidersApi } from "./client.js"
-import { runAddModel, runAddProvider } from "./flows.js"
+import { runAddModel, runAddProvider, runEditProvider } from "./flows.js"
 import type { ModelDetail, ProviderStatus } from "./rpc.js"
 
 /**
@@ -21,7 +21,7 @@ import type { ModelDetail, ProviderStatus } from "./rpc.js"
  * like OpenCode's own compiled TUI plugins.
  */
 
-type ActionID = "add-model" | "auto" | "reload" | "back"
+type ActionID = "edit" | "add-model" | "auto" | "reload" | "back"
 
 export type Row =
   | { readonly kind: "add-provider" }
@@ -67,6 +67,7 @@ export interface ProvidersModel {
   readonly reloadProvider: () => Promise<void>
   readonly refreshAll: () => Promise<void>
   readonly addProvider: () => Promise<void>
+  readonly editProvider: () => Promise<void>
   readonly addModels: () => Promise<void>
   readonly openThinking: (modelID: string) => void
   readonly setThinking: (enabled: boolean, effort?: string) => Promise<void>
@@ -142,6 +143,7 @@ export function createProvidersModel(ctx: Context, options: ProvidersModelOption
     }
     if (view() === "detail") {
       return [
+        { kind: "action", id: "edit" },
         { kind: "action", id: "add-model" },
         { kind: "action", id: "auto" },
         { kind: "action", id: "reload" },
@@ -308,7 +310,9 @@ export function createProvidersModel(ctx: Context, options: ProvidersModelOption
       return
     }
     const providerID = selected() ?? ""
-    if (row.id === "add-model") {
+    if (row.id === "edit") {
+      if (!isBusy(`edit:${providerID}`)) void editProvider()
+    } else if (row.id === "add-model") {
       if (!isBusy(`add-model:${providerID}`)) void addModels()
     } else if (row.id === "auto") {
       if (!isBusy(`auto:${providerID}`)) void toggleAutoRefresh()
@@ -321,6 +325,21 @@ export function createProvidersModel(ctx: Context, options: ProvidersModelOption
     close()
     await runAddProvider(ctx)
     options.onReopen?.()
+  }
+
+  async function editProvider(): Promise<void> {
+    const id = selected()
+    if (id === undefined) return
+    const key = `edit:${id}`
+    if (!begin(key)) return
+    close()
+    let next: string | undefined
+    try {
+      next = await runEditProvider(ctx, id)
+    } finally {
+      end(key)
+    }
+    options.onReopen?.(next ?? id)
   }
 
   async function addModels(): Promise<void> {
@@ -468,6 +487,7 @@ export function createProvidersModel(ctx: Context, options: ProvidersModelOption
           { bind: "j", run: () => move(1) },
           { bind: "return", title: "Select", group: "opencode_fc_additionals", run: () => activate(cursor()) },
           { bind: "a", title: "Add provider", group: "opencode_fc_additionals", enabled: () => view() !== "thinking", run: () => void addProvider() },
+          { bind: "e", title: "Edit provider", group: "opencode_fc_additionals", enabled: () => view() === "detail", run: () => void editProvider() },
           { bind: "m", title: "Add model IDs", group: "opencode_fc_additionals", enabled: () => view() === "detail", run: () => void addModels() },
           { bind: "t", title: "Toggle 5h auto refresh", group: "opencode_fc_additionals", enabled: () => view() === "detail", run: () => void toggleAutoRefresh() },
           {
@@ -514,6 +534,7 @@ export function createProvidersModel(ctx: Context, options: ProvidersModelOption
     reloadProvider,
     refreshAll,
     addProvider,
+    editProvider,
     addModels,
     openThinking,
     setThinking,
@@ -652,6 +673,7 @@ function rowEl(
 
 function actionLabel(model: ProvidersModel, id: ActionID): string {
   const providerID = model.selected() ?? ""
+  if (id === "edit") return `Edit provider (ID, name, base URL)…${model.isBusy(`edit:${providerID}`) ? " …" : ""}`
   if (id === "add-model") return `+ Add model IDs…${model.isBusy(`add-model:${providerID}`) ? " …" : ""}`
   if (id === "auto") {
     const on = model.selectedProvider()?.autoRefresh === true
@@ -675,7 +697,10 @@ function listRowView(ctx: Context, model: ProvidersModel, row: Row): RowView {
     const provider = model.providers().find((entry) => entry.id === row.id)
     return {
       label: row.id,
-      detail: provider?.baseURL ?? "",
+      detail:
+        provider?.name && provider.name !== row.id
+          ? `${provider.name} · ${provider.baseURL}`
+          : (provider?.baseURL ?? ""),
       badge: provider ? badgeText(provider) : undefined,
       badgeFg: provider ? providerBadgeFg(ctx, provider) : undefined,
     }
@@ -773,6 +798,9 @@ function detailEl(ctx: Context, model: ProvidersModel): JSX.Element {
           flexShrink: 0,
           children: [
             textEl({ fg: col(c.hue.interactive[300]), children: model.selected() ?? "" }),
+            ...(entry?.name && entry.name !== entry.id
+              ? [textEl({ fg: col(c.text.muted), children: entry.name })]
+              : []),
             textEl({ fg: col(c.text.muted), grow: true, children: entry?.baseURL ?? "" }),
           ],
         }),
@@ -864,7 +892,7 @@ function thinkingEl(ctx: Context, model: ProvidersModel): JSX.Element {
 
 function footerHint(view: ProvidersView): string {
   if (view === "thinking") return "enter save for this chat · ← back · esc close"
-  if (view === "detail") return "enter select model · m add model IDs · t auto refresh (5h) · r reload provider · ← back · esc close"
+  if (view === "detail") return "enter select model · e edit provider · m add model IDs · t auto refresh (5h) · r reload provider · ← back · esc close"
   return "enter open · a add provider · r refresh all · esc close"
 }
 

@@ -4,7 +4,7 @@ import fs from "node:fs/promises"
 import tui, { id as tuiID } from "../../packages/v2/dist/v2/tui.js"
 import { rpcApi } from "../../packages/v2/dist/v2/client.js"
 import { createProvidersModel, metadataLine, modelTypeBadge } from "../../packages/v2/dist/v2/providers-ui.js"
-import { runAddModel, runAddProvider, runSessionContext, runSettingsPlus } from "../../packages/v2/dist/v2/flows.js"
+import { runAddModel, runAddProvider, runEditProvider, runSessionContext, runSettingsPlus } from "../../packages/v2/dist/v2/flows.js"
 import { RPC_ID } from "../../packages/v2/dist/v2/rpc.js"
 import { assertNoSecret, until } from "./helpers.mjs"
 
@@ -48,7 +48,13 @@ function createContext({ prompts = [], confirms = [], selects = [], responses = 
       toast: { show: (options) => toasts.push(options) },
       dialog: {
         prompt: async (options) => {
-          calls.push({ type: "prompt", title: options.title, description: options.description, placeholder: options.placeholder })
+          calls.push({
+            type: "prompt",
+            title: options.title,
+            description: options.description,
+            placeholder: options.placeholder,
+            value: options.value,
+          })
           return prompts.shift()
         },
         confirm: async (options) => {
@@ -86,6 +92,7 @@ function createContext({ prompts = [], confirms = [], selects = [], responses = 
           refresh: method("refresh"),
           addProvider: method("addProvider"),
           addModel: method("addModel"),
+          updateProvider: method("updateProvider"),
           setAutoRefresh: method("setAutoRefresh"),
           setModelThinking: method("setModelThinking"),
           setModelLimit: method("setModelLimit"),
@@ -504,13 +511,14 @@ test("fc_additionals lists providers (always with add-provider and refresh-all) 
   model.activate(2)
   assert.equal(model.view(), "detail")
   assert.equal(model.selected(), "proxy")
-  assert.deepEqual(model.rows().slice(0, 4), [
+  assert.deepEqual(model.rows().slice(0, 5), [
+    { kind: "action", id: "edit" },
     { kind: "action", id: "add-model" },
     { kind: "action", id: "auto" },
     { kind: "action", id: "reload" },
     { kind: "action", id: "back" },
   ])
-  const modelRows = model.rows().slice(4)
+  const modelRows = model.rows().slice(5)
   assert.deepEqual(modelRows, [
     { kind: "model", id: "a" },
     { kind: "model", id: "b" },
@@ -548,7 +556,7 @@ test("choosing a model in Providers+ points to OpenCode's model picker instead o
     },
   })
   model.activate(2) // open proxy
-  model.activate(4) // choose model a
+  model.activate(5) // choose model a
   assert.equal(model.view(), "detail")
   assert.equal(model.selectedModel(), undefined)
   assert.equal(calls.some((c) => c.type === "rpc" && c.name === "setSessionThinking"), false)
@@ -559,7 +567,7 @@ test("choosing a model in Providers+ points to OpenCode's model picker instead o
 
 test("choosing a model without thinking options also points to OpenCode's model picker", async () => {
   const { model, toasts } = await createModel({ responses: { status: { providers: STATUS_PROVIDERS } }, select: "proxy" })
-  model.activate(5) // model b has no thinking support
+  model.activate(6) // model b has no thinking support
   assert.equal(model.view(), "detail")
   assert.equal(model.selectedModel(), undefined)
   assert.match(toasts.at(-1).message, /model picker/i)
@@ -717,6 +725,71 @@ test("fc_additionals add-provider flow runs the wizard and reopens the list", as
   assert.deepEqual(add.input, { providerID: "fresh", baseURL: "https://api.example.com/v1" })
   assert.deepEqual(reopens, [undefined])
   assert.ok(env.clears >= 1, "dialog cleared before the wizard prompts")
+})
+
+test("TUI edit-provider wizard prefills current values and sends only changed fields", async () => {
+  const env = createContext({
+    prompts: ["proxy2", "My Proxy", "https://api.example.com/v1"],
+    responses: {
+      status: {
+        providers: [
+          { id: "proxy", name: "Old Name", baseURL: "https://api.example.com/v1", models: 1, modelIDs: ["a"] },
+        ],
+      },
+      updateProvider: { ok: true, message: "Provider 'proxy' renamed to 'proxy2'.", providerID: "proxy2" },
+    },
+  })
+  const finalID = await runEditProvider(env.ctx, "proxy")
+  assert.equal(finalID, "proxy2")
+  const prompts = env.calls.filter((c) => c.type === "prompt")
+  assert.equal(prompts.length, 3)
+  assert.deepEqual(
+    prompts.map((c) => c.value),
+    ["proxy", "Old Name", "https://api.example.com/v1"],
+    "each prompt starts with the current value",
+  )
+  assert.equal(prompts.some((c) => c.title.includes("proxy")), true, "prompts show which provider is being edited")
+  const update = env.calls.find((c) => c.type === "rpc" && c.name === "updateProvider")
+  assert.deepEqual(update.input, { providerID: "proxy", newProviderID: "proxy2", name: "My Proxy" })
+  assert.deepEqual(update.options, { location: { directory: "/remote/project" } })
+  assert.equal(env.toasts.at(-1).variant, "success")
+})
+
+test("TUI edit-provider wizard picks the provider when none is given and reports invalid input", async () => {
+  const env = createContext({
+    selects: ["proxy"],
+    prompts: ["proxy", "", "not a url"],
+    responses: {
+      status: { providers: [{ id: "proxy", baseURL: "https://api.example.com/v1", models: 1, modelIDs: ["a"] }] },
+    },
+  })
+  const finalID = await runEditProvider(env.ctx)
+  assert.equal(finalID, undefined)
+  const select = env.calls.find((c) => c.type === "select")
+  assert.match(select.title, /which provider/i)
+  assert.equal(env.calls.some((c) => c.type === "rpc" && c.name === "updateProvider"), false)
+  assert.equal(env.toasts.at(-1).variant, "error")
+  assert.match(env.toasts.at(-1).message, /Invalid Base URL/)
+})
+
+test("fc_additionals detail Edit provider closes the dialog, runs the edit flow and reopens at the final ID", async () => {
+  const reopens = []
+  const env = await createModel({
+    select: "proxy",
+    onReopen: (select) => reopens.push(select),
+    prompts: ["proxy", "Renamed", "https://api.example.com/v1"],
+    responses: {
+      status: { providers: STATUS_PROVIDERS },
+      updateProvider: { ok: true, message: "Provider 'proxy' updated.", providerID: "proxy" },
+    },
+  })
+  assert.equal(env.model.rows()[0].kind, "action")
+  assert.deepEqual(env.model.rows()[0], { kind: "action", id: "edit" })
+  await env.model.editProvider()
+  const update = env.calls.find((c) => c.type === "rpc" && c.name === "updateProvider")
+  assert.deepEqual(update.input, { providerID: "proxy", name: "Renamed" })
+  assert.deepEqual(reopens, ["proxy"])
+  assert.ok(env.clears >= 1, "dialog cleared before the edit prompts")
 })
 
 test("fc_additionals list refresh re-reads status without closing the dialog", async () => {
