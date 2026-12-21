@@ -5,6 +5,11 @@ All notable changes to `@plangto/opencode_fc_additionals_v2` are documented here
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [1.7.23] - 2026-12-21
+
+### Added
+- **Show or hide an account API key:** the Edit account modal now loads the current API key into the API key field, hidden as dots. A small eye button inside the field shows the key as text and hides it again. The key is hidden again when the modal reopens. Leaving the key unchanged keeps it; changing it replaces the stored key. Added the `getAccountKey` RPC, which reads the key only when the modal asks for it. Status calls and other results still omit keys.
+
 ## [1.7.22] - 2026-12-21
 
 ### Added

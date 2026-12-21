@@ -8,11 +8,11 @@ import type { PluginOptions, ModelOptions, ProviderOptions } from "./options.js"
 import { DEFAULT_REQUEST_TIMEOUT_SECONDS, MAX_REQUEST_TIMEOUT_SECONDS, MIN_REQUEST_TIMEOUT_SECONDS } from "./options.js"
 import { ConfigError, persistAutoRefresh, persistManualModels, persistModelLimit, persistModelThinking, persistProvider, persistRequestTimeout, readConfiguredModelsSync, readProviders, removeProvider as removeProviderFromConfig, resolveGlobalConfigDir, updateProvider as updateProviderInConfig, type PersistedModel } from "./persist.js"
 import { markSettingsSaved, readCachedInventories, recentSettingsSaveSources, removeCachedInventory, writeCachedInventory, type CachedInventory } from "./inventory-cache.js"
-import { MODEL_TYPES, isModelType, type AddAccountInput, type AddModelLimit, type EditAccountInput, type AddModelResult, type AddProviderResult, type ManageResult, type ModelDetail, type ModelType, type ProviderAccount, type ProviderStatus, type RefreshResult, type RemoveAccountInput, type RemoveProviderInput, type SessionContextInfo, type SessionThinkingEntry, type SetAutoRefreshResult, type SetModelLimitInput, type SetModelLimitResult, type SetModelThinkingInput, type SetModelThinkingResult, type SetRequestTimeoutResult, type SetSessionAutoCompactInput, type SetSessionAutoCompactResult, type SetSessionContextInput, type SetSessionContextResult, type SetSessionThinkingInput, type SetSessionThinkingResult, type SettingsInfo, type SwitchAccountInput, type UpdateProviderInput } from "./rpc.js"
+import { MODEL_TYPES, isModelType, type AccountKeyInput, type AccountKeyResult, type AddAccountInput, type AddModelLimit, type EditAccountInput, type AddModelResult, type AddProviderResult, type ManageResult, type ModelDetail, type ModelType, type ProviderAccount, type ProviderStatus, type RefreshResult, type RemoveAccountInput, type RemoveProviderInput, type SessionContextInfo, type SessionThinkingEntry, type SetAutoRefreshResult, type SetModelLimitInput, type SetModelLimitResult, type SetModelThinkingInput, type SetModelThinkingResult, type SetRequestTimeoutResult, type SetSessionAutoCompactInput, type SetSessionAutoCompactResult, type SetSessionContextInput, type SetSessionContextResult, type SetSessionThinkingInput, type SetSessionThinkingResult, type SettingsInfo, type SwitchAccountInput, type UpdateProviderInput } from "./rpc.js"
 import { SESSION_AUTO_COMPACT_MAX, SESSION_AUTO_COMPACT_MIN, SESSION_AUTO_COMPACT_STORAGE_PREFIX, SESSION_CONTEXT_MAX, SESSION_CONTEXT_MIN, SESSION_CONTEXT_STORAGE_PREFIX, SESSION_THINKING_STORAGE_PREFIX, autoCompactThreshold, contextOverrideLimit, derivedContextModelID, formatTokens, parseDerivedContextModelID } from "./session-context.js"
 import { CancelledError, SafeError, checkBaseURL, displayURL, fingerprint, isHttpUrl, safeMessage, urlSecrets } from "./secure.js"
 
-export type { AddAccountInput, AddModelResult, AddProviderResult, EditAccountInput, ManageResult, ProviderAccount, ProviderStatus, RefreshResult, RemoveAccountInput, RemoveProviderInput, SetAutoRefreshInput, SetAutoRefreshResult, SetModelLimitInput, SetModelLimitResult, SetModelThinkingInput, SetModelThinkingResult, SetRequestTimeoutResult, SetSessionAutoCompactInput, SetSessionAutoCompactResult, SetSessionThinkingInput, SetSessionThinkingResult, SettingsInfo, SwitchAccountInput, UpdateProviderInput } from "./rpc.js"
+export type { AccountKeyInput, AccountKeyResult, AddAccountInput, AddModelResult, AddProviderResult, EditAccountInput, ManageResult, ProviderAccount, ProviderStatus, RefreshResult, RemoveAccountInput, RemoveProviderInput, SetAutoRefreshInput, SetAutoRefreshResult, SetModelLimitInput, SetModelLimitResult, SetModelThinkingInput, SetModelThinkingResult, SetRequestTimeoutResult, SetSessionAutoCompactInput, SetSessionAutoCompactResult, SetSessionThinkingInput, SetSessionThinkingResult, SettingsInfo, SwitchAccountInput, UpdateProviderInput } from "./rpc.js"
 
 export const NATIVE_PACKAGE = "@opencode/ai/providers/openai-compatible"
 /** Native Anthropic Messages-style package: same discovery, different wire protocol. */
@@ -1988,6 +1988,28 @@ export function createService(host: Host, options: PluginOptions, runtime: Servi
     )
   }
 
+  async function readAccountKey(target: CredentialTarget, accountID: string): Promise<string | undefined> {
+    let info: unknown
+    try {
+      const result = await host.integration.get({ integrationID: target.integrationID })
+      info = isRecord(result) && isRecord(result.data) ? result.data : result
+    } catch {
+      info = undefined
+    }
+    const connections = isRecord(info) && Array.isArray(info.connections) ? info.connections : []
+    const connection = connections.find((item) => isRecord(item) && item.type === "credential" && item.id === accountID)
+    if (connection === undefined) return undefined
+    try {
+      const value = await host.integration.connection.resolve(
+        connection as Parameters<typeof host.integration.connection.resolve>[0],
+      )
+      if (isRecord(value) && value.type === "key" && typeof value.key === "string" && value.key.length > 0) return value.key
+    } catch {
+      // The caller reports that the key could not be read.
+    }
+    return undefined
+  }
+
   async function editAccountLocked(input: EditAccountInput, signal: AbortSignal): Promise<ManageResult> {
     const idError = validateProviderId(input.providerID)
     if (idError) return { ok: false, code: "invalid", message: idError }
@@ -2027,25 +2049,7 @@ export function createService(host: Host, options: PluginOptions, runtime: Servi
     // when the user keeps it, then copy it with the new name and/or the new key.
     let key = newKey
     if (key === undefined) {
-      let info: unknown
-      try {
-        const result = await host.integration.get({ integrationID: target.integrationID })
-        info = isRecord(result) && isRecord(result.data) ? result.data : result
-      } catch {
-        info = undefined
-      }
-      const connections = isRecord(info) && Array.isArray(info.connections) ? info.connections : []
-      const connection = connections.find((item) => isRecord(item) && item.type === "credential" && item.id === accountID)
-      if (connection !== undefined) {
-        try {
-          const value = await host.integration.connection.resolve(
-            connection as Parameters<typeof host.integration.connection.resolve>[0],
-          )
-          if (isRecord(value) && value.type === "key" && typeof value.key === "string" && value.key.length > 0) key = value.key
-        } catch {
-          // Handled below: ask the user to enter the key again.
-        }
-      }
+      key = await readAccountKey(target, accountID)
       if (key === undefined) {
         return {
           ok: false,
@@ -2113,6 +2117,48 @@ export function createService(host: Host, options: PluginOptions, runtime: Servi
       signal,
       () => editAccountLocked(input, signal),
       () => ({ ok: false, code: "cancelled", message: "Cancelled: the request was aborted or the plugin was unloaded. Nothing was changed." }),
+    )
+  }
+
+  async function getAccountKeyLocked(input: AccountKeyInput, signal: AbortSignal): Promise<AccountKeyResult> {
+    const idError = validateProviderId(input.providerID)
+    if (idError) return { ok: false, code: "invalid", message: idError }
+    const id = input.providerID
+    const accountID = input.accountID.trim()
+    if (!accountID) return { ok: false, code: "invalid", message: "Account ID is required." }
+    await ensureObserved(signal)
+    await ensureOwnership(signal)
+    const target = accountTarget(id)
+    if (!target) return { ok: false, code: "invalid", message: `Provider '${id}' is not a configured dynamic provider.` }
+    checkpoint(signal)
+    const accounts = await listAccounts(target.integrationID)
+    const account = accounts.find((item) => item.id === accountID)
+    if (!account) return { ok: false, code: "invalid", message: `Account '${accountID}' was not found for '${id}'.` }
+    if (account.method === "env") {
+      return { ok: false, code: "invalid", message: "Environment accounts do not store an API key in OpenCode credentials." }
+    }
+    if (account.method !== "key") {
+      return { ok: false, code: "invalid", message: "Only API key accounts have a readable key." }
+    }
+    const key = await readAccountKey(target, accountID)
+    if (key === undefined) {
+      return { ok: false, code: "credential_error", message: "Could not read the API key for this account." }
+    }
+    return {
+      ok: true,
+      message: `API key loaded for '${account.label}'.`,
+      providerID: id,
+      accountID,
+      apiKey: key,
+    }
+  }
+
+  function getAccountKey(input: AccountKeyInput, call: CallOptions = {}): Promise<AccountKeyResult> {
+    const signal = link(call.signal)
+    return serialize(
+      signal,
+      () => getAccountKeyLocked(input, signal),
+      () => ({ ok: false, code: "cancelled", message: "Cancelled: the request was aborted or the plugin was unloaded." }),
     )
   }
 
@@ -3711,6 +3757,7 @@ export function createService(host: Host, options: PluginOptions, runtime: Servi
     getSettings: (): SettingsInfo => ({ requestTimeoutSeconds }),
     addAccount,
     editAccount,
+    getAccountKey,
     switchAccount,
     removeAccount,
     removeProvider,

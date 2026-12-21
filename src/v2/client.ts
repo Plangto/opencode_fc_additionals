@@ -1,6 +1,7 @@
 import type { Plugin } from "@opencode/plugin/tui"
 import {
   DynamicProvidersRpc,
+  isAccountKeyResult,
   isAddModelResult,
   isAddProviderResult,
   isManageResult,
@@ -15,6 +16,8 @@ import {
   isSetSessionThinkingResult,
   isSettingsInfo,
   isStatusResult,
+  type AccountKeyInput,
+  type AccountKeyResult,
   type AddAccountInput,
   type AddModelLimit,
   type AddModelResult,
@@ -109,6 +112,11 @@ export function rpcApi(ctx: Context) {
     editAccount: async (input: EditAccountInput): Promise<ManageResult> => {
       const result: unknown = await client.editAccount(input, options)
       if (!isManageResult(result)) throw new UnexpectedResult()
+      return result
+    },
+    getAccountKey: async (input: AccountKeyInput): Promise<AccountKeyResult> => {
+      const result: unknown = await client.getAccountKey(input, options)
+      if (!isAccountKeyResult(result)) throw new UnexpectedResult()
       return result
     },
     switchAccount: async (input: SwitchAccountInput): Promise<ManageResult> => {

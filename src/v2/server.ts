@@ -1,12 +1,12 @@
 ﻿import type { Plugin } from "@opencode/plugin"
 import { parseOptions } from "./options.js"
 import { DynamicProvidersRpc, MODEL_TYPES, isModelType } from "./rpc.js"
-import { createService, legacyEnvName, type AddAccountInput, type AddModelInput, type AddProviderInput, type EditAccountInput, type RefreshResult, type RemoveAccountInput, type RemoveProviderInput, type SetAutoRefreshInput, type SetAutoRefreshResult, type SetModelLimitInput, type SetModelLimitResult, type SetModelThinkingInput, type SetModelThinkingResult, type SetSessionThinkingInput, type SwitchAccountInput, type UpdateProviderInput } from "./service.js"
+import { createService, legacyEnvName, type AccountKeyInput, type AddAccountInput, type AddModelInput, type AddProviderInput, type EditAccountInput, type RefreshResult, type RemoveAccountInput, type RemoveProviderInput, type SetAutoRefreshInput, type SetAutoRefreshResult, type SetModelLimitInput, type SetModelLimitResult, type SetModelThinkingInput, type SetModelThinkingResult, type SetSessionThinkingInput, type SwitchAccountInput, type UpdateProviderInput } from "./service.js"
 
 export const id = "opencode-fc-additionals-v2"
 
 export { DynamicProvidersRpc, RPC_ID } from "./rpc.js"
-export type { AddAccountInput, AddModelResult, AddProviderResult, EditAccountInput, ManageResult, ProviderAccount, ProviderStatus, RefreshResult, RemoveAccountInput, RemoveProviderInput, SetAutoRefreshResult, SetModelLimitResult, SetModelThinkingResult, SetSessionThinkingResult, SwitchAccountInput, UpdateProviderInput } from "./rpc.js"
+export type { AccountKeyInput, AccountKeyResult, AddAccountInput, AddModelResult, AddProviderResult, EditAccountInput, ManageResult, ProviderAccount, ProviderStatus, RefreshResult, RemoveAccountInput, RemoveProviderInput, SetAutoRefreshResult, SetModelLimitResult, SetModelThinkingResult, SetSessionThinkingResult, SwitchAccountInput, UpdateProviderInput } from "./rpc.js"
 
 function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === "object" && value !== null && !Array.isArray(value)
@@ -116,6 +116,15 @@ export function parseEditAccountInput(raw: unknown): EditAccountInput | string {
     ...(label !== undefined ? { label } : {}),
     ...(apiKey !== undefined ? { apiKey } : {}),
   }
+}
+
+export function parseAccountKeyInput(raw: unknown): AccountKeyInput | string {
+  if (!isRecord(raw)) return "Invalid input: expected an object."
+  const providerID = optionalString(raw.providerID)?.trim()
+  const accountID = optionalString(raw.accountID)?.trim()
+  if (!providerID) return "Invalid input: providerID is required."
+  if (!accountID) return "Invalid input: accountID is required."
+  return { providerID, accountID }
 }
 
 export function parseSwitchAccountInput(raw: unknown): SwitchAccountInput | string {
@@ -420,6 +429,11 @@ const setup: Plugin.Plugin["setup"] = async (ctx) => {
       const parsed = parseEditAccountInput(input)
       if (typeof parsed === "string") return { ok: false, code: "invalid", message: parsed }
       return service.editAccount(parsed, { signal: context?.signal })
+    },
+    getAccountKey: async (input, context) => {
+      const parsed = parseAccountKeyInput(input)
+      if (typeof parsed === "string") return { ok: false, code: "invalid", message: parsed }
+      return service.getAccountKey(parsed, { signal: context?.signal })
     },
     switchAccount: async (input, context) => {
       const parsed = parseSwitchAccountInput(input)

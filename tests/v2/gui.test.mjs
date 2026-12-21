@@ -715,6 +715,59 @@ test("GUI Edit provider modal shows errors, sends only changed fields, and cance
   assert.equal(gui.openedDialog(), null, "Cancel closes the modal")
 })
 
+test("GUI Edit account modal loads the key hidden as dots and an eye button reveals or hides it", async () => {
+  const secret = "sk-test-account-one"
+  const provider = {
+    id: "proxy",
+    baseURL: "https://api.example.com/v1",
+    models: 1,
+    modelIDs: ["a"],
+    modelDetails: [{ id: "a", name: "Model A" }],
+    accounts: [{ id: "cred_1", label: "Personal", method: "key", active: true }],
+  }
+  const gui = await createGui({
+    selected: "proxy",
+    providers: [provider],
+    rpcResults: {
+      getAccountKey: { ok: true, providerID: "proxy", accountID: "cred_1", apiKey: secret, message: "API key loaded." },
+      editAccount: { ok: true, message: "Account updated." },
+    },
+  })
+  const editButton = gui.buttons().find((entry) => entry.props.text === "Edit")
+  assert.ok(editButton, "account row has an Edit button")
+  editButton.props.onPress()
+  await new Promise((resolve) => setTimeout(resolve, 15))
+  assert.equal(gui.openedDialog()?.id, "edit-account")
+  const fields = () => gui.walk(gui.dialogTree(), (entry) => entry.kind === "field")
+  const eye = () =>
+    gui.walk(gui.dialogTree(), (entry) => entry.kind === "iconButton" && String(entry.props.key ?? "").includes("eye"))[0]
+  assert.equal(fields().length, 2, "name and API key fields are shown")
+  assert.equal(fields()[1].props.editor.Text(), secret, "the current key is loaded into the field")
+  assert.equal(fields()[1].props.secure, true, "the key is hidden as dots by default")
+  assert.equal(eye().props.icon, "eye")
+  assert.equal(eye().props.label, "Show API key")
+  assert.equal(eye().props.pin?.right !== undefined, true, "the eye button sits inside the field on the right")
+  eye().props.onPress()
+  assert.equal(fields()[1].props.secure, false, "the eye reveals the key")
+  assert.equal(eye().props.label, "Hide API key")
+  eye().props.onPress()
+  assert.equal(fields()[1].props.secure, true, "the eye hides the key again")
+
+  fields()[0].props.editor.SetText("Personal 2")
+  gui
+    .walk(gui.dialogTree(), (entry) => entry.kind === "button" && entry.props.text === "Save")
+    .at(0)
+    .props.onPress()
+  await new Promise((resolve) => setTimeout(resolve, 20))
+  const call = gui.calls.find((entry) => entry.method === "editAccount")
+  assert.deepEqual(call.input, { providerID: "proxy", accountID: "cred_1", label: "Personal 2" })
+  assert.equal(gui.openedDialog(), null, "modal closes after save")
+
+  gui.buttons().find((entry) => entry.props.text === "Edit").props.onPress()
+  await new Promise((resolve) => setTimeout(resolve, 15))
+  assert.equal(fields()[1].props.secure, true, "the key is hidden again when the modal reopens")
+})
+
 test("GUI model Settings dialog shows effective max input (not default) and no max context option", async () => {
   const provider = {
     id: "proxy",

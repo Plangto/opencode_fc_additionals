@@ -174,6 +174,20 @@ const manageOutput = {
   additionalProperties: false,
 } as const
 
+const accountKeyOutput = {
+  type: "object",
+  properties: {
+    ok: { type: "boolean" },
+    code: { type: "string", enum: MANAGE_ERROR_CODES },
+    message: { type: "string" },
+    providerID: { type: "string" },
+    accountID: { type: "string" },
+    apiKey: { type: "string" },
+  },
+  required: ["ok", "message"],
+  additionalProperties: false,
+} as const
+
 const setAutoRefreshOutput = {
   type: "object",
   properties: {
@@ -544,6 +558,18 @@ export const DynamicProvidersRpc = {
       },
       output: manageOutput,
     },
+    getAccountKey: {
+      input: {
+        type: "object",
+        properties: {
+          providerID,
+          accountID: { type: "string", minLength: 1, maxLength: 256 },
+        },
+        required: ["providerID", "accountID"],
+        additionalProperties: false,
+      },
+      output: accountKeyOutput,
+    },
     switchAccount: {
       input: {
         type: "object",
@@ -869,6 +895,25 @@ export type EditAccountInput = {
   readonly apiKey?: string
 }
 
+export type AccountKeyInput = {
+  readonly providerID: string
+  readonly accountID: string
+}
+
+export type AccountKeyResult =
+  | {
+      readonly ok: true
+      readonly message: string
+      readonly providerID: string
+      readonly accountID: string
+      readonly apiKey: string
+    }
+  | {
+      readonly ok: false
+      readonly code: ManageErrorCode
+      readonly message: string
+    }
+
 export type SwitchAccountInput = {
   readonly providerID: string
   readonly accountID: string
@@ -976,6 +1021,18 @@ export function isManageResult(value: unknown): value is ManageResult {
     return (
       optional(value.providerID, (v) => typeof v === "string") &&
       optional(value.accounts, (v) => Array.isArray(v) && v.every(isProviderAccount))
+    )
+  }
+  return value.ok === false && typeof value.code === "string" && (MANAGE_ERROR_CODES as readonly string[]).includes(value.code)
+}
+
+export function isAccountKeyResult(value: unknown): value is AccountKeyResult {
+  if (!isRecord(value) || typeof value.message !== "string") return false
+  if (value.ok === true) {
+    return (
+      typeof value.providerID === "string" &&
+      typeof value.accountID === "string" &&
+      typeof value.apiKey === "string"
     )
   }
   return value.ok === false && typeof value.code === "string" && (MANAGE_ERROR_CODES as readonly string[]).includes(value.code)

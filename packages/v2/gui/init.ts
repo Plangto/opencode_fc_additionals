@@ -124,6 +124,10 @@ interface EditAccountDialogState {
   readonly labelEditor: TextEditor
   readonly keyEditor: TextEditor
   readonly connections: TextEditorConnection[]
+  originalKey?: string
+  keyShown: boolean
+  loadingKey: boolean
+  keyLoadError: string
   saving: boolean
   error: string
 }
@@ -568,6 +572,9 @@ export default plugin.defineWindow((ctx) => {
       labelEditor: accountLabelEditor,
       keyEditor: accountKeyEditor,
       connections: [],
+      keyShown: false,
+      loadingKey: true,
+      keyLoadError: "",
       saving: false,
       error: "",
     }
@@ -588,6 +595,40 @@ export default plugin.defineWindow((ctx) => {
       Toast.Error("Edit account", errorText(cause))
       return
     }
+    touch()
+    task.spawn(async () => {
+      await loadAccountKey(state)
+    })
+  }
+
+  async function loadAccountKey(state: EditAccountDialogState): Promise<void> {
+    try {
+      const res = await callRpc<ActionResult & { readonly apiKey?: string }>("getAccountKey", {
+        providerID: state.providerID,
+        accountID: state.accountID,
+      })
+      if (accountDialog !== state) return
+      if (res?.ok && typeof res.apiKey === "string" && res.apiKey.length > 0) {
+        state.originalKey = res.apiKey
+        state.keyLoadError = ""
+        if (!state.keyEditor.Text()) state.keyEditor.SetText(res.apiKey)
+      } else {
+        state.keyLoadError = res?.message ?? "Could not read the current API key. Enter a new key to replace it."
+      }
+    } catch (cause) {
+      if (accountDialog !== state) return
+      state.keyLoadError = `Could not read the current API key: ${errorText(cause)}`
+    } finally {
+      if (accountDialog === state) {
+        state.loadingKey = false
+        touch()
+      }
+    }
+  }
+
+  function toggleAccountKey(state: EditAccountDialogState): void {
+    if (accountDialog !== state || state.loadingKey) return
+    state.keyShown = !state.keyShown
     touch()
   }
 
@@ -783,7 +824,8 @@ export default plugin.defineWindow((ctx) => {
   async function saveEditAccount(state: EditAccountDialogState): Promise<void> {
     if (accountDialog !== state || state.saving) return
     const label = state.labelEditor.Text().trim()
-    const apiKey = state.keyEditor.Text().trim()
+    const enteredKey = state.keyEditor.Text().trim()
+    const apiKey = enteredKey && enteredKey !== state.originalKey ? enteredKey : ""
     if (!label) {
       state.error = "Account name is required."
       touch()
@@ -855,7 +897,7 @@ export default plugin.defineWindow((ctx) => {
       ]),
       ui.box({ w: "full", h: 1, opacity: 0.5, fill: "border-strong" }),
       ui.col({ key: "edit-account-dialog-body", w: "full", px: 16, pt: 16, pb: 8, gap: 16 }, [
-        ui.text(`Editing account '${state.originalLabel}' for ${summary}. Leave the API key empty to keep the current key.`, {
+        ui.text(`Editing account '${state.originalLabel}' for ${summary}. Use the eye button to show or hide the current API key.`, {
           size: 13,
           weight: "regular",
           lineHeight: 20,
@@ -869,13 +911,7 @@ export default plugin.defineWindow((ctx) => {
           state.labelEditor,
           { placeholder: state.originalLabel },
         ),
-        editProviderField(
-          "account-key",
-          "New API key",
-          "Optional. Leave empty to keep the current key. A new key replaces the stored credential. The key is visible while typing.",
-          state.keyEditor,
-          { placeholder: "Leave empty to keep current key", mono: true },
-        ),
+        accountKeyField(state, saving, view),
         ...(state.error
           ? [
               ui.text(state.error, {
@@ -905,6 +941,50 @@ export default plugin.defineWindow((ctx) => {
           onPress: submit,
         }),
       ]),
+    ])
+  }
+
+  function accountKeyField(state: EditAccountDialogState, saving: boolean, view: View): UiNode {
+    const loading = state.loadingKey
+    const hasKey = state.keyEditor.Text().length > 0
+    const hint = loading
+      ? "Loading the current API key..."
+      : state.keyLoadError
+        ? `${state.keyLoadError} Enter a new key to replace it, or leave it empty to keep the current key.`
+        : "The current key is hidden as dots. Use the eye button to show or hide it. Change the key to replace it."
+    return ui.col({ key: "edit-account-key-group", w: "full", gap: 8 }, [
+      ui.text("API key", { size: 13, weight: "medium", lineHeight: 16, color: "text-chrome" }),
+      ui.box({ key: "edit-account-key-shell", w: "full", h: 32 }, [
+        ui.field({
+          key: "edit-account-key",
+          editor: state.keyEditor,
+          size: "large",
+          w: "full",
+          pr: 36,
+          mono: true,
+          secure: !state.keyShown,
+          disabled: loading || saving,
+          placeholder: loading ? "Loading current key..." : "Enter API key",
+        }),
+        ui.iconButton({
+          key: "edit-account-key-eye",
+          icon: "eye",
+          label: state.keyShown ? "Hide API key" : "Show API key",
+          help: state.keyShown ? "Hide API key" : "Show API key",
+          variant: "ghost",
+          size: "small",
+          color: state.keyShown ? "icon-strong" : "icon-weak",
+          pin: { right: 4, top: 4 },
+          raise: true,
+          disabled: loading || saving || !hasKey,
+          onPress: view.Handler(() => toggleAccountKey(state)),
+        }),
+      ]),
+      ui.text(hint, {
+        size: 11,
+        color: state.keyLoadError ? "status-danger" : "text-weak",
+        wrap: true,
+      }),
     ])
   }
 
@@ -2364,7 +2444,7 @@ export default plugin.defineWindow((ctx) => {
         safeNode("Edit account", () =>
           view.Memo(
             "edit-account-dialog",
-            `${changed.Version()}|${accountLabelEditor?.Version() ?? 0}|${accountKeyEditor?.Version() ?? 0}|${accountDialog?.saving === true ? 1 : 0}|${accountDialog?.error ?? ""}`,
+            `${changed.Version()}|${accountLabelEditor?.Version() ?? 0}|${accountKeyEditor?.Version() ?? 0}|${accountDialog?.saving === true ? 1 : 0}|${accountDialog?.error ?? ""}|${accountDialog?.keyShown === true ? 1 : 0}|${accountDialog?.loadingKey === true ? 1 : 0}|${accountDialog?.keyLoadError ?? ""}`,
             () => editAccountDialog(view),
           ),
         ),
