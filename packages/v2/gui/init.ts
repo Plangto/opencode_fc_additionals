@@ -1649,29 +1649,19 @@ export default plugin.defineWindow((ctx) => {
               `${changed.Version()}:${sid}:${state?.loading === true ? 1 : 0}:${state?.autoCompactAt ?? ""}`,
               () => {
                 const threshold = state?.autoCompactAt
-                // A content-sized pill: no full-width row or backdrop, so nothing behind it is covered.
-                return ui.row(
-                  {
-                    key: `auto-compact-pill-${sid}`,
-                    shrink: true,
-                    align: "center",
-                    pad: 2,
-                    radius: 999,
-                    fill: "surface-2",
-                    border: "border-base",
-                    borderWidth: 0.5,
-                  },
-                  [
-                    ui.button({
-                      key: `auto-compact-${sid}`,
-                      text: threshold !== undefined ? `Auto-compact · ${formatTokenCount(threshold)}` : "Auto-compact · Off",
-                      size: "small",
-                      variant: threshold !== undefined ? "ghost" : "ghost-muted",
-                      help: "Change this chat's auto-compact threshold",
-                      onPress: view.Handler(() => changeSessionAutoCompact(sid)),
-                    }),
-                  ],
-                )
+                // OpenCode's own small neutral button; the transparent row plus spacer keeps it
+                // content-sized on the left instead of stretching across the composer width.
+                return ui.row({ key: `auto-compact-row-${sid}`, w: "full", align: "center" }, [
+                  ui.button({
+                    key: `auto-compact-${sid}`,
+                    text: threshold !== undefined ? `Auto-compact · ${formatTokenCount(threshold)}` : "Auto-compact · Off",
+                    size: "small",
+                    variant: "neutral",
+                    help: "Change this chat's auto-compact threshold",
+                    onPress: view.Handler(() => changeSessionAutoCompact(sid)),
+                  }),
+                  ui.spacer(),
+                ])
               },
             ),
           )

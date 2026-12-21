@@ -27,6 +27,7 @@ function makeUi() {
       get(_target, name) {
         return (...args) => {
           if (name === "divider") return node("divider")
+          if (name === "spacer") return node("spacer")
           if (name === "text") return node("text", { text: args[0], ...(args[1] ?? {}) })
           if (name === "badge") return node("badge", args[0] ?? {})
           if (name === "button") return node("button", args[0] ?? {})
@@ -473,11 +474,9 @@ test("GUI auto-compact sits above the composer (composer.before), not the header
   const button = gui.walk(tree, (entry) => entry.kind === "button")[0]
   assert.ok(button)
   assert.equal(button.props.text, "Auto-compact · 100k")
-  const pill = gui.walk(tree, (entry) => entry.kind === "row" && entry.props.radius === 999)[0]
-  assert.ok(pill, "button sits in a rounded pill with its own background")
-  assert.equal(pill.props.fill, "surface-2")
-  assert.notEqual(pill.props.w, "full", "pill is content-sized and does not cover the row")
-  assert.equal(gui.walk(tree, (entry) => entry.props?.w === "full").length, 0, "no full-width backdrop")
+  assert.equal(button.props.variant, "neutral", "uses OpenCode's own button style")
+  assert.equal(gui.walk(tree, (entry) => entry.props?.fill !== undefined).length, 0, "no custom full-width background")
+  assert.equal(gui.walk(tree, (entry) => entry.kind === "spacer").length, 1, "spacer keeps the button content-sized")
   button.props.onPress()
   await new Promise((resolve) => setTimeout(resolve, 15))
   const call = gui.calls.find((entry) => entry.method === "setSessionAutoCompact")

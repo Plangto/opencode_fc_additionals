@@ -5,6 +5,11 @@ All notable changes to `@plangto/opencode_fc_additionals_v2` are documented here
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [1.7.14] - 2026-12-21
+
+### Changed
+- **Auto-compact button style:** replaced the custom pill (which stretched its background across the composer width) with OpenCode's own small `neutral` button, kept content-sized on the left by a transparent row and spacer.
+
 ## [1.7.13] - 2026-12-21
 
 ### Changed
