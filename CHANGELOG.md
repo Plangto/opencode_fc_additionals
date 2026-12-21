@@ -8,6 +8,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ## [Unreleased]
 
 ### Fixed
+- **V2 package 1.7.12**: Auto-compact button moved to OpenCode's `composer.before` slot, left-aligned directly above the writing box (out of the session header).
 - **V2 package 1.7.11**: saving an auto-compact threshold no longer queues compaction immediately (only real activity at/past the threshold does); empty/0 now clears the header status; dialog note reduced to "Leave empty to turn off." and verbose toast note removed.
 - **V2 package 1.7.10**: Auto-compact moved to OpenCode's session header beside the context usage ring (`session.header`), off Settings+.
 - **V2 package 1.7.9**: model `Settings` button restored, settings show effective Max input/Max output values, max context removed as a separate option.

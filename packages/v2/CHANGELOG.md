@@ -5,6 +5,11 @@ All notable changes to `@plangto/opencode_fc_additionals_v2` are documented here
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [1.7.12] - 2026-12-21
+
+### Changed
+- **Auto-compact UI moved above the writing box:** the button now uses OpenCode's `composer.before` slot (contract 1.22), rendering left-aligned directly above the composer as `Auto-compact · Off` / `Auto-compact · 100k`. It no longer occupies the session header, and it stays hidden on the new-session draft route (there is no session to compact yet).
+
 ## [1.7.11] - 2026-12-21
 
 ### Fixed

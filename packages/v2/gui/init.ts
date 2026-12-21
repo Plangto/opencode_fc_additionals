@@ -1628,15 +1628,16 @@ export default plugin.defineWindow((ctx) => {
     }),
   )
 
-  // OpenCode's Context panel has no content slot (session.panel.end is the tab strip), so
-  // Auto-compact sits in OpenCode's own session header right beside the context usage ring.
+  // Auto-compact lives in OpenCode's own composer area: the `composer.before` slot renders
+  // directly above the writing box (left aligned), available since GUI contract 1.22.
   try {
     if (typeof ctx.AddSlot === "function") {
       ctx.AddSlot({
         id: "session-auto-compact",
-        at: "session.header",
+        at: "composer.before",
         order: 20,
-        render: (view: View, props: { sessionId?: string; active?: boolean }) => {
+        render: (view: View, props: { sessionId?: string; draft?: boolean }) => {
+          if (props?.draft === true) return null
           const sid = typeof props?.sessionId === "string" && props.sessionId.length > 0 ? props.sessionId : undefined
           if (!sid) return null
           activeSessionId = sid
@@ -1644,18 +1645,20 @@ export default plugin.defineWindow((ctx) => {
           const state = sessionContexts.get(sid)
           return safeNode("Auto-compact", () =>
             view.Memo(
-              "session-header-auto-compact",
+              "composer-before-auto-compact",
               `${changed.Version()}:${sid}:${state?.loading === true ? 1 : 0}:${state?.autoCompactAt ?? ""}`,
               () => {
                 const threshold = state?.autoCompactAt
-                return ui.button({
-                  key: `auto-compact-${sid}`,
-                  text: threshold !== undefined ? `Auto-compact · ${formatTokenCount(threshold)}` : "Auto-compact · Off",
-                  size: "small",
-                  variant: "ghost",
-                  help: "Change this chat's auto-compact threshold",
-                  onPress: view.Handler(() => changeSessionAutoCompact(sid)),
-                })
+                return ui.row({ key: `auto-compact-row-${sid}`, w: "full", gap: 6 }, [
+                  ui.button({
+                    key: `auto-compact-${sid}`,
+                    text: threshold !== undefined ? `Auto-compact · ${formatTokenCount(threshold)}` : "Auto-compact · Off",
+                    size: "small",
+                    variant: "ghost",
+                    help: "Change this chat's auto-compact threshold",
+                    onPress: view.Handler(() => changeSessionAutoCompact(sid)),
+                  }),
+                ])
               },
             ),
           )
@@ -1663,7 +1666,7 @@ export default plugin.defineWindow((ctx) => {
       })
     }
   } catch {
-    // Header slots are optional on older hosts; TUI /session-context still works.
+    // Composer slots are optional on older hosts; TUI /session-context still works.
   }
 
   register("command open", () =>

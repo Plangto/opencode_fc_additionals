@@ -442,7 +442,7 @@ test("GUI opencode_fc_additionals settings page holds the provider request timeo
   assert.equal(gui.toasts.at(-1).type, "success")
 })
 
-test("GUI auto-compact sits in OpenCode's session header beside context usage, not the tab strip or Settings+", async () => {
+test("GUI auto-compact sits above the composer (composer.before), not the header, tab strip or Settings+", async () => {
   const gui = await createGui({
     prompt: "50000",
     rpcResults: {
@@ -462,10 +462,11 @@ test("GUI auto-compact sits in OpenCode's session header beside context usage, n
       },
     },
   })
-  assert.equal(gui.slots.some((entry) => entry.at === "session.panel.end" || entry.at === "composer"), false, "side-panel tab strip is untouched")
-  const slot = gui.slots.find((entry) => entry.at === "session.header")
-  assert.ok(slot, "session.header slot is registered")
+  assert.equal(gui.slots.some((entry) => entry.at === "session.header" || entry.at === "session.panel.end" || entry.at === "composer"), false, "header and tab strip are untouched")
+  const slot = gui.slots.find((entry) => entry.at === "composer.before")
+  assert.ok(slot, "composer.before slot is registered")
   assert.equal(slot.id, "session-auto-compact")
+  assert.equal(slot.render(gui.view, { draft: true }), null, "no auto-compact on the new-session draft route")
   slot.render(gui.view, { sessionId: "ses_1", active: true })
   await new Promise((resolve) => setTimeout(resolve, 20))
   const tree = slot.render(gui.view, { sessionId: "ses_1", active: true })
@@ -501,7 +502,7 @@ test("GUI auto-compact turns off with empty input and clears the header status",
       },
     },
   })
-  const slot = gui.slots.find((entry) => entry.at === "session.header")
+  const slot = gui.slots.find((entry) => entry.at === "composer.before")
   assert.ok(slot)
   slot.render(gui.view, { sessionId: "ses_1", active: true })
   await new Promise((resolve) => setTimeout(resolve, 20))
