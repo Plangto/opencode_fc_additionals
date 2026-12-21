@@ -530,6 +530,20 @@ export const DynamicProvidersRpc = {
       },
       output: manageOutput,
     },
+    editAccount: {
+      input: {
+        type: "object",
+        properties: {
+          providerID,
+          accountID: { type: "string", minLength: 1, maxLength: 256 },
+          label: { type: "string", minLength: 1, maxLength: 64 },
+          apiKey: { type: "string", minLength: 1, maxLength: 8192 },
+        },
+        required: ["providerID", "accountID"],
+        additionalProperties: false,
+      },
+      output: manageOutput,
+    },
     switchAccount: {
       input: {
         type: "object",
@@ -846,6 +860,13 @@ export type AddAccountInput = {
   readonly providerID: string
   readonly label: string
   readonly apiKey: string
+}
+
+export type EditAccountInput = {
+  readonly providerID: string
+  readonly accountID: string
+  readonly label?: string
+  readonly apiKey?: string
 }
 
 export type SwitchAccountInput = {

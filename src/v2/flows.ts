@@ -571,6 +571,7 @@ export async function runAccounts(ctx: Context, providerID: string): Promise<boo
       }
     }
     if (stored.length > 0) {
+      options.push({ title: "Edit account…", value: "edit", description: "Change an account name or API key" })
       options.push({ title: "Remove account…", value: "remove", description: "Delete a stored account" })
     }
     options.push({ title: "Done", value: "done", description: "Close the accounts menu" })
@@ -628,6 +629,61 @@ export async function runAccounts(ctx: Context, providerID: string): Promise<boo
         ctx.ui.toast.show({ message: result.message, variant: "success", duration: 5000 })
       } catch (error) {
         ctx.ui.toast.show({ title: "Account not switched", message: errorMessage(error), variant: "error" })
+      }
+      continue
+    }
+    if (pick === "edit") {
+      if (stored.length === 0) continue
+      const accountID = await ctx.ui.dialog.select<string>({
+        title: `Edit account — ${providerID}`,
+        options: stored.map((account) => ({
+          title: `${account.label}${account.active ? " (active)" : ""}`,
+          value: account.id,
+          description: "Change name or API key",
+        })),
+      })
+      if (accountID === undefined) continue
+      const account = stored.find((entry) => entry.id === accountID)
+      if (account === undefined) continue
+      const labelRaw = await ctx.ui.dialog.prompt({
+        title: `Edit account — Name (${account.label})`,
+        description: "Enter a new name for this account.",
+        placeholder: account.label,
+        value: account.label,
+      })
+      if (labelRaw === undefined) continue
+      const label = labelRaw.trim()
+      if (!label) {
+        ctx.ui.toast.show({ message: "Account name is required.", variant: "warning" })
+        continue
+      }
+      const keyRaw = await ctx.ui.dialog.prompt({
+        title: `Edit account — New API key (${label}) - NOT masked, visible as you type`,
+        description:
+          "Leave empty to keep the current key. Warning: this field shows a new key in plain text on screen. The key is stored with OpenCode credentials on the server, never in config.",
+        placeholder: "leave empty to keep current key",
+      })
+      if (keyRaw === undefined) continue
+      const apiKey = keyRaw.trim()
+      if (label === account.label && !apiKey) {
+        ctx.ui.toast.show({ message: "Account not changed. Nothing to save.", variant: "info" })
+        continue
+      }
+      try {
+        const result = await client.editAccount({
+          providerID,
+          accountID,
+          label,
+          ...(apiKey ? { apiKey } : {}),
+        })
+        if (!result.ok) {
+          ctx.ui.toast.show({ title: "Account not updated", message: result.message, variant: "error", duration: 8000 })
+          continue
+        }
+        changed = true
+        ctx.ui.toast.show({ message: result.message, variant: "success", duration: 5000 })
+      } catch (error) {
+        ctx.ui.toast.show({ title: "Account not updated", message: errorMessage(error), variant: "error" })
       }
       continue
     }

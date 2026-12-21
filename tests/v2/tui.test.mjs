@@ -95,6 +95,7 @@ function createContext({ prompts = [], confirms = [], selects = [], responses = 
           updateProvider: method("updateProvider"),
           removeProvider: method("removeProvider"),
           addAccount: method("addAccount"),
+          editAccount: method("editAccount"),
           switchAccount: method("switchAccount"),
           removeAccount: method("removeAccount"),
           setAutoRefresh: method("setAutoRefresh"),

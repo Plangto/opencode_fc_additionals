@@ -1,12 +1,12 @@
 ﻿import type { Plugin } from "@opencode/plugin"
 import { parseOptions } from "./options.js"
 import { DynamicProvidersRpc, MODEL_TYPES, isModelType } from "./rpc.js"
-import { createService, legacyEnvName, type AddAccountInput, type AddModelInput, type AddProviderInput, type RefreshResult, type RemoveAccountInput, type RemoveProviderInput, type SetAutoRefreshInput, type SetAutoRefreshResult, type SetModelLimitInput, type SetModelLimitResult, type SetModelThinkingInput, type SetModelThinkingResult, type SetSessionThinkingInput, type SwitchAccountInput, type UpdateProviderInput } from "./service.js"
+import { createService, legacyEnvName, type AddAccountInput, type AddModelInput, type AddProviderInput, type EditAccountInput, type RefreshResult, type RemoveAccountInput, type RemoveProviderInput, type SetAutoRefreshInput, type SetAutoRefreshResult, type SetModelLimitInput, type SetModelLimitResult, type SetModelThinkingInput, type SetModelThinkingResult, type SetSessionThinkingInput, type SwitchAccountInput, type UpdateProviderInput } from "./service.js"
 
 export const id = "opencode-fc-additionals-v2"
 
 export { DynamicProvidersRpc, RPC_ID } from "./rpc.js"
-export type { AddAccountInput, AddModelResult, AddProviderResult, ManageResult, ProviderAccount, ProviderStatus, RefreshResult, RemoveAccountInput, RemoveProviderInput, SetAutoRefreshResult, SetModelLimitResult, SetModelThinkingResult, SetSessionThinkingResult, SwitchAccountInput, UpdateProviderInput } from "./rpc.js"
+export type { AddAccountInput, AddModelResult, AddProviderResult, EditAccountInput, ManageResult, ProviderAccount, ProviderStatus, RefreshResult, RemoveAccountInput, RemoveProviderInput, SetAutoRefreshResult, SetModelLimitResult, SetModelThinkingResult, SetSessionThinkingResult, SwitchAccountInput, UpdateProviderInput } from "./rpc.js"
 
 function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === "object" && value !== null && !Array.isArray(value)
@@ -86,6 +86,36 @@ export function parseAddAccountInput(raw: unknown): AddAccountInput | string {
   if (label.length > 64) return "Invalid input: label must be 64 characters or fewer."
   if (!apiKey || !apiKey.trim()) return "Invalid input: apiKey is required."
   return { providerID, label, apiKey }
+}
+
+export function parseEditAccountInput(raw: unknown): EditAccountInput | string {
+  if (!isRecord(raw)) return "Invalid input: expected an object."
+  const providerID = optionalString(raw.providerID)?.trim()
+  const accountID = optionalString(raw.accountID)?.trim()
+  if (!providerID) return "Invalid input: providerID is required."
+  if (!accountID) return "Invalid input: accountID is required."
+  let label: string | undefined
+  if (raw.label !== undefined) {
+    if (typeof raw.label !== "string") return "Invalid input: label must be a string."
+    label = raw.label.trim()
+    if (!label) return "Invalid input: label must not be empty."
+    if (label.length > 64) return "Invalid input: label must be 64 characters or fewer."
+  }
+  let apiKey: string | undefined
+  if (raw.apiKey !== undefined) {
+    if (typeof raw.apiKey !== "string" || !raw.apiKey.trim()) return "Invalid input: apiKey must be a non-empty string."
+    if (raw.apiKey.length > 8192) return "Invalid input: apiKey must be 8192 characters or fewer."
+    apiKey = raw.apiKey
+  }
+  if (label === undefined && apiKey === undefined) {
+    return "Invalid input: provide label and/or apiKey."
+  }
+  return {
+    providerID,
+    accountID,
+    ...(label !== undefined ? { label } : {}),
+    ...(apiKey !== undefined ? { apiKey } : {}),
+  }
 }
 
 export function parseSwitchAccountInput(raw: unknown): SwitchAccountInput | string {
@@ -385,6 +415,11 @@ const setup: Plugin.Plugin["setup"] = async (ctx) => {
       const parsed = parseAddAccountInput(input)
       if (typeof parsed === "string") return { ok: false, code: "invalid", message: parsed }
       return service.addAccount(parsed, { signal: context?.signal })
+    },
+    editAccount: async (input, context) => {
+      const parsed = parseEditAccountInput(input)
+      if (typeof parsed === "string") return { ok: false, code: "invalid", message: parsed }
+      return service.editAccount(parsed, { signal: context?.signal })
     },
     switchAccount: async (input, context) => {
       const parsed = parseSwitchAccountInput(input)

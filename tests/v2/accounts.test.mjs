@@ -124,6 +124,67 @@ test("accounts can be named, listed, switched and removed; status stays secret-f
   }
 })
 
+test("accounts can be edited: rename and re-key, keep the active account, stay secret-free", async () => {
+  const { host, cleanup, handlers } = await boot()
+  try {
+    const added1 = await handlers.addAccount({ providerID: "proxy", label: "Personal", apiKey: KEY_ONE })
+    assert.equal(added1.ok, true, JSON.stringify(added1))
+    const added2 = await handlers.addAccount({ providerID: "proxy", label: "Work", apiKey: KEY_TWO })
+    assert.equal(added2.ok, true, JSON.stringify(added2))
+    const accounts = added2.accounts
+    const personal = accounts.find((a) => a.label === "Personal")
+    const work = accounts.find((a) => a.label === "Work")
+    assert.equal(work.active, true)
+
+    // Rename the inactive account without sending a key; it keeps its stored key.
+    const renamed = await handlers.editAccount({ providerID: "proxy", accountID: personal.id, label: "Personal 2" })
+    assert.equal(renamed.ok, true, JSON.stringify(renamed))
+    assertNoSecret(renamed, "editAccount result", [KEY_ONE, KEY_TWO])
+    assert.deepEqual(
+      renamed.accounts
+        .map((a) => [a.label, a.active])
+        .sort((a, b) => String(a[0]).localeCompare(String(b[0]))),
+      [
+        ["Personal 2", false],
+        ["Work", true],
+      ],
+    )
+    assert.deepEqual([...host.records().get("proxy").models.keys()], ["model-two"], "active account did not change")
+
+    // Change the active account's key: it replaces the old credential, stays active and reloads models.
+    const rekeyed = await handlers.editAccount({ providerID: "proxy", accountID: work.id, label: "Work 2", apiKey: KEY_ONE })
+    assert.equal(rekeyed.ok, true, JSON.stringify(rekeyed))
+    assertNoSecret(rekeyed, "editAccount result", [KEY_ONE, KEY_TWO])
+    assert.deepEqual(
+      rekeyed.accounts
+        .map((a) => [a.label, a.active])
+        .sort((a, b) => String(a[0]).localeCompare(String(b[0]))),
+      [
+        ["Personal 2", false],
+        ["Work 2", true],
+      ],
+    )
+    assert.deepEqual([...host.records().get("proxy").models.keys()], ["model-one"])
+
+    // Switching back to the renamed inactive account uses its preserved original key.
+    const switched = await handlers.switchAccount({
+      providerID: "proxy",
+      accountID: renamed.accounts.find((a) => a.label === "Personal 2").id,
+    })
+    assert.equal(switched.ok, true, JSON.stringify(switched))
+    assert.deepEqual([...host.records().get("proxy").models.keys()], ["model-one"])
+
+    const nothing = await handlers.editAccount({ providerID: "proxy", accountID: work.id })
+    assert.equal(nothing.ok, false)
+    const emptyLabel = await handlers.editAccount({ providerID: "proxy", accountID: work.id, label: "   " })
+    assert.equal(emptyLabel.ok, false)
+    const missing = await handlers.editAccount({ providerID: "proxy", accountID: "cred_nope", label: "X" })
+    assert.equal(missing.ok, false)
+  } finally {
+    await cleanup()
+  }
+})
+
 test("a provider with models: {} stays eligible even when the host already carries its models", async () => {
   fixture.state.modelsByKey = undefined
   fixture.state.models = ["alpha", "beta"]

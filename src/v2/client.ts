@@ -19,6 +19,7 @@ import {
   type AddModelLimit,
   type AddModelResult,
   type AddProviderResult,
+  type EditAccountInput,
   type ManageResult,
   type ModelType,
   type RefreshResult,
@@ -102,6 +103,11 @@ export function rpcApi(ctx: Context) {
     },
     addAccount: async (input: AddAccountInput): Promise<ManageResult> => {
       const result: unknown = await client.addAccount(input, options)
+      if (!isManageResult(result)) throw new UnexpectedResult()
+      return result
+    },
+    editAccount: async (input: EditAccountInput): Promise<ManageResult> => {
+      const result: unknown = await client.editAccount(input, options)
       if (!isManageResult(result)) throw new UnexpectedResult()
       return result
     },

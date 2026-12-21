@@ -117,6 +117,17 @@ interface EditProviderDialogState {
   error: string
 }
 
+interface EditAccountDialogState {
+  readonly providerID: string
+  readonly accountID: string
+  readonly originalLabel: string
+  readonly labelEditor: TextEditor
+  readonly keyEditor: TextEditor
+  readonly connections: TextEditorConnection[]
+  saving: boolean
+  error: string
+}
+
 function parseContextInput(raw: string): number | null {
   const text = raw.trim().replaceAll(/[,_\s]/g, "")
   if (text.length === 0) return 0
@@ -190,6 +201,17 @@ export default plugin.defineWindow((ctx) => {
     editUrlEditor = ctx.CreateEditor("")
   } catch {
     // Host text editors are unavailable; Edit falls back to the prompt dialogs.
+  }
+  const EDIT_ACCOUNT_DIALOG_ID = "edit-account"
+  let accountDialog: EditAccountDialogState | undefined
+  let accountDialogReady = false
+  let accountLabelEditor: TextEditor | undefined
+  let accountKeyEditor: TextEditor | undefined
+  try {
+    accountLabelEditor = ctx.CreateEditor("")
+    accountKeyEditor = ctx.CreateEditor("")
+  } catch {
+    // Host text editors are unavailable; account Edit falls back to prompts.
   }
 
   function touch(): void {
@@ -493,6 +515,82 @@ export default plugin.defineWindow((ctx) => {
     touch()
   }
 
+  function isEditingAccount(providerID: string, accountID: string): boolean {
+    return accountDialog?.providerID === providerID && accountDialog?.accountID === accountID && accountDialog.saving
+  }
+
+  function disposeAccountDialog(): void {
+    const state = accountDialog
+    if (!state) return
+    for (const connection of state.connections) {
+      try {
+        connection.Disconnect()
+      } catch {
+        // The editor signal is already gone after a hot reload.
+      }
+    }
+    accountDialog = undefined
+  }
+
+  function closeAccountDialog(): void {
+    disposeAccountDialog()
+    try {
+      Dialog.Close()
+    } catch {
+      // The dialog may already be closed.
+    }
+    touch()
+  }
+
+  function accountDialogDismissed(): void {
+    disposeAccountDialog()
+    touch()
+  }
+
+  function openEditAccount(provider: ProviderStatus, account: ProviderAccount): void {
+    if (accountDialog?.saving) return
+    if (!accountDialogReady || !accountLabelEditor || !accountKeyEditor) {
+      editAccountPrompts(provider, account)
+      return
+    }
+    disposeAccountDialog()
+    try {
+      accountLabelEditor.SetText(account.label)
+      accountKeyEditor.SetText("")
+    } catch (cause) {
+      Toast.Error("Edit account", errorText(cause))
+      return
+    }
+    const state: EditAccountDialogState = {
+      providerID: provider.id,
+      accountID: account.id,
+      originalLabel: account.label,
+      labelEditor: accountLabelEditor,
+      keyEditor: accountKeyEditor,
+      connections: [],
+      saving: false,
+      error: "",
+    }
+    accountDialog = state
+    const submit = (): void => {
+      task.spawn(async () => {
+        await saveEditAccount(state)
+      })
+    }
+    state.connections.push(
+      state.labelEditor.Submitted.Connect(submit),
+      state.keyEditor.Submitted.Connect(submit),
+    )
+    try {
+      Dialog.Open(EDIT_ACCOUNT_DIALOG_ID, { providerID: provider.id, accountID: account.id })
+    } catch (cause) {
+      disposeAccountDialog()
+      Toast.Error("Edit account", errorText(cause))
+      return
+    }
+    touch()
+  }
+
   function openEditProvider(provider: ProviderStatus): void {
     if (editDialog?.saving) return
     if (!editDialogReady || !editIdEditor || !editNameEditor || !editUrlEditor) {
@@ -680,6 +778,134 @@ export default plugin.defineWindow((ctx) => {
       state.error = errorText(cause)
       touch()
     }
+  }
+
+  async function saveEditAccount(state: EditAccountDialogState): Promise<void> {
+    if (accountDialog !== state || state.saving) return
+    const label = state.labelEditor.Text().trim()
+    const apiKey = state.keyEditor.Text().trim()
+    if (!label) {
+      state.error = "Account name is required."
+      touch()
+      return
+    }
+    if (label.length > 64) {
+      state.error = "Account name must be 64 characters or fewer."
+      touch()
+      return
+    }
+    if (label === state.originalLabel && !apiKey) {
+      state.error = "Enter a new name or API key."
+      touch()
+      return
+    }
+    state.saving = true
+    state.error = ""
+    touch()
+    try {
+      const input: Record<string, unknown> = {
+        providerID: state.providerID,
+        accountID: state.accountID,
+        label,
+      }
+      if (apiKey) input.apiKey = apiKey
+      const res = await callRpc<ActionResult>("editAccount", input)
+      if (res?.ok) {
+        Toast.Success("Account updated", res.message ?? `Account '${label}' updated.`)
+        disposeAccountDialog()
+        try {
+          Dialog.Close()
+        } catch {
+          // The dialog may already be closed.
+        }
+        touch()
+        await loadStatus()
+      } else {
+        state.saving = false
+        state.error = res?.message ?? "Request failed."
+        touch()
+      }
+    } catch (cause) {
+      state.saving = false
+      state.error = errorText(cause)
+      touch()
+    }
+  }
+
+  function editAccountDialog(view: View): UiNode | null {
+    const state = accountDialog
+    if (!state) return null
+    const provider = providers.find((entry) => entry.id === state.providerID)
+    const summary = provider?.name && provider.name !== provider.id ? `${state.providerID} (${provider.name})` : state.providerID
+    const saving = state.saving
+    const submit = (): void => {
+      task.spawn(async () => {
+        await saveEditAccount(state)
+      })
+    }
+    return ui.col({ key: "edit-account-dialog", w: "full" }, [
+      ui.row({ key: "edit-account-dialog-title", w: "full", pad: 16, align: "center" }, [
+        ui.text(`Edit account — ${state.originalLabel}`, {
+          size: 13,
+          weight: "medium",
+          lineHeight: 16,
+          tracking: -0.04,
+          color: "text-chrome",
+        }),
+      ]),
+      ui.box({ w: "full", h: 1, opacity: 0.5, fill: "border-strong" }),
+      ui.col({ key: "edit-account-dialog-body", w: "full", px: 16, pt: 16, pb: 8, gap: 16 }, [
+        ui.text(`Editing account '${state.originalLabel}' for ${summary}. Leave the API key empty to keep the current key.`, {
+          size: 13,
+          weight: "regular",
+          lineHeight: 20,
+          wrap: true,
+          color: "text-muted",
+        }),
+        editProviderField(
+          "account-label",
+          "Account name",
+          "1 to 64 characters. This name is shown in Providers+.",
+          state.labelEditor,
+          { placeholder: state.originalLabel },
+        ),
+        editProviderField(
+          "account-key",
+          "New API key",
+          "Optional. Leave empty to keep the current key. A new key replaces the stored credential. The key is visible while typing.",
+          state.keyEditor,
+          { placeholder: "Leave empty to keep current key", mono: true },
+        ),
+        ...(state.error
+          ? [
+              ui.text(state.error, {
+                key: "edit-account-dialog-error",
+                size: 11,
+                lineHeight: 16,
+                wrap: true,
+                color: "status-danger",
+                role: "status",
+              }),
+            ]
+          : []),
+      ]),
+      ui.row({ key: "edit-account-dialog-footer", w: "full", pad: 16, gap: 8 }, [
+        ui.spacer(),
+        ui.button({
+          key: "edit-account-cancel",
+          text: "Cancel",
+          variant: "neutral",
+          onPress: () => closeAccountDialog(),
+        }),
+        ui.button({
+          key: "edit-account-save",
+          text: saving ? "Saving..." : "Save",
+          variant: "contrast",
+          disabled: saving,
+          onPress: submit,
+        }),
+      ]),
+    ])
   }
 
   function editProviderField(
@@ -1234,6 +1460,57 @@ export default plugin.defineWindow((ctx) => {
     })
   }
 
+  function editAccountFlow(provider: ProviderStatus, account: ProviderAccount): void {
+    openEditAccount(provider, account)
+  }
+
+  /** Fallback when host text editors or custom dialogs are unavailable. */
+  function editAccountPrompts(provider: ProviderStatus, account: ProviderAccount): void {
+    const key = `edit-account:${provider.id}:${account.id}`
+    if (isBusy(key)) return
+    task.spawn(async () => {
+      try {
+        const labelRaw = await Dialog.PromptAsync({
+          title: `Edit account — ${account.label}`,
+          body: `Change the name of this account for '${provider.id}'.`,
+          initial: account.label,
+          placeholder: account.label,
+          confirmLabel: "Next",
+        })
+        if (labelRaw === null) return
+        const label = labelRaw.trim()
+        if (!label) {
+          Toast.Error("Account not updated", "Account name is required.")
+          return
+        }
+        const apiKeyRaw = await Dialog.PromptAsync({
+          title: `Edit account — new API key (${label})`,
+          body: "Leave empty to keep the current key. Otherwise the key is replaced in OpenCode credentials.",
+          placeholder: "Leave empty to keep current key",
+          confirmLabel: "Save account",
+          secret: true,
+        })
+        if (apiKeyRaw === null) return
+        const apiKey = apiKeyRaw.trim()
+        if (label === account.label && !apiKey) {
+          Toast.Info("Account not changed", "Nothing to save.")
+          return
+        }
+        if (!begin(key)) return
+        const input: Record<string, unknown> = { providerID: provider.id, accountID: account.id, label }
+        if (apiKey) input.apiKey = apiKey
+        const res = await callRpc<ActionResult>("editAccount", input)
+        if (res?.ok) Toast.Success("Account updated", res.message ?? `Account '${label}' updated.`)
+        else Toast.Error("Account not updated", res?.message ?? "Request failed.")
+        await loadStatus()
+      } catch (cause) {
+        Toast.Error("Account not updated", errorText(cause))
+      } finally {
+        end(key)
+      }
+    })
+  }
+
   function removeAccountFlow(provider: ProviderStatus, account: ProviderAccount): void {
     const key = `remove-account:${provider.id}:${account.id}`
     if (isBusy(key)) return
@@ -1496,6 +1773,7 @@ export default plugin.defineWindow((ctx) => {
     const active = account.active
     const isEnv = account.method === "env"
     const switching = isBusy(`switch-account:${provider.id}:${account.id}`)
+    const editing = isBusy(`edit-account:${provider.id}:${account.id}`) || isEditingAccount(provider.id, account.id)
     const removing = isBusy(`remove-account:${provider.id}:${account.id}`)
     return ui.frame(
       {
@@ -1530,6 +1808,17 @@ export default plugin.defineWindow((ctx) => {
                 variant: "outline",
                 disabled: switching,
                 onPress: view.Handler(() => switchAccount(provider, account)),
+              }),
+            ]
+          : []),
+        ...(!isEnv
+          ? [
+              ui.button({
+                text: editing ? "Saving..." : "Edit",
+                size: "small",
+                variant: "outline",
+                disabled: editing,
+                onPress: view.Handler(() => editAccountFlow(provider, account)),
               }),
             ]
           : []),
@@ -2063,6 +2352,25 @@ export default plugin.defineWindow((ctx) => {
       onDismiss: () => editDialogDismissed(),
     })
     editDialogReady = true
+  })
+
+  register("dialog edit-account", () => {
+    if (typeof ctx.AddDialog !== "function" || !accountLabelEditor || !accountKeyEditor) return
+    ctx.AddDialog({
+      id: EDIT_ACCOUNT_DIALOG_ID,
+      title: "Edit account",
+      size: "normal",
+      render: (view: View) =>
+        safeNode("Edit account", () =>
+          view.Memo(
+            "edit-account-dialog",
+            `${changed.Version()}|${accountLabelEditor?.Version() ?? 0}|${accountKeyEditor?.Version() ?? 0}|${accountDialog?.saving === true ? 1 : 0}|${accountDialog?.error ?? ""}`,
+            () => editAccountDialog(view),
+          ),
+        ),
+      onDismiss: () => accountDialogDismissed(),
+    })
+    accountDialogReady = true
   })
 
   register("command open", () =>

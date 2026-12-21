@@ -5,6 +5,11 @@ All notable changes to `@plangto/opencode_fc_additionals_v2` are documented here
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [1.7.22] - 2026-12-21
+
+### Added
+- **Edit accounts:** every stored API key account row has an **Edit** button. It opens the same style modal dialog as Edit provider, with Account name and New API key fields. Leave the key empty to keep the current key. The active account stays active, and the edited account's old credential is replaced. Also available in the TUI accounts menu and as the `editAccount` RPC.
+
 ## [1.7.21] - 2026-12-21
 
 ### Changed
