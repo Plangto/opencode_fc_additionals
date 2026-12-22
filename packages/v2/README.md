@@ -12,7 +12,7 @@ Dynamic model discovery for OpenAI-compatible and Anthropic-style providers in *
 
 | OpenCode | Package | Plugin config key | Provider config | Install |
 |---|---|---|---|---|
-| V1 (`>=1.14`) | `@plangto/opencode_fc_additionals` `2.x` | `"plugin": [...]` | `provider.<id>.options.baseURL` | `opencode plugin @plangto/opencode_fc_additionals` |
+| V1 (`>=1.14`) | `@plangto/opencode_fc_additionals` `2.x` | `"plugin": [...]` | `provider.<id>.options.baseURL` | `opencode plugin add @plangto/opencode_fc_additionals` |
 | V2 (`2.6.4`) | `@plangto/opencode_fc_additionals_v2` `1.7.x` | `"plugins": [...]` | `providers.<id>.settings.baseURL` | add to `plugins` (below) or `opencode plugin add @plangto/opencode_fc_additionals_v2` |
 
 The two packages are independent; install exactly one per OpenCode installation. Do not

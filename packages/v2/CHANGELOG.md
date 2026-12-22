@@ -5,6 +5,11 @@ All notable changes to `@plangto/opencode_fc_additionals_v2` are documented here
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [1.7.31] - 2026-12-22
+
+### Changed
+- Added the `opencode-plugin` npm keyword to improve plugin directory discoverability.
+
 ## [1.7.30] - 2026-12-22
 
 ### Changed
