@@ -42,6 +42,12 @@ const CONFIG_SETTLE = 1_000
 /** Upper bound for cleanup to wait on in-flight work (which is aborted first). */
 const DISPOSE_TIMEOUT = 10_000
 
+/** A step event's token count is final; hooks arriving within this window reuse it. */
+const EVENT_TOKENS_FRESH_MS = 1_000
+
+/** How long status() may reuse an already fetched account cache. */
+const ACCOUNT_CACHE_TTL = 3_000
+
 /** Auto refresh interval for opted-in providers (5 hours). */
 export const AUTO_REFRESH_INTERVAL_MS = 5 * 60 * 60 * 1000
 
@@ -305,6 +311,8 @@ export function createService(host: Host, options: PluginOptions, runtime: Servi
   const sessionThinking = new Map<string, Map<string, SessionThinkingChoice>>()
       // Latest measured context size per session, from step/idle events or session.context.
   const latestContextTokens = new Map<string, number>()
+  // Timestamp of a step event that just delivered final tokens for the session.
+  const freshEventTokens = new Map<string, number>()
   // Shares an in-flight transcript read between overlapping step/idle hooks.
   const sessionTokenReads = new Map<string, Promise<number | undefined>>()
   // Sessions with an automatic compaction queued/being applied, to avoid duplicates.
@@ -358,6 +366,7 @@ export function createService(host: Host, options: PluginOptions, runtime: Servi
   let followUp: ReturnType<typeof setTimeout> | undefined
   // Secret-free account metadata cached for synchronous status(); refreshed during reconcile/RPC.
   let accountCache = new Map<string, readonly ProviderAccount[]>()
+  let accountCacheAt = 0
   // Account removals hidden locally when OpenCode's plugin API cannot delete credentials.
   const localHiddenAccounts = new Set<string>()
   const HIDDEN_ACCOUNTS_KEY = "hiddenAccounts"
@@ -682,7 +691,8 @@ export function createService(host: Host, options: PluginOptions, runtime: Servi
     return candidates.get(id)?.integrationID ?? facts.get(id)?.integrationID ?? id
   }
 
-  async function refreshAccountCache(): Promise<void> {
+  async function refreshAccountCache(force = true): Promise<void> {
+    if (!force && accountCacheAt > 0 && Date.now() - accountCacheAt < ACCOUNT_CACHE_TTL) return
     const next = new Map<string, readonly ProviderAccount[]>()
     const ids = statusProviderIds()
     const entries = await Promise.all(
@@ -692,6 +702,7 @@ export function createService(host: Host, options: PluginOptions, runtime: Servi
       if (accounts.length > 0) next.set(id, accounts)
     }
     accountCache = next
+    accountCacheAt = Date.now()
   }
 
   function detailFromInfo(model: {
@@ -3275,14 +3286,24 @@ export function createService(host: Host, options: PluginOptions, runtime: Servi
     // or that are already waiting for a compaction.
     if (!sessionAutoCompact.has(sessionID) || autoCompactPending.has(sessionID)) return
     const tokens = isRecord(input.tokens) ? tokenTotal(input.tokens) : undefined
+    if (tokens !== undefined) {
+      latestContextTokens.set(sessionID, tokens)
+      maybeAutoCompact(sessionID, tokens)
+      return
+    }
     // Trigger immediately when an already observed count is at/past the threshold, so a
     // compaction does not wait for the transcript read. The cache is cleared on compaction
     // completion and setting changes, so a high cached value is still current.
     const cached = latestContextTokens.get(sessionID)
-    if (cached !== undefined) maybeAutoCompact(sessionID, cached)
+    if (cached !== undefined) {
+      maybeAutoCompact(sessionID, cached)
+      // A step event just delivered final tokens; the following hook can reuse them.
+      const freshAt = freshEventTokens.get(sessionID)
+      if (freshAt !== undefined && Date.now() - freshAt <= EVENT_TOKENS_FRESH_MS) return
+    }
     // Hooks do not carry token counts, so read the current transcript instead of reusing a
     // cached value that may predate the last step. Overlapping step/idle hooks share one read.
-    const used = tokens ?? (await readSessionTokens(sessionID))
+    const used = await readSessionTokens(sessionID)
     if (used !== undefined) latestContextTokens.set(sessionID, used)
     if (used === undefined) maybeAutoCompact(sessionID)
     else maybeAutoCompact(sessionID, used)
@@ -3298,6 +3319,7 @@ export function createService(host: Host, options: PluginOptions, runtime: Servi
       const tokens = isRecord(data.tokens) ? tokenTotal(data.tokens) : undefined
       if (sessionID && tokens !== undefined) {
         latestContextTokens.set(sessionID, tokens)
+        freshEventTokens.set(sessionID, Date.now())
         maybeAutoCompact(sessionID, tokens)
       }
       return
@@ -3307,6 +3329,7 @@ export function createService(host: Host, options: PluginOptions, runtime: Servi
       if (sessionID) {
         autoCompactPending.add(sessionID)
         autoCompactQueued.delete(sessionID)
+        freshEventTokens.delete(sessionID)
       }
       return
     }
@@ -3324,6 +3347,7 @@ export function createService(host: Host, options: PluginOptions, runtime: Servi
       if (!sessionID) return
       autoCompactPending.delete(sessionID)
       autoCompactQueued.delete(sessionID)
+      freshEventTokens.delete(sessionID)
       if (type === "session.compaction.ended") {
         // Compaction token usage describes the summary call, not the remaining context.
         latestContextTokens.delete(sessionID)
@@ -3335,6 +3359,7 @@ export function createService(host: Host, options: PluginOptions, runtime: Servi
       if (!sessionID) return
       sessionAutoCompact.delete(sessionID)
       latestContextTokens.delete(sessionID)
+      freshEventTokens.delete(sessionID)
       autoCompactPending.delete(sessionID)
       autoCompactQueued.delete(sessionID)
       sessionThinking.delete(sessionID)
@@ -3606,6 +3631,7 @@ export function createService(host: Host, options: PluginOptions, runtime: Servi
         const previous = sessionAutoCompact.get(sessionID)
         // A changed setting must wait for a fresh transcript read before it can trigger.
         latestContextTokens.delete(sessionID)
+        freshEventTokens.delete(sessionID)
         sessionAutoCompact.set(sessionID, { tokens, queue })
         // Changing the threshold/mode must not trigger compaction by itself, but an already
         // queued auto-compaction is removed so it cannot run under the old setting.
@@ -3924,7 +3950,7 @@ export function createService(host: Host, options: PluginOptions, runtime: Servi
         void pending.then(finish, finish)
       }).then(async () => {
         if (signal.aborted) return status()
-        await refreshAccountCache()
+        await refreshAccountCache(false)
         return status()
       })
     },
@@ -3943,6 +3969,7 @@ export function createService(host: Host, options: PluginOptions, runtime: Servi
       autoCompactPending.clear()
       autoCompactQueued.clear()
       sessionTokenReads.clear()
+      freshEventTokens.clear()
       let bound: ReturnType<typeof setTimeout> | undefined
       await Promise.race([
         Promise.allSettled([queue, settingsQueue, ...background]),
