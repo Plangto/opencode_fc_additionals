@@ -16,6 +16,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - **V2 package 1.7.30**: removed the **Turn off** button from the Desktop GUI auto-compact modal (leave the threshold empty and save to turn it off) and clarified its threshold and Queue notes.
 
 ### Fixed
+- **V2 package 1.7.32**: fixed refreshed and discovered models disappearing from the OpenCode Desktop model picker by keeping `time.released` at 0, and sped up auto-compact hooks and model refresh.
 - **V2 package 1.7.29**: auto-compact re-reads fresh transcript tokens on hooks so it triggers reliably, turning it off cancels a still-queued compaction, and each session has a queue toggle (off by default; on queues, off sends without queue) in the GUI auto-compact modal and TUI `/session-context`.
 - **Edit provider keeps keys, accounts and model IDs:** V2 `updateProvider` now captures the provider's stored key accounts before a rename, copies them to the new provider ID (active account stays active), removes the old copies when all moved, and re-discovers models under the new ID. Config models and plugin options move with the provider. V1 rename keeps the provider object (models, config API key/options) and warns when a key was stored in the auth store, because OpenCode keys auth entries by provider ID.
 

@@ -174,14 +174,19 @@ export function clearModelsDevCache(): void {
 }
 
 /**
- * Explicit refresh: forget the in-memory lookup and start a fresh catalog download in the
- * background, but keep the disk cache as an immediate fallback so refreshes never wait on
- * the (large) models.dev download when a cached catalog exists.
+ * Explicit refresh: start a fresh catalog download in the background while keeping the
+ * current in-memory lookup (or disk cache) for this discovery, so a refresh never re-parses
+ * the large cache file or waits on models.dev. The new lookup is used once the download lands.
  */
 export function refreshModelsDevCatalog(): void {
-  lookup = null
   catalogFailedAt = 0
+  const epoch = cacheEpoch
   void fetchCatalog()
+    .then((data) => {
+      if (!data || epoch !== cacheEpoch) return
+      lookup = Promise.resolve(buildLookup(data))
+    })
+    .catch(() => undefined)
 }
 
 /** Starts warming the models.dev catalog early (no-op when a cache is already present). */
@@ -870,7 +875,8 @@ export async function enrichManualModel(
     if (meta.tool_call) model.tool_call = true
     model.attachment = meta.attachment
     model.family = meta.family
-    model.release_date = meta.release_date
+    // `release_date` is deliberately not persisted for manual models: OpenCode maps it
+    // to `time.released`, which makes Desktop hide/collapse the model in its picker.
     // Same rule as discovery: "deprecated" from models.dev would hide a model the user
     // asked for by ID, so it is never propagated (manual models persist status to config).
     if (meta.status !== undefined && meta.status !== "deprecated") model.status = meta.status

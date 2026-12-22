@@ -303,8 +303,10 @@ export function createService(host: Host, options: PluginOptions, runtime: Servi
   const sessionAutoCompact = new Map<string, { readonly tokens: number; readonly queue: boolean }>()
   // Per-session per-model thinking choices, applied as OpenCode's native session variant.
   const sessionThinking = new Map<string, Map<string, SessionThinkingChoice>>()
-  // Latest measured context size per session, from step/idle events or session.context.
+      // Latest measured context size per session, from step/idle events or session.context.
   const latestContextTokens = new Map<string, number>()
+  // Shares an in-flight transcript read between overlapping step/idle hooks.
+  const sessionTokenReads = new Map<string, Promise<number | undefined>>()
   // Sessions with an automatic compaction queued/being applied, to avoid duplicates.
   const autoCompactPending = new Set<string>()
   // Inbox IDs of queued auto-compactions, so turning the setting off can cancel them.
@@ -682,8 +684,11 @@ export function createService(host: Host, options: PluginOptions, runtime: Servi
 
   async function refreshAccountCache(): Promise<void> {
     const next = new Map<string, readonly ProviderAccount[]>()
-    for (const id of statusProviderIds()) {
-      const accounts = await listAccounts(integrationIdOf(id))
+    const ids = statusProviderIds()
+    const entries = await Promise.all(
+      ids.map(async (id) => ({ id, accounts: await listAccounts(integrationIdOf(id)) })),
+    )
+    for (const { id, accounts } of entries) {
       if (accounts.length > 0) next.set(id, accounts)
     }
     accountCache = next
@@ -1135,13 +1140,13 @@ export function createService(host: Host, options: PluginOptions, runtime: Servi
   }
 
   /** Runs the ownership probe if an external fold happened since the last one. */
-  async function ensureOwnership(signal: AbortSignal) {
+  async function ensureOwnership(signal: AbortSignal, modelsOnly = false) {
     if (!ownershipStale) return
     if (!needsOwnershipProbe()) {
       ownershipStale = false
       return
     }
-    await probeOwnership(signal)
+    await probeOwnership(signal, undefined, modelsOnly)
   }
 
   /**
@@ -1156,12 +1161,17 @@ export function createService(host: Host, options: PluginOptions, runtime: Servi
    * IDs hide explicit config models. `decide` calls `refresh` after each await to apply the latest
    * such fold before re-validating; one landing after `decide` is applied before injections return.
    */
-  async function probeOwnership(signal: AbortSignal, decide?: (refresh: () => void) => Promise<void>) {
+  async function probeOwnership(
+    signal: AbortSignal,
+    decide?: (refresh: () => void) => Promise<void>,
+    modelsOnly = false,
+  ) {
     checkpoint(signal)
     ownershipStale = false
     probeSeen = undefined
     probing = true
     let applied: ReturnType<typeof selectCandidates> | undefined
+    const reload = () => (modelsOnly ? reloadModels(signal) : reloadHost(signal))
     const refresh = () => {
       const seen = probeSeen as ReturnType<typeof selectCandidates> | undefined
       if (!seen || seen === applied) return
@@ -1170,7 +1180,7 @@ export function createService(host: Host, options: PluginOptions, runtime: Servi
     }
     let failure: unknown
     try {
-      await reloadHost(signal)
+      await reload()
       refresh()
       // Without an observed fold, ownership could not be established: `decide` must fail closed.
       if (decide) await decide(refresh)
@@ -1182,7 +1192,7 @@ export function createService(host: Host, options: PluginOptions, runtime: Servi
     }
     // Always restore the injected models, even when the probe or its decision failed.
     try {
-      await reloadHost(signal)
+      await reload()
     } catch (error) {
       if (!(error instanceof CancelledError)) {
         hostFoldStale = true
@@ -1379,7 +1389,7 @@ export function createService(host: Host, options: PluginOptions, runtime: Servi
     await ensureObserved(signal)
     // An explicit refresh always re-establishes config ownership (deterministic recovery path).
     if (!input.unattempted && needsOwnershipProbe()) ownershipStale = true
-    await ensureOwnership(signal)
+    await ensureOwnership(signal, true)
     if (hostFoldStale) await reloadHost(signal)
     // A config save hot-reloads the plugin. For a short grace window after this plugin itself
     // wrote options, reuse the cached inventory once instead of re-fetching every endpoint and
@@ -1426,7 +1436,7 @@ export function createService(host: Host, options: PluginOptions, runtime: Servi
     const outcomes = await Promise.all(selected.map((candidate) => discoverCandidate(candidate, signal)))
     checkpoint(signal)
     // Config may have taken ownership meanwhile; outcomes for providers it now owns are discarded below.
-    await ensureOwnership(signal)
+    await ensureOwnership(signal, true)
 
     const warnings: string[] = []
     const errors: string[] = []
@@ -2673,7 +2683,11 @@ export function createService(host: Host, options: PluginOptions, runtime: Servi
         output: outputLimit,
       }
       const native = toNativeModel(result.id, enriched, style)
-      models[result.id] = { ...enriched, ...(native && native.variants.length > 0 ? { variants: native.variants } : {}) }
+      // Never persist models.dev release_date into config: OpenCode maps it to
+      // `time.released`, which hides/collapses the model in Desktop's picker.
+      const persisted: EnrichedModel = { ...enriched }
+      delete persisted.release_date
+      models[result.id] = { ...persisted, ...(native && native.variants.length > 0 ? { variants: native.variants } : {}) }
       if (native?.thinking && (native.thinking.toggle || native.thinking.efforts.includes("none"))) {
         defaultOffThinking.add(result.id)
       }
@@ -3173,17 +3187,27 @@ export function createService(host: Host, options: PluginOptions, runtime: Servi
   async function readSessionTokens(sessionID: string): Promise<number | undefined> {
     const context = host.session?.context
     if (!context) return latestContextTokens.get(sessionID)
-    try {
-      const messages = unwrapData(await context({ sessionID }))
-      const total = transcriptTokens(messages)
-      if (total !== undefined) {
-        latestContextTokens.set(sessionID, total)
-        return total
+    const running = sessionTokenReads.get(sessionID)
+    if (running) return running
+    const read = (async () => {
+      try {
+        const messages = unwrapData(await context({ sessionID }))
+        const total = transcriptTokens(messages)
+        if (total !== undefined) {
+          latestContextTokens.set(sessionID, total)
+          return total
+        }
+      } catch {
+        // Fall back to the last observed value when the transcript cannot be read.
       }
-    } catch {
-      // Fall back to the last observed value when the transcript cannot be read.
+      return latestContextTokens.get(sessionID)
+    })()
+    sessionTokenReads.set(sessionID, read)
+    try {
+      return await read
+    } finally {
+      if (sessionTokenReads.get(sessionID) === read) sessionTokenReads.delete(sessionID)
     }
-    return latestContextTokens.get(sessionID)
   }
 
   function inboxIDOf(value: unknown): string | undefined {
@@ -3247,12 +3271,19 @@ export function createService(host: Host, options: PluginOptions, runtime: Servi
     if (!isRecord(input)) return
     const sessionID = typeof input.sessionID === "string" ? input.sessionID : undefined
     if (!sessionID) return
+    // Skip the transcript read entirely for sessions that have no auto-compact setting
+    // or that are already waiting for a compaction.
+    if (!sessionAutoCompact.has(sessionID) || autoCompactPending.has(sessionID)) return
     const tokens = isRecord(input.tokens) ? tokenTotal(input.tokens) : undefined
-    // Hooks do not carry token counts, so always read the current transcript instead of
-    // reusing a cached value that may predate the last step.
+    // Trigger immediately when an already observed count is at/past the threshold, so a
+    // compaction does not wait for the transcript read. The cache is cleared on compaction
+    // completion and setting changes, so a high cached value is still current.
+    const cached = latestContextTokens.get(sessionID)
+    if (cached !== undefined) maybeAutoCompact(sessionID, cached)
+    // Hooks do not carry token counts, so read the current transcript instead of reusing a
+    // cached value that may predate the last step. Overlapping step/idle hooks share one read.
     const used = tokens ?? (await readSessionTokens(sessionID))
     if (used !== undefined) latestContextTokens.set(sessionID, used)
-    if (!sessionAutoCompact.has(sessionID)) return
     if (used === undefined) maybeAutoCompact(sessionID)
     else maybeAutoCompact(sessionID, used)
   }
@@ -3573,6 +3604,8 @@ export function createService(host: Host, options: PluginOptions, runtime: Servi
         if (storage) await storage.remove(`${SESSION_AUTO_COMPACT_STORAGE_PREFIX}${sessionID}`)
       } else {
         const previous = sessionAutoCompact.get(sessionID)
+        // A changed setting must wait for a fresh transcript read before it can trigger.
+        latestContextTokens.delete(sessionID)
         sessionAutoCompact.set(sessionID, { tokens, queue })
         // Changing the threshold/mode must not trigger compaction by itself, but an already
         // queued auto-compaction is removed so it cannot run under the old setting.
@@ -3909,6 +3942,7 @@ export function createService(host: Host, options: PluginOptions, runtime: Servi
       autoTimers.clear()
       autoCompactPending.clear()
       autoCompactQueued.clear()
+      sessionTokenReads.clear()
       let bound: ReturnType<typeof setTimeout> | undefined
       await Promise.race([
         Promise.allSettled([queue, settingsQueue, ...background]),

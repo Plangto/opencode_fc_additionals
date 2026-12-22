@@ -56,6 +56,11 @@ export interface NativeModel {
     readonly output: number
     readonly cache: { readonly read: number; readonly write: number }
   }>
+  /**
+   * Always `0`. OpenCode Desktop's model picker hides models whose `time.released` is
+   * non-zero and older than six months, and collapses same-family models to only the
+   * newest. Keeping the field (always zero) preserves the inventory cache schema.
+   */
   readonly released: number
   /** Never "deprecated": OpenCode hides deprecated models from every listing. */
   readonly status: "alpha" | "beta" | "active"
@@ -161,7 +166,10 @@ export function toNativeModel(id: string, model: EnrichedModel, style: ApiStyle 
     }
   }
 
-  const released = model.release_date ? Date.parse(model.release_date) : Number.NaN
+  // Never mirror models.dev `release_date` into OpenCode's `time.released`: Desktop's
+  // model picker collapses same-family models to the newest and hides models released
+  // more than six months ago, so refreshed/discovered models vanished from the picker.
+  // Keep `family` (used for long-header timeouts) and always report released = 0.
   // Defensive mapping: a "deprecated" status (persisted by older versions or mirrored from
   // models.dev) makes OpenCode hide the model entirely; such models stay "active" here.
   const status = model.status === "alpha" || model.status === "beta" ? model.status : "active"
@@ -180,7 +188,7 @@ export function toNativeModel(id: string, model: EnrichedModel, style: ApiStyle 
       output: limitOutput,
     },
     cost,
-    released: Number.isFinite(released) ? released : 0,
+    released: 0,
     status,
     ...(reasoning ? { reasoning: true } : {}),
     ...(thinking ? { thinking } : {}),
@@ -285,7 +293,9 @@ export function applyNativeModel(
       write: cost.cache.write as Model.Info["cost"][number]["cache"]["write"],
     },
   }))
-  draft.time = { released: model.released }
+  // Force released = 0 even for cached inventories written by older versions that still
+  // carried models.dev release timestamps (Desktop would hide or collapse those models).
+  draft.time = { released: 0 }
   draft.status = model.status
   draft.enabled = true
   draft.variants = model.variants.map((variant) => ({

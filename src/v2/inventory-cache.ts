@@ -144,7 +144,9 @@ function validModel(value: unknown): NativeModel | undefined {
       output: limit.output,
     },
     cost,
-    released: value.released,
+    // Normalize cached entries from older versions: release timestamps hide/collapse
+    // models in OpenCode Desktop's picker.
+    released: 0,
     status,
     ...(value.reasoning !== undefined ? { reasoning: value.reasoning } : {}),
     ...(thinking !== undefined ? { thinking } : {}),

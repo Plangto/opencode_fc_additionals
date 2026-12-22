@@ -280,12 +280,11 @@ const setup: Plugin.Plugin["setup"] = async (ctx) => {
     if (hook) {
       for (const name of ["experimental.step", "experimental.idle"] as const) {
         try {
-          await hook(name, async (event) => {
-            try {
-              await service.handleSessionActivity(event)
-            } catch {
+          await hook(name, (event) => {
+            // Never block the host turn on the transcript read.
+            void service.handleSessionActivity(event).catch(() => {
               // Observation hooks must never fail a session step.
-            }
+            })
           })
         } catch {
           // Hook unavailable on this host version.

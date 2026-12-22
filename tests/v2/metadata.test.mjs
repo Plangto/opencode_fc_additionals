@@ -206,6 +206,9 @@ test("slash-containing upstream IDs are injected as-is with the real modelID", a
     assert.equal(injected.modelID, "vendor/model-a")
     assert.equal(injected.limit.context, 100000)
     assert.equal(injected.limit.output, 10000)
+    // models.dev release_date (2025-01-01) must not reach time.released or Desktop will
+    // hide/collapse this discovered model in its picker.
+    assert.equal(injected.time.released, 0)
   } finally {
     await cleanup()
   }

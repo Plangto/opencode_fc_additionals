@@ -45,7 +45,7 @@ test("model type defaults to chat and preserves known types on the native model 
   assert.equal(unknownNative.type, "chat", "unknown custom kinds fall back to chat")
 })
 
-test("known metadata maps limits, costs with cache, release time, modalities and status", () => {
+test("known metadata maps limits, costs with cache, modalities and status", () => {
   const model = apply("openai/gpt-4o", {
     name: "GPT-4o",
     family: "gpt",
@@ -66,12 +66,48 @@ test("known metadata maps limits, costs with cache, release time, modalities and
   assert.deepEqual(model.capabilities.input, ["text", "image"])
   assert.deepEqual(model.limit, { context: 128000, input: 120000, output: 16384 })
   assert.deepEqual(model.cost, [{ input: 2.5, output: 10, cache: { read: 1.25, write: 0 } }])
-  assert.equal(model.time.released, Date.parse("2024-05-13"))
+  assert.equal(model.time.released, 0, "models.dev release dates must not hide models in the Desktop picker")
   assert.equal(model.status, "beta")
   // V1-only fields are not forced into the V2 schema.
   for (const key of ["reasoning", "temperature", "attachment", "tool_call", "release_date", "modalities"]) {
     assert.equal(key in model, false, `${key} must not be present`)
   }
+})
+
+test("release dates never set time.released so Desktop keeps old and same-family models visible (model-picker regression)", () => {
+  // OpenCode Desktop hides models released more than six months ago and collapses
+  // same-family buckets to the newest model when time.released is non-zero.
+  const oldNative = toNativeModel("openai/gpt-4o", {
+    name: "GPT-4o",
+    family: "gpt",
+    release_date: "2024-05-13",
+    limit: { context: 128000, output: 16384 },
+  })
+  assert.equal(oldNative.released, 0)
+  const old = apply("openai/gpt-4o", {
+    name: "GPT-4o",
+    family: "gpt",
+    release_date: "2024-05-13",
+    limit: { context: 128000, output: 16384 },
+  })
+  assert.equal(old.time.released, 0)
+
+  const newer = apply("openai/gpt-6", {
+    name: "GPT-6",
+    family: "gpt",
+    release_date: "2026-12-01",
+    limit: { context: 128000, output: 16384 },
+  })
+  assert.equal(newer.time.released, 0)
+
+  // Cached inventories from older versions may still carry a non-zero released value;
+  // applying them must reset time.released to 0 so they are not hidden/collapsed.
+  const staleNative = { ...oldNative, released: Date.parse("2024-05-13") }
+  const staleDraft = Model.Info.default("proxy", "openai/gpt-4o")
+  staleDraft.time = { released: Date.parse("2024-05-13") }
+  applyNativeModel(staleDraft, staleNative)
+  assert.equal(staleDraft.time.released, 0)
+  assert.equal(Schema.decodeUnknownSync(Model.Info)(staleDraft).time.released, 0)
 })
 
 test("full slash-containing model IDs survive and parse as V2 model references", () => {
@@ -131,6 +167,7 @@ test("enrichManualModel persists reasoning_options metadata cleaned of invalid e
         "manual-reasoner": {
           id: "manual-reasoner",
           name: "Manual Reasoner",
+          family: "manual-family",
           release_date: "2024-01-01",
           attachment: false,
           reasoning: true,
@@ -155,6 +192,8 @@ test("enrichManualModel persists reasoning_options metadata cleaned of invalid e
         { type: "toggle" },
         { type: "effort", values: ["low", "high"] },
       ])
+      assert.equal("release_date" in result.model, false, "manual models must not persist a release date")
+      assert.equal("family" in result.model, true, "family is still kept for timeout behavior")
     }
   } finally {
     restore()

@@ -1385,9 +1385,12 @@ test("addModel defaults custom model limits to 128k/4k, defaults thinking off, a
     }
     assert.equal(config.plugins[0].options.providers.proxy.discover, true)
     assert.deepEqual(config.plugins[0].options.providers.proxy.models["vendor/gpt-4o"].thinking, { enabled: false })
-    assert.equal(host.models().get("proxy/vendor/gpt-4o").experimental.defaultVariant, "off")
-    assert.equal(host.models().get("proxy/vendor/gpt-4o").limit.input, 128000)
-    assert.equal(host.models().get("proxy/vendor/gpt-4o").limit.output, 4096)
+    assert.equal(host.models().get("proxy/vendor/gpt-4o").experimental.defaultVariant, "off")
+    assert.equal(host.models().get("proxy/vendor/gpt-4o").limit.input, 128000)
+    assert.equal(host.models().get("proxy/vendor/gpt-4o").limit.output, 4096)
+    assert.equal("release_date" in config.providers.proxy.models["vendor/gpt-4o"], false, "manual model must not persist release_date")
+    assert.equal(host.models().get("proxy/vendor/gpt-4o").time.released, 0, "manual model must stay visible in the Desktop picker")
+    assert.equal(host.models().get("proxy/fixture-a").time.released, 0, "discovered model must stay visible in the Desktop picker")
 
     let status = await rpc(host).status({})
     let proxy = status.providers.find((p) => p.id === "proxy")

@@ -398,48 +398,52 @@ export default plugin.defineWindow((ctx) => {
     throw last
   }
 
+  function adoptProviders(next: readonly ProviderStatus[]): void {
+    let list = [...next]
+    // A deleted provider can briefly reappear in a stale status while the config-save hot
+    // reload settles; hide it until the server confirms it is gone.
+    for (const id of [...removedProviderIDs]) {
+      if (list.some((provider) => provider.id === id)) list = list.filter((provider) => provider.id !== id)
+      else removedProviderIDs.delete(id)
+    }
+    list = list.map((provider) => {
+      const desired = autoRefreshDesired.get(provider.id)
+      if (desired === undefined) {
+        autoRefreshConfirmed.set(provider.id, provider.autoRefresh === true)
+        return provider
+      }
+      return { ...provider, autoRefresh: desired || undefined }
+    })
+    // A config save hot-reloads the server plugin; while the new instance starts, status can
+    // briefly omit every provider. Keep the open provider's last snapshot until it returns
+    // instead of clearing the selection and bouncing the user back to the provider list.
+    if (selected) {
+      const previous = providers.find((provider) => provider.id === selected)
+      if (previous && !list.some((provider) => provider.id === selected)) {
+        if (missingStatusRetries < 20) {
+          list = [...list, previous]
+          missingStatusRetries++
+          scheduleStatusRetry(300)
+        } else {
+          // Still absent after several seconds: the provider was removed.
+          missingStatusRetries = 0
+          selectProvider(null)
+        }
+      } else {
+        missingStatusRetries = 0
+      }
+    }
+    providers = list
+    cacheProviders()
+  }
+
   async function loadStatus(wait = true): Promise<void> {
     const seq = ++statusSeq
     try {
       const data = await callRpc<StatusResult>("status", wait ? {} : { wait: false })
       if (seq !== statusSeq) return
       if (typeof data?.requestTimeoutSeconds === "number") requestTimeoutSeconds = data.requestTimeoutSeconds
-      let next = Array.isArray(data?.providers) ? data.providers : []
-      // A deleted provider can briefly reappear in a stale status while the config-save hot
-      // reload settles; hide it until the server confirms it is gone.
-      for (const id of [...removedProviderIDs]) {
-        if (next.some((provider) => provider.id === id)) next = next.filter((provider) => provider.id !== id)
-        else removedProviderIDs.delete(id)
-      }
-      next = next.map((provider) => {
-        const desired = autoRefreshDesired.get(provider.id)
-        if (desired === undefined) {
-          autoRefreshConfirmed.set(provider.id, provider.autoRefresh === true)
-          return provider
-        }
-        return { ...provider, autoRefresh: desired || undefined }
-      })
-      // A config save hot-reloads the server plugin; while the new instance starts, status can
-      // briefly omit every provider. Keep the open provider's last snapshot until it returns
-      // instead of clearing the selection and bouncing the user back to the provider list.
-      if (selected) {
-        const previous = providers.find((provider) => provider.id === selected)
-        if (previous && !next.some((provider) => provider.id === selected)) {
-          if (missingStatusRetries < 20) {
-            next = [...next, previous]
-            missingStatusRetries++
-            scheduleStatusRetry(300)
-          } else {
-            // Still absent after several seconds: the provider was removed.
-            missingStatusRetries = 0
-            selectProvider(null)
-          }
-        } else {
-          missingStatusRetries = 0
-        }
-      }
-      providers = next
-      cacheProviders()
+      adoptProviders(Array.isArray(data?.providers) ? data.providers : [])
       error = ""
       errorStatusRetries = 0
     } catch (cause) {
@@ -483,7 +487,8 @@ export default plugin.defineWindow((ctx) => {
           )
         }
         for (const warning of res.warnings ?? []) Toast.Info("Providers+ warning", warning)
-        await loadStatus()
+        // RefreshResult already carries the fresh status; adopt it without another RPC.
+        if (Array.isArray(res.providers)) adoptProviders(res.providers)
       } catch (cause) {
         Toast.Error("Providers+ refresh failed", errorText(cause))
       } finally {

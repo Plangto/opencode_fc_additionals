@@ -5,6 +5,12 @@ All notable changes to `@plangto/opencode_fc_additionals_v2` are documented here
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [1.7.32] - 2026-12-23
+
+### Fixed
+- **Refreshed and discovered models stay visible in the OpenCode Desktop model picker:** the plugin no longer mirrors models.dev `release_date` into OpenCode's `time.released`. Desktop v2.6.6 hides models whose release is older than six months and collapses same-family models to only the newest one, which made refreshed/discovered models disappear from the picker. Plugin-created native models and manual `addModel` config models now always use `time.released = 0` (no release date is persisted to config), and cached inventories from older versions are corrected when injected. `family` is still preserved for provider timeout behavior.
+- **Faster auto-compact and model refresh:** auto-compact hooks skip sessions without a setting, share overlapping transcript reads, and do not block the host turn. Manual refresh uses a lighter ownership check (models only, no integration reload), account lookups run in parallel, the Desktop panel adopts the refresh result directly, and refresh keeps the current models.dev catalog while the new one downloads.
+
 ## [1.7.31] - 2026-12-22
 
 ### Changed
