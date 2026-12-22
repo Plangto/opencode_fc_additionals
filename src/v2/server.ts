@@ -199,14 +199,15 @@ export function parseSetSessionThinkingInput(raw: unknown): SetSessionThinkingIn
 
 export function parseSetSessionAutoCompactInput(
   raw: unknown,
-): { readonly sessionID: string; readonly tokens: number } | string {
+): { readonly sessionID: string; readonly tokens: number; readonly queue?: boolean } | string {
   if (!isRecord(raw)) return "Invalid input: expected an object."
   const sessionID = optionalString(raw.sessionID)?.trim()
   if (!sessionID || sessionID.length > 256) return "Invalid input: sessionID is required (max 256 characters)."
   if (typeof raw.tokens !== "number" || !Number.isInteger(raw.tokens) || raw.tokens < 0 || raw.tokens > 100_000_000) {
     return "Invalid input: tokens must be an integer between 0 and 100000000."
   }
-  return { sessionID, tokens: raw.tokens }
+  if (raw.queue !== undefined && typeof raw.queue !== "boolean") return "Invalid input: queue must be a boolean."
+  return { sessionID, tokens: raw.tokens, ...(typeof raw.queue === "boolean" ? { queue: raw.queue } : {}) }
 }
 
 export function parseSetRequestTimeoutInput(raw: unknown): { readonly seconds: number } | string {

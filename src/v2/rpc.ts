@@ -266,8 +266,10 @@ const sessionContextInfoSchema = {
     modelID: { type: "string" },
     context: { type: "integer", minimum: 1000, maximum: 100000000 },
     defaultContext: { type: "integer", minimum: 1, maximum: 100000000 },
-    /** Custom token threshold that queues automatic compaction for this session. */
+    /** Custom token threshold that triggers automatic compaction for this session. */
     autoCompactAt: { type: "integer", minimum: 1000, maximum: 100000000 },
+    /** True when auto-compaction is queued behind the current turn; false/absent sends it without queue. */
+    autoCompactQueue: { type: "boolean" },
     /** Latest measured context size for this session, when known. */
     usedTokens: { type: "integer", minimum: 0, maximum: 100000000 },
     /** Per-model thinking choices stored for this session only. */
@@ -321,6 +323,7 @@ const setSessionAutoCompactOutput = {
     message: { type: "string" },
     sessionID: { type: "string" },
     autoCompactAt: { type: "integer", minimum: 1000, maximum: 100000000 },
+    autoCompactQueue: { type: "boolean" },
   },
   required: ["ok", "message"],
   additionalProperties: false,
@@ -465,6 +468,8 @@ export const DynamicProvidersRpc = {
           sessionID: { type: "string", minLength: 1, maxLength: 256 },
           /** Token threshold; 0 turns automatic compaction off for this session. */
           tokens: { type: "integer", minimum: 0, maximum: 100000000 },
+          /** Queue the compaction behind the current turn (default false: send without queue). */
+          queue: { type: "boolean" },
         },
         required: ["sessionID", "tokens"],
         additionalProperties: false,
@@ -750,6 +755,7 @@ export type SessionContextInfo = {
   readonly context?: number
   readonly defaultContext?: number
   readonly autoCompactAt?: number
+  readonly autoCompactQueue?: boolean
   readonly usedTokens?: number
   readonly thinkingPreferences?: readonly SessionThinkingEntry[]
 }
@@ -788,6 +794,8 @@ export type SetSessionAutoCompactInput = {
   readonly sessionID: string
   /** Token threshold; 0 disables automatic compaction for the session. */
   readonly tokens: number
+  /** Queue the compaction behind the current turn (default false: send without queue). */
+  readonly queue?: boolean
 }
 
 export type SetSessionAutoCompactResult =
@@ -796,6 +804,7 @@ export type SetSessionAutoCompactResult =
       readonly message: string
       readonly sessionID: string
       readonly autoCompactAt?: number
+      readonly autoCompactQueue?: boolean
     }
   | {
       readonly ok: false
@@ -1194,6 +1203,7 @@ export function isSessionContextInfo(value: unknown): value is SessionContextInf
     optional(value.context, (v) => typeof v === "number" && Number.isInteger(v) && v >= 1000) &&
     optional(value.defaultContext, (v) => typeof v === "number" && Number.isInteger(v) && v >= 1) &&
     optional(value.autoCompactAt, (v) => typeof v === "number" && Number.isInteger(v) && v >= 1000) &&
+    optional(value.autoCompactQueue, (v) => typeof v === "boolean") &&
     optional(value.usedTokens, (v) => isCount(v)) &&
     optional(
       value.thinkingPreferences,
@@ -1232,7 +1242,8 @@ export function isSetSessionAutoCompactResult(value: unknown): value is SetSessi
   if (value.ok === true) {
     return (
       typeof value.sessionID === "string" &&
-      optional(value.autoCompactAt, (v) => typeof v === "number" && Number.isInteger(v) && v >= 1000)
+      optional(value.autoCompactAt, (v) => typeof v === "number" && Number.isInteger(v) && v >= 1000) &&
+      optional(value.autoCompactQueue, (v) => typeof v === "boolean")
     )
   }
   return (

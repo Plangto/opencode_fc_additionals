@@ -56,8 +56,13 @@ export interface SessionHost {
     readonly sessionID: string
     readonly model: { readonly providerID: string; readonly id: string; readonly variant?: string }
   }): Promise<unknown>
-  /** Queues a compaction without interrupting the active turn (newer hosts). */
+  /** Runs or queues a compaction without interrupting the active turn (newer hosts). */
   compact?(input: { readonly sessionID: string; readonly delivery?: "steer" | "queue"; readonly id?: string }): Promise<unknown>
+  /** Inbox access used to remove a queued auto-compaction when the setting changes. */
+  inbox?: {
+    cancel?(input: { readonly sessionID: string; readonly inboxID: string }): Promise<unknown>
+    list?(input: { readonly sessionID: string }): Promise<unknown>
+  }
   /** Older-host fallback for queueing the built-in compact command. */
   command?(input: {
     readonly sessionID: string
@@ -294,14 +299,16 @@ export function createService(host: Host, options: PluginOptions, runtime: Servi
   const cachedInventories = readCachedInventories()
   // Per-session context window overrides (derived catalog entries).
   const sessionOverrides = new Map<string, SessionOverride>()
-  // Per-session auto-compaction token thresholds (0/absent = off).
-  const sessionAutoCompact = new Map<string, number>()
+  // Per-session auto-compaction settings (absent = off). Queue defaults to false.
+  const sessionAutoCompact = new Map<string, { readonly tokens: number; readonly queue: boolean }>()
   // Per-session per-model thinking choices, applied as OpenCode's native session variant.
   const sessionThinking = new Map<string, Map<string, SessionThinkingChoice>>()
   // Latest measured context size per session, from step/idle events or session.context.
   const latestContextTokens = new Map<string, number>()
   // Sessions with an automatic compaction queued/being applied, to avoid duplicates.
   const autoCompactPending = new Set<string>()
+  // Inbox IDs of queued auto-compactions, so turning the setting off can cancel them.
+  const autoCompactQueued = new Map<string, string>()
   // Whole-request timeout for managed providers (seconds), updated by setRequestTimeout.
   let requestTimeoutSeconds = options.requestTimeoutSeconds
   // Base model limits observed during folds, used for session context defaults.
@@ -3164,34 +3171,70 @@ export function createService(host: Host, options: PluginOptions, runtime: Servi
   }
 
   async function readSessionTokens(sessionID: string): Promise<number | undefined> {
-    const known = latestContextTokens.get(sessionID)
-    if (known !== undefined) return known
     const context = host.session?.context
-    if (!context) return undefined
+    if (!context) return latestContextTokens.get(sessionID)
     try {
       const messages = unwrapData(await context({ sessionID }))
       const total = transcriptTokens(messages)
-      if (total !== undefined) latestContextTokens.set(sessionID, total)
-      return total
+      if (total !== undefined) {
+        latestContextTokens.set(sessionID, total)
+        return total
+      }
     } catch {
-      return undefined
+      // Fall back to the last observed value when the transcript cannot be read.
+    }
+    return latestContextTokens.get(sessionID)
+  }
+
+  function inboxIDOf(value: unknown): string | undefined {
+    const data = unwrapData(value)
+    if (!isRecord(data)) return undefined
+    return typeof data.id === "string" && data.id.length > 0 ? data.id : undefined
+  }
+
+  async function cancelQueuedAutoCompact(sessionID: string): Promise<boolean> {
+    const inboxID = autoCompactQueued.get(sessionID)
+    if (!inboxID) {
+      autoCompactPending.delete(sessionID)
+      return true
+    }
+    const cancel = host.session?.inbox?.cancel
+    if (!cancel) return false
+    try {
+      await cancel({ sessionID, inboxID })
+      autoCompactQueued.delete(sessionID)
+      autoCompactPending.delete(sessionID)
+      return true
+    } catch {
+      return false
     }
   }
 
   function maybeAutoCompact(sessionID: string, observedTokens?: number): void {
-    const threshold = sessionAutoCompact.get(sessionID)
-    if (threshold === undefined) return
+    const setting = sessionAutoCompact.get(sessionID)
+    if (!setting) return
     const used = observedTokens ?? latestContextTokens.get(sessionID)
     if (used === undefined) return
     latestContextTokens.set(sessionID, used)
-    if (used < threshold || autoCompactPending.has(sessionID)) return
+    if (used < setting.tokens || autoCompactPending.has(sessionID)) return
     const compact = host.session?.compact
     if (!compact) return
     autoCompactPending.add(sessionID)
     void track(
       (async () => {
         try {
-          await compact({ sessionID, delivery: "queue" })
+          const input: { readonly sessionID: string; readonly delivery?: "queue" } = {
+            sessionID,
+            ...(setting.queue ? { delivery: "queue" as const } : {}),
+          }
+          const result = await compact(input)
+          const inboxID = inboxIDOf(result)
+          if (inboxID) autoCompactQueued.set(sessionID, inboxID)
+          // If the setting changed while the call was in flight, remove what was just queued.
+          if (sessionAutoCompact.get(sessionID) !== setting) {
+            autoCompactPending.delete(sessionID)
+            if (inboxID) await cancelQueuedAutoCompact(sessionID)
+          }
         } catch {
           autoCompactPending.delete(sessionID)
         }
@@ -3205,6 +3248,8 @@ export function createService(host: Host, options: PluginOptions, runtime: Servi
     const sessionID = typeof input.sessionID === "string" ? input.sessionID : undefined
     if (!sessionID) return
     const tokens = isRecord(input.tokens) ? tokenTotal(input.tokens) : undefined
+    // Hooks do not carry token counts, so always read the current transcript instead of
+    // reusing a cached value that may predate the last step.
     const used = tokens ?? (await readSessionTokens(sessionID))
     if (used !== undefined) latestContextTokens.set(sessionID, used)
     if (!sessionAutoCompact.has(sessionID)) return
@@ -3226,15 +3271,31 @@ export function createService(host: Host, options: PluginOptions, runtime: Servi
       }
       return
     }
+    if (type === "session.compaction.started") {
+      const sessionID = typeof data.sessionID === "string" ? data.sessionID : undefined
+      if (sessionID) {
+        autoCompactPending.add(sessionID)
+        autoCompactQueued.delete(sessionID)
+      }
+      return
+    }
+    if (type === "session.inbox.delivered" || type === "session.inbox.cancelled") {
+      const sessionID = typeof data.sessionID === "string" ? data.sessionID : undefined
+      const inboxID = typeof data.inboxID === "string" ? data.inboxID : undefined
+      if (!sessionID || !inboxID) return
+      if (autoCompactQueued.get(sessionID) !== inboxID) return
+      autoCompactQueued.delete(sessionID)
+      if (type === "session.inbox.cancelled") autoCompactPending.delete(sessionID)
+      return
+    }
     if (type === "session.compaction.ended" || type === "session.compaction.failed") {
       const sessionID = typeof data.sessionID === "string" ? data.sessionID : undefined
       if (!sessionID) return
       autoCompactPending.delete(sessionID)
+      autoCompactQueued.delete(sessionID)
       if (type === "session.compaction.ended") {
-        const tokens = isRecord(data.tokens) ? tokenTotal(data.tokens) : undefined
-        // The compacted summary is much smaller; clear stale usage until the next measured step.
-        if (tokens !== undefined) latestContextTokens.set(sessionID, tokens)
-        else latestContextTokens.delete(sessionID)
+        // Compaction token usage describes the summary call, not the remaining context.
+        latestContextTokens.delete(sessionID)
       }
       return
     }
@@ -3244,6 +3305,7 @@ export function createService(host: Host, options: PluginOptions, runtime: Servi
       sessionAutoCompact.delete(sessionID)
       latestContextTokens.delete(sessionID)
       autoCompactPending.delete(sessionID)
+      autoCompactQueued.delete(sessionID)
       sessionThinking.delete(sessionID)
       sessionOverrides.delete(sessionID)
       void host.storage?.remove(`${SESSION_THINKING_STORAGE_PREFIX}${sessionID}`).catch(() => undefined)
@@ -3277,9 +3339,10 @@ export function createService(host: Host, options: PluginOptions, runtime: Servi
         if (!key) continue
         const sessionID = key.slice(SESSION_AUTO_COMPACT_STORAGE_PREFIX.length)
         const tokens = isRecord(value) ? value.tokens : value
+        const queue = isRecord(value) && value.queue === true
         if (!sessionID || sessionID.length > 256) continue
         if (typeof tokens !== "number" || !Number.isInteger(tokens) || tokens < SESSION_AUTO_COMPACT_MIN || tokens > SESSION_AUTO_COMPACT_MAX) continue
-        sessionAutoCompact.set(sessionID, tokens)
+        sessionAutoCompact.set(sessionID, { tokens, queue })
       }
       const thinkingScanned = (await storage.scan({ prefix: SESSION_THINKING_STORAGE_PREFIX, limit: 10_000 })) as unknown
       const thinkingEntries = isRecord(thinkingScanned) && Array.isArray(thinkingScanned.entries) ? thinkingScanned.entries : []
@@ -3465,7 +3528,7 @@ export function createService(host: Host, options: PluginOptions, runtime: Servi
     const baseID = parsed?.baseID ?? model?.id
     const context = override?.context ?? parsed?.context
     const defaultContext = model && baseID ? defaultContextOf(model.providerID, baseID) : undefined
-    const autoCompactAt = sessionAutoCompact.get(sessionID)
+    const autoCompact = sessionAutoCompact.get(sessionID)
     const usedTokens = await readSessionTokens(sessionID)
     const thinkingPreferences = sessionThinkingList(sessionID)
     return {
@@ -3474,7 +3537,7 @@ export function createService(host: Host, options: PluginOptions, runtime: Servi
       ...(baseID ? { modelID: baseID } : {}),
       ...(context !== undefined ? { context } : {}),
       ...(defaultContext !== undefined ? { defaultContext } : {}),
-      ...(autoCompactAt !== undefined ? { autoCompactAt } : {}),
+      ...(autoCompact !== undefined ? { autoCompactAt: autoCompact.tokens, autoCompactQueue: autoCompact.queue } : {}),
       ...(usedTokens !== undefined ? { usedTokens } : {}),
       ...(thinkingPreferences.length > 0 ? { thinkingPreferences } : {}),
     }
@@ -3493,19 +3556,35 @@ export function createService(host: Host, options: PluginOptions, runtime: Servi
     if (tokens !== 0 && tokens < SESSION_AUTO_COMPACT_MIN) {
       return { ok: false, code: "invalid", message: `Auto-compact threshold must be at least ${SESSION_AUTO_COMPACT_MIN} tokens (or 0 to turn it off).` }
     }
+    if (input.queue !== undefined && typeof input.queue !== "boolean") {
+      return { ok: false, code: "invalid", message: "Queue must be true or false." }
+    }
+    const queue = input.queue === true
     await ensureObserved(signal)
     const storage = host.storage
     let persisted = true
     try {
       if (tokens === 0) {
         sessionAutoCompact.delete(sessionID)
-        autoCompactPending.delete(sessionID)
         latestContextTokens.delete(sessionID)
+        await cancelQueuedAutoCompact(sessionID)
+        autoCompactQueued.delete(sessionID)
+        autoCompactPending.delete(sessionID)
         if (storage) await storage.remove(`${SESSION_AUTO_COMPACT_STORAGE_PREFIX}${sessionID}`)
       } else {
-        sessionAutoCompact.set(sessionID, tokens)
-        autoCompactPending.delete(sessionID)
-        if (storage) await storage.set(`${SESSION_AUTO_COMPACT_STORAGE_PREFIX}${sessionID}`, { tokens })
+        const previous = sessionAutoCompact.get(sessionID)
+        sessionAutoCompact.set(sessionID, { tokens, queue })
+        // Changing the threshold/mode must not trigger compaction by itself, but an already
+        // queued auto-compaction is removed so it cannot run under the old setting.
+        if (previous !== undefined) {
+          const canceled = await cancelQueuedAutoCompact(sessionID)
+          if (canceled || !autoCompactQueued.has(sessionID)) autoCompactPending.delete(sessionID)
+        } else {
+          autoCompactPending.delete(sessionID)
+        }
+        if (storage) {
+          await storage.set(`${SESSION_AUTO_COMPACT_STORAGE_PREFIX}${sessionID}`, { tokens, ...(queue ? { queue: true } : {}) })
+        }
       }
     } catch {
       persisted = false
@@ -3513,12 +3592,12 @@ export function createService(host: Host, options: PluginOptions, runtime: Servi
     const message =
       tokens === 0
         ? "Session auto-compact turned off."
-        : `Session auto-compact set at ${formatTokens(tokens)} tokens.${persisted ? "" : " Applies to this OpenCode run."}`
+        : `Session auto-compact set at ${formatTokens(tokens)} tokens${queue ? " (queued)" : ""}.${persisted ? "" : " Applies to this OpenCode run."}`
     return {
       ok: true,
       message,
       sessionID,
-      ...(tokens > 0 ? { autoCompactAt: tokens } : {}),
+      ...(tokens > 0 ? { autoCompactAt: tokens, autoCompactQueue: queue } : {}),
     }
   }
 
@@ -3829,6 +3908,7 @@ export function createService(host: Host, options: PluginOptions, runtime: Servi
       for (const [, handle] of autoTimers) clearTimeout(handle)
       autoTimers.clear()
       autoCompactPending.clear()
+      autoCompactQueued.clear()
       let bound: ReturnType<typeof setTimeout> | undefined
       await Promise.race([
         Promise.allSettled([queue, settingsQueue, ...background]),

@@ -466,6 +466,13 @@ export function createHost({ directory, configProviders: staticConfig = {}, cata
       switched: [],
       hooks: {},
       compactCalls: [],
+      inboxCancelCalls: [],
+      inbox: {
+        cancel: async (input) => {
+          host.session.inboxCancelCalls.push(structuredClone(input))
+        },
+        list: async () => ({ data: [] }),
+      },
       commandCalls: [],
       contextValue: undefined,
       get: async () => (host.session.current ? { data: { model: structuredClone(host.session.current) } } : { data: {} }),
@@ -476,7 +483,7 @@ export function createHost({ directory, configProviders: staticConfig = {}, cata
       },
       compact: async (input) => {
         host.session.compactCalls.push(structuredClone(input))
-        return { data: {} }
+        return { data: { id: `inbox_compact_${host.session.compactCalls.length}` } }
       },
       command: async (input) => {
         host.session.commandCalls.push(structuredClone(input))

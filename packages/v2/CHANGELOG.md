@@ -5,6 +5,15 @@ All notable changes to `@plangto/opencode_fc_additionals_v2` are documented here
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [1.7.29] - 2026-12-22
+
+### Fixed
+- **Auto-compact now triggers reliably:** step/idle hooks always re-read the current session transcript instead of reusing a stale cached token count, and compaction completion no longer stores the summarization call's token usage as the session's context size.
+- **Turning off cancels queued compaction:** the plugin tracks the inbox ID returned by `session.compact`, cancels a still-queued auto-compaction when auto-compact is turned off (or changed), and clears pending state when the inbox item is cancelled or delivered.
+
+### Added
+- **Per-session queue option (default off):** auto-compact can send without queue (`host.session.compact({ sessionID })`) or queue behind the current turn (`delivery: "queue"`). The Desktop GUI opens one **Auto-compact** modal with the threshold field, a **Queue** switch and **Turn off**; `/session-context` in the TUI prompts for the mode. Stored under `sessionAutoCompact/` as `{ tokens, queue? }` and exposed through `setSessionAutoCompact({ sessionID, tokens, queue? })`, `autoCompactQueue` in `getSessionContext` and the `Auto-compact · <tokens> · Queue` button label.
+
 ## [1.7.28] - 2026-12-21
 
 ### Fixed

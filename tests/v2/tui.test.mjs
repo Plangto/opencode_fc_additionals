@@ -899,9 +899,10 @@ test("Settings+ flow rejects out-of-range timeouts without calling setRequestTim
   assert.equal(env.toasts.at(-1).variant, "error")
 })
 
-test("session context flow asks only for the auto-compact threshold (no context limit prompt)", async () => {
+test("session context flow asks for the auto-compact threshold and queue mode (no context limit prompt)", async () => {
   const env = createContext({
     prompts: ["100000"],
+    selects: ["direct"],
     responses: {
       getSessionContext: {
         sessionID: "ses_1",
@@ -909,6 +910,7 @@ test("session context flow asks only for the auto-compact threshold (no context 
         modelID: "a",
         defaultContext: 128000,
         autoCompactAt: 50000,
+        autoCompactQueue: false,
         usedTokens: 12000,
       },
       setSessionAutoCompact: {
@@ -916,6 +918,7 @@ test("session context flow asks only for the auto-compact threshold (no context 
         message: "Session auto-compact set at 100k tokens.",
         sessionID: "ses_1",
         autoCompactAt: 100000,
+        autoCompactQueue: false,
       },
     },
   })
@@ -923,6 +926,34 @@ test("session context flow asks only for the auto-compact threshold (no context 
   assert.equal(ok, true)
   const rpcCalls = env.calls.filter((c) => c.type === "rpc")
   assert.deepEqual(rpcCalls.map((c) => c.name), ["getSessionContext", "setSessionAutoCompact"])
-  assert.deepEqual(rpcCalls[1].input, { sessionID: "ses_1", tokens: 100000 })
+  assert.deepEqual(rpcCalls[1].input, { sessionID: "ses_1", tokens: 100000, queue: false })
+  const select = env.calls.find((c) => c.type === "select")
+  assert.deepEqual(select.values, ["direct", "queue"], "queue is offered off (direct) first by default")
   assert.equal(env.toasts.at(-1).variant, "success")
+})
+
+test("session context flow sends queue mode when selected and skips the queue prompt when turning off", async () => {
+  const queueEnv = createContext({
+    prompts: ["120k"],
+    selects: ["queue"],
+    responses: {
+      getSessionContext: { sessionID: "ses_2" },
+      setSessionAutoCompact: { ok: true, message: "Session auto-compact set at 120k tokens (queued).", sessionID: "ses_2", autoCompactAt: 120000, autoCompactQueue: true },
+    },
+  })
+  assert.equal(await runSessionContext(queueEnv.ctx, "ses_2"), true)
+  const queueCall = queueEnv.calls.filter((c) => c.type === "rpc")[1]
+  assert.deepEqual(queueCall.input, { sessionID: "ses_2", tokens: 120000, queue: true })
+
+  const offEnv = createContext({
+    prompts: [""],
+    responses: {
+      getSessionContext: { sessionID: "ses_3", autoCompactAt: 120000, autoCompactQueue: true },
+      setSessionAutoCompact: { ok: true, message: "Session auto-compact turned off.", sessionID: "ses_3" },
+    },
+  })
+  assert.equal(await runSessionContext(offEnv.ctx, "ses_3"), true)
+  assert.equal(offEnv.calls.some((c) => c.type === "select"), false, "turning off does not ask for a queue mode")
+  const offCall = offEnv.calls.filter((c) => c.type === "rpc")[1]
+  assert.deepEqual(offCall.input, { sessionID: "ses_3", tokens: 0 })
 })

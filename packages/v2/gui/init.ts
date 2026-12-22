@@ -74,6 +74,7 @@ interface SessionContextInfo {
   readonly context?: number
   readonly defaultContext?: number
   readonly autoCompactAt?: number
+  readonly autoCompactQueue?: boolean
   readonly usedTokens?: number
   readonly thinkingPreferences?: readonly SessionThinkingPreference[]
 }
@@ -83,6 +84,7 @@ interface SessionContextState {
   readonly context?: number
   readonly defaultContext?: number
   readonly autoCompactAt?: number
+  readonly autoCompactQueue?: boolean
   readonly usedTokens?: number
   readonly modelID?: string
   readonly thinkingPreferences?: readonly SessionThinkingPreference[]
@@ -152,6 +154,15 @@ interface AddProviderDialogState {
   readonly connections: TextEditorConnection[]
   keyShown: boolean
   apiStyle: "openai" | "anthropic"
+  saving: boolean
+  error: string
+}
+
+interface AutoCompactDialogState {
+  readonly sessionId: string
+  readonly editor: TextEditor
+  readonly connections: TextEditorConnection[]
+  queue: boolean
   saving: boolean
   error: string
 }
@@ -272,6 +283,15 @@ export default plugin.defineWindow((ctx) => {
     addProviderMaskEditor = ctx.CreateEditor("")
   } catch {
     // Host text editors are unavailable; Add provider falls back to prompts.
+  }
+  const AUTO_COMPACT_DIALOG_ID = "session-auto-compact-dialog"
+  let autoCompactDialog: AutoCompactDialogState | undefined
+  let autoCompactDialogReady = false
+  let autoCompactEditor: TextEditor | undefined
+  try {
+    autoCompactEditor = ctx.CreateEditor("")
+  } catch {
+    // Host text editors are unavailable; Auto-compact falls back to prompts.
   }
 
   function touch(): void {
@@ -2259,6 +2279,7 @@ export default plugin.defineWindow((ctx) => {
           ...(info.context !== undefined ? { context: info.context } : {}),
           ...(info.defaultContext !== undefined ? { defaultContext: info.defaultContext } : {}),
           ...(info.autoCompactAt !== undefined ? { autoCompactAt: info.autoCompactAt } : {}),
+          ...(info.autoCompactQueue !== undefined ? { autoCompactQueue: info.autoCompactQueue } : {}),
           ...(info.usedTokens !== undefined ? { usedTokens: info.usedTokens } : {}),
           ...(info.modelID !== undefined ? { modelID: info.modelID } : {}),
           ...(info.thinkingPreferences !== undefined ? { thinkingPreferences: info.thinkingPreferences } : {}),
@@ -2313,6 +2334,248 @@ export default plugin.defineWindow((ctx) => {
     })
   }
 
+  function disposeAutoCompactDialog(): void {
+    const state = autoCompactDialog
+    if (!state) return
+    for (const connection of state.connections) {
+      try {
+        connection.Disconnect()
+      } catch {
+        // The editor signal is already gone after a hot reload.
+      }
+    }
+    autoCompactDialog = undefined
+  }
+
+  function closeAutoCompactDialog(): void {
+    disposeAutoCompactDialog()
+    try {
+      Dialog.Close()
+    } catch {
+      // The dialog may already be closed.
+    }
+    touch()
+  }
+
+  function autoCompactDialogDismissed(): void {
+    disposeAutoCompactDialog()
+    touch()
+  }
+
+  function applySessionAutoCompactResult(
+    sessionId: string,
+    res: ActionResult & { readonly autoCompactAt?: number; readonly autoCompactQueue?: boolean },
+  ): void {
+    const state = sessionContexts.get(sessionId)
+    const next: {
+      loading: boolean
+      context?: number
+      defaultContext?: number
+      autoCompactAt?: number
+      autoCompactQueue?: boolean
+      usedTokens?: number
+      modelID?: string
+      thinkingPreferences?: readonly SessionThinkingPreference[]
+    } = {
+      loading: state?.loading === true,
+      ...(state?.context !== undefined ? { context: state.context } : {}),
+      ...(state?.defaultContext !== undefined ? { defaultContext: state.defaultContext } : {}),
+      ...(state?.usedTokens !== undefined ? { usedTokens: state.usedTokens } : {}),
+      ...(state?.modelID !== undefined ? { modelID: state.modelID } : {}),
+      ...(state?.thinkingPreferences !== undefined ? { thinkingPreferences: state.thinkingPreferences } : {}),
+    }
+    if (res.autoCompactAt !== undefined) {
+      next.autoCompactAt = res.autoCompactAt
+      next.autoCompactQueue = res.autoCompactQueue === true
+    }
+    sessionContexts.set(sessionId, next)
+  }
+
+  function openAutoCompactDialog(sessionId: string): void {
+    if (autoCompactDialog?.saving || isBusy(`session-auto-compact:${sessionId}`)) return
+    if (!autoCompactDialogReady || !autoCompactEditor) {
+      changeSessionAutoCompact(sessionId)
+      return
+    }
+    const state = sessionContexts.get(sessionId)
+    disposeAutoCompactDialog()
+    try {
+      autoCompactEditor.SetText(state?.autoCompactAt !== undefined ? String(state.autoCompactAt) : "")
+    } catch (cause) {
+      Toast.Error("Auto-compact", errorText(cause))
+      return
+    }
+    const dialog: AutoCompactDialogState = {
+      sessionId,
+      editor: autoCompactEditor,
+      connections: [],
+      queue: state?.autoCompactQueue === true,
+      saving: false,
+      error: "",
+    }
+    autoCompactDialog = dialog
+    const submit = (): void => {
+      task.spawn(async () => {
+        await saveAutoCompactDialog(dialog)
+      })
+    }
+    dialog.connections.push(dialog.editor.Submitted.Connect(submit))
+    try {
+      Dialog.Open(AUTO_COMPACT_DIALOG_ID, { sessionID: sessionId })
+    } catch (cause) {
+      disposeAutoCompactDialog()
+      Toast.Error("Auto-compact", errorText(cause))
+      return
+    }
+    touch()
+  }
+
+  async function saveAutoCompactDialog(state: AutoCompactDialogState): Promise<void> {
+    if (autoCompactDialog !== state || state.saving) return
+    const tokens = parseContextInput(state.editor.Text())
+    if (tokens === null) {
+      state.error = "Enter a token count (e.g. 100000 or 100k), or leave empty to turn it off."
+      touch()
+      return
+    }
+    const queue = tokens > 0 && state.queue
+    state.saving = true
+    state.error = ""
+    touch()
+    try {
+      const res = await callRpc<ActionResult & { readonly autoCompactAt?: number; readonly autoCompactQueue?: boolean }>(
+        "setSessionAutoCompact",
+        {
+          sessionID: state.sessionId,
+          tokens,
+          ...(tokens > 0 ? { queue } : {}),
+        },
+      )
+      if (res?.ok) {
+        applySessionAutoCompactResult(state.sessionId, res)
+        Toast.Success("Auto-compact updated", res.message ?? "")
+        disposeAutoCompactDialog()
+        try {
+          Dialog.Close()
+        } catch {
+          // The dialog may already be closed.
+        }
+        touch()
+      } else {
+        state.saving = false
+        state.error = res?.message ?? "Request failed."
+        touch()
+      }
+    } catch (cause) {
+      state.saving = false
+      state.error = errorText(cause)
+      touch()
+    }
+  }
+
+  function autoCompactDialogView(view: View): UiNode | null {
+    const state = autoCompactDialog
+    if (!state) return null
+    const saving = state.saving
+    const submit = (): void => {
+      task.spawn(async () => {
+        await saveAutoCompactDialog(state)
+      })
+    }
+    const turnOff = (): void => {
+      state.editor.SetText("")
+      state.queue = false
+      task.spawn(async () => {
+        await saveAutoCompactDialog(state)
+      })
+    }
+    return ui.col({ key: "auto-compact-dialog", w: "full" }, [
+      ui.row({ key: "auto-compact-dialog-title", w: "full", pad: 16, align: "center" }, [
+        ui.text("Auto-compact", {
+          size: 13,
+          weight: "medium",
+          lineHeight: 16,
+          tracking: -0.04,
+          color: "text-chrome",
+        }),
+      ]),
+      ui.box({ w: "full", h: 1, opacity: 0.5, fill: "border-strong" }),
+      ui.col({ key: "auto-compact-dialog-body", w: "full", px: 16, pt: 16, pb: 8, gap: 16 }, [
+        ui.text("Set this chat's auto-compact token threshold. Leave the threshold empty to turn auto-compact off.", {
+          size: 13,
+          weight: "regular",
+          lineHeight: 20,
+          wrap: true,
+          color: "text-muted",
+        }),
+        editProviderField(
+          "auto-compact-threshold",
+          "Threshold (tokens)",
+          "e.g. 100000 or 100k. Leave empty to turn off.",
+          state.editor,
+          { placeholder: "e.g. 100000 or 100k" },
+        ),
+        ui.col({ key: "auto-compact-queue-group", w: "full", gap: 6 }, [
+          ui.row({ key: "auto-compact-queue-row", w: "full", align: "center", justify: "between", gap: 8 }, [
+            ui.col({ key: "auto-compact-queue-text", gap: 2 }, [
+              ui.text("Queue", { size: 13, weight: "medium", lineHeight: 16, color: "text-chrome" }),
+              ui.text("Off: send without queue (default). On: queue behind the current turn.", {
+                size: 11,
+                color: "text-weak",
+                wrap: true,
+              }),
+            ]),
+            ui.switch({
+              key: "auto-compact-queue-switch",
+              checked: state.queue,
+              disabled: saving,
+              onChange: view.Handler((event) => {
+                state.queue = event.checked === undefined ? !state.queue : event.checked
+                touch()
+              }),
+            }),
+          ]),
+        ]),
+        ...(state.error
+          ? [
+              ui.text(state.error, {
+                key: "auto-compact-dialog-error",
+                size: 11,
+                lineHeight: 16,
+                wrap: true,
+                color: "status-danger",
+                role: "status",
+              }),
+            ]
+          : []),
+      ]),
+      ui.row({ key: "auto-compact-dialog-footer", w: "full", pad: 16, gap: 8 }, [
+        ui.spacer(),
+        ui.button({
+          key: "auto-compact-off",
+          text: "Turn off",
+          variant: "neutral",
+          disabled: saving,
+          onPress: turnOff,
+        }),
+        ui.button({
+          key: "auto-compact-cancel",
+          text: "Cancel",
+          variant: "neutral",
+          onPress: () => closeAutoCompactDialog(),
+        }),
+        ui.button({
+          key: "auto-compact-save",
+          text: saving ? "Saving..." : "Save",
+          variant: "contrast",
+          disabled: saving,
+          onPress: submit,
+        }),
+      ]),
+    ])
+  }
+
+  /** Fallback when the custom dialog is unavailable. */
   function changeSessionAutoCompact(sessionId: string, fixedValue?: string): void {
     const key = `session-auto-compact:${sessionId}`
     if (isBusy(key)) return
@@ -2336,31 +2599,32 @@ export default plugin.defineWindow((ctx) => {
           Toast.Error("Setting not saved", "Enter a token count (e.g. 100000 or 100k), or leave empty to turn it off.")
           return
         }
-        if (!begin(key)) return
-        const res = await callRpc<ActionResult & { readonly autoCompactAt?: number }>("setSessionAutoCompact", {
-          sessionID: sessionId,
-          tokens,
-        })
-        if (res?.ok) {
+        let queue = false
+        if (tokens > 0) {
           const state = sessionContexts.get(sessionId)
-          const next: {
-            loading: boolean
-            context?: number
-            defaultContext?: number
-            autoCompactAt?: number
-            usedTokens?: number
-            modelID?: string
-            thinkingPreferences?: readonly SessionThinkingPreference[]
-          } = {
-            loading: state?.loading === true,
-            ...(state?.context !== undefined ? { context: state.context } : {}),
-            ...(state?.defaultContext !== undefined ? { defaultContext: state.defaultContext } : {}),
-            ...(state?.usedTokens !== undefined ? { usedTokens: state.usedTokens } : {}),
-            ...(state?.modelID !== undefined ? { modelID: state.modelID } : {}),
-            ...(state?.thinkingPreferences !== undefined ? { thinkingPreferences: state.thinkingPreferences } : {}),
-          }
-          if (res.autoCompactAt !== undefined) next.autoCompactAt = res.autoCompactAt
-          sessionContexts.set(sessionId, next)
+          const pick = await Dialog.SelectAsync({
+            title: "Session auto-compact — Queue",
+            body: "Choose how auto-compact runs when the threshold is reached.",
+            options: [
+              { value: "direct", label: "Send without queue", description: "Compact right away (default)" },
+              { value: "queue", label: "Queue", description: "Queue compaction behind the current turn" },
+            ],
+            value: state?.autoCompactQueue === true ? "queue" : "direct",
+          })
+          if (pick !== "direct" && pick !== "queue") return
+          queue = pick === "queue"
+        }
+        if (!begin(key)) return
+        const res = await callRpc<ActionResult & { readonly autoCompactAt?: number; readonly autoCompactQueue?: boolean }>(
+          "setSessionAutoCompact",
+          {
+            sessionID: sessionId,
+            tokens,
+            ...(tokens > 0 ? { queue } : {}),
+          },
+        )
+        if (res?.ok) {
+          applySessionAutoCompactResult(sessionId, res)
           Toast.Success("Auto-compact updated", res.message ?? "")
           touch()
         } else {
@@ -2955,7 +3219,7 @@ export default plugin.defineWindow((ctx) => {
           return safeNode("Auto-compact", () =>
             view.Memo(
               "composer-before-auto-compact",
-              `${changed.Version()}:${sid}:${state?.loading === true ? 1 : 0}:${state?.autoCompactAt ?? ""}`,
+              `${changed.Version()}:${sid}:${state?.loading === true ? 1 : 0}:${state?.autoCompactAt ?? ""}:${state?.autoCompactQueue === true ? 1 : 0}`,
               () => {
                 const threshold = state?.autoCompactAt
                 // OpenCode's own small neutral button; the transparent row plus spacer keeps it
@@ -2963,11 +3227,14 @@ export default plugin.defineWindow((ctx) => {
                 return ui.row({ key: `auto-compact-row-${sid}`, w: "full", align: "center" }, [
                   ui.button({
                     key: `auto-compact-${sid}`,
-                    text: threshold !== undefined ? `Auto-compact · ${formatTokenCount(threshold)}` : "Auto-compact · Off",
+                    text:
+                      threshold !== undefined
+                        ? `Auto-compact · ${formatTokenCount(threshold)}${state?.autoCompactQueue === true ? " · Queue" : ""}`
+                        : "Auto-compact · Off",
                     size: "small",
                     variant: "neutral",
-                    help: "Change this chat's auto-compact threshold",
-                    onPress: view.Handler(() => changeSessionAutoCompact(sid)),
+                    help: "Change this chat's auto-compact threshold and queue mode",
+                    onPress: view.Handler(() => openAutoCompactDialog(sid)),
                   }),
                   ui.spacer(),
                 ])
@@ -2980,6 +3247,25 @@ export default plugin.defineWindow((ctx) => {
   } catch {
     // Composer slots are optional on older hosts; TUI /session-context still works.
   }
+
+  register("dialog auto-compact", () => {
+    if (typeof ctx.AddDialog !== "function" || !autoCompactEditor) return
+    ctx.AddDialog({
+      id: AUTO_COMPACT_DIALOG_ID,
+      title: "Auto-compact",
+      size: "normal",
+      render: (view: View) =>
+        safeNode("Auto-compact", () =>
+          view.Memo(
+            "auto-compact-dialog",
+            `${changed.Version()}|${autoCompactEditor?.Version() ?? 0}|${autoCompactDialog?.queue === true ? 1 : 0}|${autoCompactDialog?.saving === true ? 1 : 0}|${autoCompactDialog?.error ?? ""}`,
+            () => autoCompactDialogView(view),
+          ),
+        ),
+      onDismiss: () => autoCompactDialogDismissed(),
+    })
+    autoCompactDialogReady = true
+  })
 
   register("dialog edit-provider", () => {
     if (typeof ctx.AddDialog !== "function" || !editIdEditor || !editNameEditor || !editUrlEditor) return

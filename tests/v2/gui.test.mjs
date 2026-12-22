@@ -174,7 +174,10 @@ async function createGui({ selected = "", providers = [], props = {}, statusExtr
         const result = autoQueue.length > 0 ? await autoQueue[0].promise : await pendingAuto
         return { ok: true, json: { output: result } }
       }
-      if (method in rpcResults) return { ok: true, json: { output: rpcResults[method] } }
+      if (method in rpcResults) {
+        const value = rpcResults[method]
+        return { ok: true, json: { output: Array.isArray(value) ? value.shift() : value } }
+      }
       throw new Error(`unexpected RPC ${method}`)
     },
     OnEvent(name) {
@@ -500,9 +503,8 @@ test("GUI opencode_fc_additionals settings page holds the provider request timeo
   assert.equal(gui.toasts.at(-1).type, "success")
 })
 
-test("GUI auto-compact sits above the composer (composer.before), not the header, tab strip or Settings+", async () => {
+test("GUI auto-compact sits above the composer and opens a modal with threshold and queue toggle", async () => {
   const gui = await createGui({
-    prompt: "50000",
     rpcResults: {
       getSessionContext: {
         sessionID: "ses_1",
@@ -510,13 +512,15 @@ test("GUI auto-compact sits above the composer (composer.before), not the header
         modelID: "a",
         defaultContext: 128000,
         autoCompactAt: 100000,
+        autoCompactQueue: false,
         usedTokens: 25000,
       },
       setSessionAutoCompact: {
         ok: true,
-        message: "Session auto-compact set at 50k tokens.",
+        message: "Session auto-compact set at 50k tokens (queued).",
         sessionID: "ses_1",
         autoCompactAt: 50000,
+        autoCompactQueue: true,
       },
     },
   })
@@ -534,46 +538,89 @@ test("GUI auto-compact sits above the composer (composer.before), not the header
   assert.equal(button.props.variant, "neutral", "uses OpenCode's own button style")
   assert.equal(gui.walk(tree, (entry) => entry.props?.fill !== undefined).length, 0, "no custom full-width background")
   assert.equal(gui.walk(tree, (entry) => entry.kind === "spacer").length, 1, "spacer keeps the button content-sized")
+
   button.props.onPress()
   await new Promise((resolve) => setTimeout(resolve, 15))
+  assert.equal(gui.openedDialog()?.id, "session-auto-compact-dialog")
+  const editor = () => gui.walk(gui.dialogTree(), (entry) => entry.kind === "field")[0].props.editor
+  const queueSwitch = () => gui.walk(gui.dialogTree(), (entry) => entry.kind === "switch")[0]
+  assert.equal(editor().Text(), "100000", "current threshold is prefilled")
+  assert.equal(queueSwitch().props.checked, false, "queue is off by default")
+  editor().SetText("50000")
+  queueSwitch().props.onChange({ checked: true })
+  gui
+    .walk(gui.dialogTree(), (entry) => entry.kind === "button" && entry.props.text === "Save")
+    .at(0)
+    .props.onPress()
+  await new Promise((resolve) => setTimeout(resolve, 20))
   const call = gui.calls.find((entry) => entry.method === "setSessionAutoCompact")
-  assert.deepEqual(call.input, { sessionID: "ses_1", tokens: 50000 })
+  assert.deepEqual(call.input, { sessionID: "ses_1", tokens: 50000, queue: true })
+  assert.equal(gui.openedDialog(), null, "modal closes after save")
   const updated = slot.render(gui.view, { sessionId: "ses_1", active: true })
   const updatedButton = gui.walk(updated, (entry) => entry.kind === "button")[0]
-  assert.equal(updatedButton.props.text, "Auto-compact · 50k")
+  assert.equal(updatedButton.props.text, "Auto-compact · 50k · Queue")
   assert.equal(gui.toasts.at(-1).type, "success")
   const settingsRows = gui.walk(gui.settingsTree(), (entry) => entry.kind === "settingsRow" && entry.props.id === "session-auto-compact")
   assert.equal(settingsRows.length, 0, "Auto-compact is not in Settings+")
 })
 
-test("GUI auto-compact turns off with empty input and clears the header status", async () => {
+test("GUI auto-compact modal sends without queue by default and Turn off clears the status", async () => {
   const gui = await createGui({
-    prompt: "",
     rpcResults: {
       getSessionContext: {
         sessionID: "ses_1",
         providerID: "proxy",
         modelID: "a",
         autoCompactAt: 100000,
+        autoCompactQueue: false,
       },
-      setSessionAutoCompact: {
-        ok: true,
-        message: "Session auto-compact turned off.",
-        sessionID: "ses_1",
-      },
+      setSessionAutoCompact: [
+        {
+          ok: true,
+          message: "Session auto-compact set at 120k tokens.",
+          sessionID: "ses_1",
+          autoCompactAt: 120000,
+          autoCompactQueue: false,
+        },
+        {
+          ok: true,
+          message: "Session auto-compact turned off.",
+          sessionID: "ses_1",
+        },
+      ],
     },
   })
   const slot = gui.slots.find((entry) => entry.at === "composer.before")
   assert.ok(slot)
   slot.render(gui.view, { sessionId: "ses_1", active: true })
   await new Promise((resolve) => setTimeout(resolve, 20))
-  const tree = slot.render(gui.view, { sessionId: "ses_1", active: true })
-  const button = gui.walk(tree, (entry) => entry.kind === "button")[0]
-  assert.equal(button.props.text, "Auto-compact · 100k")
+  const button = gui.walk(slot.render(gui.view, { sessionId: "ses_1", active: true }), (entry) => entry.kind === "button")[0]
   button.props.onPress()
   await new Promise((resolve) => setTimeout(resolve, 15))
-  const call = gui.calls.find((entry) => entry.method === "setSessionAutoCompact")
-  assert.deepEqual(call.input, { sessionID: "ses_1", tokens: 0 })
+  const editor = () => gui.walk(gui.dialogTree(), (entry) => entry.kind === "field")[0].props.editor
+  assert.equal(gui.walk(gui.dialogTree(), (entry) => entry.kind === "switch")[0].props.checked, false)
+  editor().SetText("120k")
+  gui
+    .walk(gui.dialogTree(), (entry) => entry.kind === "button" && entry.props.text === "Save")
+    .at(0)
+    .props.onPress()
+  await new Promise((resolve) => setTimeout(resolve, 20))
+  let calls = gui.calls.filter((entry) => entry.method === "setSessionAutoCompact")
+  assert.deepEqual(calls.at(-1).input, { sessionID: "ses_1", tokens: 120000, queue: false })
+  assert.equal(gui.walk(slot.render(gui.view, { sessionId: "ses_1", active: true }), (entry) => entry.kind === "button")[0].props.text, "Auto-compact · 120k")
+
+  gui.calls.length = 0
+  gui
+    .walk(slot.render(gui.view, { sessionId: "ses_1", active: true }), (entry) => entry.kind === "button")[0]
+    .props.onPress()
+  await new Promise((resolve) => setTimeout(resolve, 15))
+  gui
+    .walk(gui.dialogTree(), (entry) => entry.kind === "button" && entry.props.text === "Turn off")
+    .at(0)
+    .props.onPress()
+  await new Promise((resolve) => setTimeout(resolve, 20))
+  calls = gui.calls.filter((entry) => entry.method === "setSessionAutoCompact")
+  assert.deepEqual(calls.at(-1).input, { sessionID: "ses_1", tokens: 0 })
   const updated = slot.render(gui.view, { sessionId: "ses_1", active: true })
   const updatedButton = gui.walk(updated, (entry) => entry.kind === "button")[0]
   assert.equal(updatedButton.props.text, "Auto-compact · Off", "off clears the remembered threshold")

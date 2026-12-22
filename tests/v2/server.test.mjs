@@ -1421,65 +1421,107 @@ test("addModel defaults custom model limits to 128k/4k, defaults thinking off, a
   }
 })
 
-test("session auto-compact queues a non-interrupting compaction at the token threshold and persists the setting", async () => {
-  const { host, cleanup } = await boot({ configProviders: { proxy: { settings: { baseURL: fixture.baseURL } } } })
-  try {
-    const handlers = rpc(host)
-    const methods = DynamicProvidersRpc.methods
-    host.session.current = { providerID: "proxy", id: "fixture-a" }
-    const set = await handlers.setSessionAutoCompact({ sessionID: "ses_auto", tokens: 100000 })
-    assert.equal(set.ok, true, set.message)
-    assert.equal(set.autoCompactAt, 100000)
-    assert.deepEqual(jsonSchemaErrors(methods.setSessionAutoCompact.output, set), [])
-    assert.deepEqual(host.pluginStorage.get("sessionAutoCompact/ses_auto"), { tokens: 100000 })
-    let info = await handlers.getSessionContext({ sessionID: "ses_auto" })
-    assert.equal(info.autoCompactAt, 100000)
-    assert.deepEqual(jsonSchemaErrors(methods.getSessionContext.output, info), [])
-
-    // Below threshold: no compaction.
-    host.emit({ type: "session.step.ended", data: { sessionID: "ses_auto", tokens: { input: 80000, output: 5000, cache: { read: 10000 } } } })
-    await settle()
-    assert.equal(host.session.compactCalls.length, 0)
-    info = await handlers.getSessionContext({ sessionID: "ses_auto" })
-    assert.equal(info.usedTokens, 95000)
-    assert.equal(set.message.includes("interrupting"), false)
-
-    // Saving a threshold never triggers compaction by itself, even when current usage is above it.
-    const lowered = await handlers.setSessionAutoCompact({ sessionID: "ses_auto", tokens: 90000 })
-    assert.equal(lowered.ok, true, lowered.message)
-    await settle()
-    assert.equal(host.session.compactCalls.length, 0, "saving must not queue compaction")
-
-    // At/above threshold: one queued compaction, never duplicated while it is in flight.
-    host.emit({ type: "session.step.ended", data: { sessionID: "ses_auto", tokens: { input: 90000, output: 5000, reasoning: 2000, cache: { read: 10000, write: 3000 } } } })
-    await until(() => host.session.compactCalls.length === 1, 2000, "queued compaction")
-    assert.deepEqual(host.session.compactCalls[0], { sessionID: "ses_auto", delivery: "queue" })
-    assert.equal(host.session.commandCalls.length, 0)
-    host.emit({ type: "session.step.ended", data: { sessionID: "ses_auto", tokens: { input: 120000 } } })
-    await settle()
-    assert.equal(host.session.compactCalls.length, 1, "no duplicate while compaction is pending")
-
-    // Compaction completion clears pending state and stale usage.
-    host.emit({ type: "session.compaction.ended", data: { sessionID: "ses_auto", tokens: { input: 1000 } } })
-    await settle()
-    info = await handlers.getSessionContext({ sessionID: "ses_auto" })
-    assert.equal(info.usedTokens, 1000)
-    assert.equal(info.autoCompactAt, 90000)
-
-    // The experimental.step hook observes the same counter without an event stream.
-    await host.session.hooks["experimental.step"]({ sessionID: "ses_auto", tokens: { input: 105000 } })
-    await until(() => host.session.compactCalls.length === 2, 2000, "hook-triggered compaction")
-
-    // Invalid thresholds are rejected and 0 turns the setting off.
-    assert.equal((await handlers.setSessionAutoCompact({ sessionID: "ses_auto", tokens: 500 })).ok, false)
-    const off = await handlers.setSessionAutoCompact({ sessionID: "ses_auto", tokens: 0 })
-    assert.equal(off.ok, true, off.message)
-    assert.equal("autoCompactAt" in off, false)
-    assert.equal(host.pluginStorage.has("sessionAutoCompact/ses_auto"), false)
-    assert.equal((await handlers.getSessionContext({ sessionID: "ses_auto" })).autoCompactAt, undefined)
-  } finally {
-    await cleanup()
-  }
+test("session auto-compact sends without queue by default, persists the setting, and turning off cancels a queued compaction", async () => {
+  const { host, cleanup } = await boot({ configProviders: { proxy: { settings: { baseURL: fixture.baseURL } } } })
+  try {
+    const handlers = rpc(host)
+    const methods = DynamicProvidersRpc.methods
+    host.session.current = { providerID: "proxy", id: "fixture-a" }
+    const set = await handlers.setSessionAutoCompact({ sessionID: "ses_auto", tokens: 100000 })
+    assert.equal(set.ok, true, set.message)
+    assert.equal(set.autoCompactAt, 100000)
+    assert.equal(set.autoCompactQueue, false)
+    assert.deepEqual(jsonSchemaErrors(methods.setSessionAutoCompact.output, set), [])
+    assert.deepEqual(host.pluginStorage.get("sessionAutoCompact/ses_auto"), { tokens: 100000 })
+    let info = await handlers.getSessionContext({ sessionID: "ses_auto" })
+    assert.equal(info.autoCompactAt, 100000)
+    assert.equal(info.autoCompactQueue, false)
+    assert.deepEqual(jsonSchemaErrors(methods.getSessionContext.output, info), [])
+
+    // Below threshold: no compaction.
+    host.emit({ type: "session.step.ended", data: { sessionID: "ses_auto", tokens: { input: 80000, output: 5000, cache: { read: 10000 } } } })
+    await settle()
+    assert.equal(host.session.compactCalls.length, 0)
+    info = await handlers.getSessionContext({ sessionID: "ses_auto" })
+    assert.equal(info.usedTokens, 95000)
+    assert.equal(set.message.includes("interrupting"), false)
+
+    // Saving a threshold never triggers compaction by itself, even when current usage is above it.
+    const lowered = await handlers.setSessionAutoCompact({ sessionID: "ses_auto", tokens: 90000 })
+    assert.equal(lowered.ok, true, lowered.message)
+    await settle()
+    assert.equal(host.session.compactCalls.length, 0, "saving must not queue compaction")
+
+    // At/above threshold: one compaction without delivery (queue off by default), never duplicated while pending.
+    host.emit({ type: "session.step.ended", data: { sessionID: "ses_auto", tokens: { input: 90000, output: 5000, reasoning: 2000, cache: { read: 10000, write: 3000 } } } })
+    await until(() => host.session.compactCalls.length === 1, 2000, "triggered compaction")
+    assert.deepEqual(host.session.compactCalls[0], { sessionID: "ses_auto" })
+    assert.equal(host.session.commandCalls.length, 0)
+    host.emit({ type: "session.step.ended", data: { sessionID: "ses_auto", tokens: { input: 120000 } } })
+    await settle()
+    assert.equal(host.session.compactCalls.length, 1, "no duplicate while compaction is pending")
+
+    // Turning off removes the still-queued compaction through the inbox and clears state.
+    const off = await handlers.setSessionAutoCompact({ sessionID: "ses_auto", tokens: 0 })
+    assert.equal(off.ok, true, off.message)
+    assert.equal("autoCompactAt" in off, false)
+    assert.deepEqual(host.session.inboxCancelCalls, [{ sessionID: "ses_auto", inboxID: "inbox_compact_1" }])
+    assert.equal(host.pluginStorage.has("sessionAutoCompact/ses_auto"), false)
+    info = await handlers.getSessionContext({ sessionID: "ses_auto" })
+    assert.equal(info.autoCompactAt, undefined)
+    assert.equal(info.autoCompactQueue, undefined)
+
+    // Invalid thresholds and malformed queue flags are rejected.
+    assert.equal((await handlers.setSessionAutoCompact({ sessionID: "ses_auto", tokens: 500 })).ok, false)
+    assert.equal((await handlers.setSessionAutoCompact({ sessionID: "ses_auto", tokens: 100000, queue: "yes" })).ok, false)
+  } finally {
+    await cleanup()
+  }
+})
+
+test("session auto-compact queue option persists and hooks always read fresh transcript tokens", async () => {
+  const { host, cleanup } = await boot({ configProviders: { proxy: { settings: { baseURL: fixture.baseURL } } } })
+  try {
+    const handlers = rpc(host)
+    host.session.current = { providerID: "proxy", id: "fixture-a" }
+    const set = await handlers.setSessionAutoCompact({ sessionID: "ses_queue", tokens: 50000, queue: true })
+    assert.equal(set.ok, true, set.message)
+    assert.equal(set.autoCompactAt, 50000)
+    assert.equal(set.autoCompactQueue, true)
+    assert.deepEqual(host.pluginStorage.get("sessionAutoCompact/ses_queue"), { tokens: 50000, queue: true })
+    const info = await handlers.getSessionContext({ sessionID: "ses_queue" })
+    assert.equal(info.autoCompactAt, 50000)
+    assert.equal(info.autoCompactQueue, true)
+
+    // First idle hook sees a below-threshold transcript and caches it.
+    host.session.contextValue = [{ type: "assistant", tokens: { input: 30000, output: 1000, reasoning: 0, cache: { read: 0, write: 0 } } }]
+    await host.session.hooks["experimental.idle"]({ sessionID: "ses_queue" })
+    await settle()
+    assert.equal(host.session.compactCalls.length, 0)
+
+    // The next idle hook must re-read the transcript instead of reusing the stale cached count.
+    host.session.contextValue = [{ type: "assistant", tokens: { input: 60000, output: 1000, reasoning: 0, cache: { read: 0, write: 0 } } }]
+    await host.session.hooks["experimental.idle"]({ sessionID: "ses_queue" })
+    await until(() => host.session.compactCalls.length === 1, 2000, "hook-triggered compaction")
+    assert.deepEqual(host.session.compactCalls[0], { sessionID: "ses_queue", delivery: "queue" })
+
+    // Compaction completion clears pending state and stale usage; the next read comes from the context.
+    host.emit({ type: "session.compaction.ended", data: { sessionID: "ses_queue", tokens: { input: 900, output: 100 } } })
+    await settle()
+    host.session.contextValue = [{ type: "compaction", status: "completed", tokens: { input: 1000, output: 0, reasoning: 0, cache: { read: 0, write: 0 } } }]
+    const after = await handlers.getSessionContext({ sessionID: "ses_queue" })
+    assert.equal(after.usedTokens, 1000)
+    assert.equal(after.autoCompactAt, 50000)
+    assert.equal(after.autoCompactQueue, true)
+
+    // The experimental.step hook also observes fresh transcript usage without tokens on the hook payload.
+    host.session.contextValue = [{ type: "assistant", tokens: { input: 70000, output: 0, reasoning: 0, cache: { read: 0, write: 0 } } }]
+    await host.session.hooks["experimental.step"]({ sessionID: "ses_queue", first: false, messages: [] })
+    await until(() => host.session.compactCalls.length === 2, 2000, "step-hook compaction")
+    assert.deepEqual(host.session.compactCalls[1], { sessionID: "ses_queue", delivery: "queue" })
+  } finally {
+    await cleanup()
+  }
 })
 
 test("setSessionThinking applies the native session variant per chat, persists per session and never writes the global model default", async () => {

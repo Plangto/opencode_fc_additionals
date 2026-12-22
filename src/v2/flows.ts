@@ -783,7 +783,10 @@ export async function runSessionContext(ctx: Context, sessionID?: string): Promi
     ctx.ui.toast.show({ title: "Auto-compact not changed", message: errorMessage(error), variant: "error" })
     return false
   }
-  const autoCurrent = current.autoCompactAt !== undefined ? `${formatTokens(current.autoCompactAt)} tokens` : "off"
+  const autoCurrent =
+    current.autoCompactAt !== undefined
+      ? `${formatTokens(current.autoCompactAt)} tokens${current.autoCompactQueue === true ? " (queued)" : ""}`
+      : "off"
   const autoRaw = await ctx.ui.dialog.prompt({
     title: "Session auto-compact threshold",
     description: `Current: ${autoCurrent}. Leave empty to turn off.`,
@@ -808,8 +811,27 @@ export async function runSessionContext(ctx: Context, sessionID?: string): Promi
     }
     autoCompactAt = parsed
   }
+  let queue = false
+  if (autoCompactAt > 0) {
+    const queuePick = await ctx.ui.dialog.select<"direct" | "queue">({
+      title: "Session auto-compact delivery",
+      options: [
+        { title: "Send without queue", value: "direct", description: "Compact right away when the threshold is reached (default)" },
+        { title: "Queue", value: "queue", description: "Queue compaction behind the current turn" },
+      ],
+    })
+    if (queuePick === undefined) {
+      ctx.ui.toast.show({ message: "Session settings unchanged.", variant: "info" })
+      return false
+    }
+    queue = queuePick === "queue"
+  }
   try {
-    const auto = await client.setSessionAutoCompact({ sessionID: sid, tokens: autoCompactAt })
+    const auto = await client.setSessionAutoCompact({
+      sessionID: sid,
+      tokens: autoCompactAt,
+      ...(autoCompactAt > 0 ? { queue } : {}),
+    })
     if (auto.ok) {
       ctx.ui.toast.show({ message: auto.message, variant: "success", duration: 6000 })
       return true
@@ -817,7 +839,7 @@ export async function runSessionContext(ctx: Context, sessionID?: string): Promi
     ctx.ui.toast.show({ title: "Auto-compact not changed", message: auto.message, variant: "error", duration: 8000 })
     return false
   } catch (error) {
-    ctx.ui.toast.show({ title: "Auto-compact not changed", message: errorMessage(error), variant: "error" })
+    ctx.ui.toast.show({ title: "Auto-compact not changed", message: errorMessage(error), variant: "error", duration: 8000 })
     return false
   }
 }
