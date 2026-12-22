@@ -2434,7 +2434,7 @@ export default plugin.defineWindow((ctx) => {
     if (autoCompactDialog !== state || state.saving) return
     const tokens = parseContextInput(state.editor.Text())
     if (tokens === null) {
-      state.error = "Enter a token count (e.g. 100000 or 100k), or leave empty to turn it off."
+      state.error = "Enter a token count like 100000 or 100k, or leave empty to turn auto-compact off."
       touch()
       return
     }
@@ -2482,13 +2482,6 @@ export default plugin.defineWindow((ctx) => {
         await saveAutoCompactDialog(state)
       })
     }
-    const turnOff = (): void => {
-      state.editor.SetText("")
-      state.queue = false
-      task.spawn(async () => {
-        await saveAutoCompactDialog(state)
-      })
-    }
     return ui.col({ key: "auto-compact-dialog", w: "full" }, [
       ui.row({ key: "auto-compact-dialog-title", w: "full", pad: 16, align: "center" }, [
         ui.text("Auto-compact", {
@@ -2501,7 +2494,7 @@ export default plugin.defineWindow((ctx) => {
       ]),
       ui.box({ w: "full", h: 1, opacity: 0.5, fill: "border-strong" }),
       ui.col({ key: "auto-compact-dialog-body", w: "full", px: 16, pt: 16, pb: 8, gap: 16 }, [
-        ui.text("Set this chat's auto-compact token threshold. Leave the threshold empty to turn auto-compact off.", {
+        ui.text("Automatically compact this chat when context usage reaches the threshold.", {
           size: 13,
           weight: "regular",
           lineHeight: 20,
@@ -2511,7 +2504,7 @@ export default plugin.defineWindow((ctx) => {
         editProviderField(
           "auto-compact-threshold",
           "Threshold (tokens)",
-          "e.g. 100000 or 100k. Leave empty to turn off.",
+          "Accepts tokens or shorthand like 100k. Leave empty to turn auto-compact off.",
           state.editor,
           { placeholder: "e.g. 100000 or 100k" },
         ),
@@ -2519,7 +2512,7 @@ export default plugin.defineWindow((ctx) => {
           ui.row({ key: "auto-compact-queue-row", w: "full", align: "center", justify: "between", gap: 8 }, [
             ui.col({ key: "auto-compact-queue-text", gap: 2 }, [
               ui.text("Queue", { size: 13, weight: "medium", lineHeight: 16, color: "text-chrome" }),
-              ui.text("Off: send without queue (default). On: queue behind the current turn.", {
+              ui.text("Off: compact immediately (default). On: wait for the current turn to finish.", {
                 size: 11,
                 color: "text-weak",
                 wrap: true,
@@ -2552,13 +2545,6 @@ export default plugin.defineWindow((ctx) => {
       ui.row({ key: "auto-compact-dialog-footer", w: "full", pad: 16, gap: 8 }, [
         ui.spacer(),
         ui.button({
-          key: "auto-compact-off",
-          text: "Turn off",
-          variant: "neutral",
-          disabled: saving,
-          onPress: turnOff,
-        }),
-        ui.button({
           key: "auto-compact-cancel",
           text: "Cancel",
           variant: "neutral",
@@ -2586,7 +2572,7 @@ export default plugin.defineWindow((ctx) => {
           const state = sessionContexts.get(sessionId)
           const answer = await Dialog.PromptAsync({
             title: "Session auto-compact threshold",
-            body: "Leave empty to turn off.",
+            body: "Enter tokens or shorthand like 100k. Leave empty to turn auto-compact off.",
             ...(state?.autoCompactAt !== undefined ? { initial: String(state.autoCompactAt) } : {}),
             placeholder: "e.g. 100000 or 100k",
             confirmLabel: "Save",
@@ -2596,7 +2582,7 @@ export default plugin.defineWindow((ctx) => {
         }
         const tokens = parseContextInput(raw ?? "")
         if (tokens === null) {
-          Toast.Error("Setting not saved", "Enter a token count (e.g. 100000 or 100k), or leave empty to turn it off.")
+          Toast.Error("Setting not saved", "Enter a token count like 100000 or 100k, or leave empty to turn auto-compact off.")
           return
         }
         let queue = false
@@ -2606,8 +2592,8 @@ export default plugin.defineWindow((ctx) => {
             title: "Session auto-compact — Queue",
             body: "Choose how auto-compact runs when the threshold is reached.",
             options: [
-              { value: "direct", label: "Send without queue", description: "Compact right away (default)" },
-              { value: "queue", label: "Queue", description: "Queue compaction behind the current turn" },
+              { value: "direct", label: "Send without queue", description: "Compact immediately (default)" },
+              { value: "queue", label: "Queue", description: "Wait for the current turn to finish" },
             ],
             value: state?.autoCompactQueue === true ? "queue" : "direct",
           })

@@ -1,7 +1,7 @@
 #:schema ../node_modules/@opencode/plugin/gui-experimental/plugin.schema.json
 id = "opencode-fc-additionals-v2"
 name = "Providers+ (opencode_fc_additionals)"
-version = "1.7.29"
+version = "1.7.30"
 contract = "1.22"
 entry = "init.ts"
 description = "Manage dynamic providers, models, per-chat thinking levels and refreshes in OpenCode Desktop."

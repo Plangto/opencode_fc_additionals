@@ -5,6 +5,11 @@ All notable changes to `@plangto/opencode_fc_additionals_v2` are documented here
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [1.7.30] - 2026-12-22
+
+### Changed
+- **Cleaner auto-compact modal:** removed the separate **Turn off** button from the Desktop GUI modal (leave the threshold empty and save to turn auto-compact off) and clarified the modal notes for the threshold and Queue options.
+
 ## [1.7.29] - 2026-12-22
 
 ### Fixed

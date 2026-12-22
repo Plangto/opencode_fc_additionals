@@ -546,6 +546,12 @@ test("GUI auto-compact sits above the composer and opens a modal with threshold 
   const queueSwitch = () => gui.walk(gui.dialogTree(), (entry) => entry.kind === "switch")[0]
   assert.equal(editor().Text(), "100000", "current threshold is prefilled")
   assert.equal(queueSwitch().props.checked, false, "queue is off by default")
+  const buttons = gui.walk(gui.dialogTree(), (entry) => entry.kind === "button").map((entry) => entry.props.text)
+  assert.deepEqual(buttons, ["Cancel", "Save"], "modal footer has no Turn off button")
+  const notes = gui.walk(gui.dialogTree(), (entry) => entry.kind === "text").map((entry) => entry.props.text)
+  assert.ok(notes.includes("Automatically compact this chat when context usage reaches the threshold."))
+  assert.ok(notes.includes("Accepts tokens or shorthand like 100k. Leave empty to turn auto-compact off."))
+  assert.ok(notes.includes("Off: compact immediately (default). On: wait for the current turn to finish."))
   editor().SetText("50000")
   queueSwitch().props.onChange({ checked: true })
   gui
@@ -564,7 +570,7 @@ test("GUI auto-compact sits above the composer and opens a modal with threshold 
   assert.equal(settingsRows.length, 0, "Auto-compact is not in Settings+")
 })
 
-test("GUI auto-compact modal sends without queue by default and Turn off clears the status", async () => {
+test("GUI auto-compact modal sends without queue by default and an empty threshold clears the status", async () => {
   const gui = await createGui({
     rpcResults: {
       getSessionContext: {
@@ -614,8 +620,9 @@ test("GUI auto-compact modal sends without queue by default and Turn off clears 
     .walk(slot.render(gui.view, { sessionId: "ses_1", active: true }), (entry) => entry.kind === "button")[0]
     .props.onPress()
   await new Promise((resolve) => setTimeout(resolve, 15))
+  editor().SetText("")
   gui
-    .walk(gui.dialogTree(), (entry) => entry.kind === "button" && entry.props.text === "Turn off")
+    .walk(gui.dialogTree(), (entry) => entry.kind === "button" && entry.props.text === "Save")
     .at(0)
     .props.onPress()
   await new Promise((resolve) => setTimeout(resolve, 20))
