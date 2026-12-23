@@ -24,7 +24,7 @@ async function reloadOneProvider(
 ): Promise<ProviderReloadOutcome> {
   const baseURL = providerConfig.options!.baseURL!
   const apiKey = getApiKey(providerConfig, providerId)
-  const displayStyle: DisplayStyle = providerConfig.displayStyle ?? "slug"
+  const displayStyle: DisplayStyle = providerConfig.displayStyle ?? "name"
   const style = providerConfig.apiStyle ?? "openai"
 
   try {
@@ -185,7 +185,7 @@ export function validateEditProviderParams(params: EditProviderParams): string |
 export async function addProvider(
   params: AddProviderParams,
 ): Promise<AddProviderResult> {
-  const displayStyle = params.displayStyle ?? "slug"
+  const displayStyle = params.displayStyle ?? "name"
   const apiStyle = params.apiStyle ?? "openai"
   const baseURL = params.baseURL.trim().replace(/\/+$/, "")
 

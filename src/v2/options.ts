@@ -137,7 +137,7 @@ export function parseOptions(raw: unknown): PluginOptions {
     ? [...new Set(input.agentOrigins.map(originOf).filter((value): value is string => value !== undefined))]
     : []
   return {
-    displayStyle: displayStyle(input.displayStyle) ?? "slug",
+    displayStyle: displayStyle(input.displayStyle) ?? "name",
     providers,
     requestTimeoutSeconds: validRequestTimeoutSeconds(input.requestTimeoutSeconds),
     agentOrigins,

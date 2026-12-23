@@ -5,6 +5,11 @@ All notable changes to `@plangto/opencode_fc_additionals_v2` are documented here
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [1.7.37] - 2026-12-23
+
+### Changed
+- **Friendly model names by default:** new and existing providers use `displayStyle: "name"` unless they explicitly set `"slug"`. Endpoint names come first, then models.dev metadata names, then the raw model ID. This applies to the server, Desktop GUI, TUI and future discovered models.
+
 ## [1.7.36] - 2026-12-23
 
 ### Fixed

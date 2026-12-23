@@ -81,7 +81,7 @@ export const server: Plugin = async ({ client }) => {
             },
           })
 
-          const displayStyle = providerConfig.displayStyle ?? "slug"
+          const displayStyle = providerConfig.displayStyle ?? "name"
           const style = providerConfig.apiStyle ?? "openai"
           const models = await discoverAndEnrich(baseURL, apiKey, displayStyle, style)
           const count = Object.keys(models).length
@@ -185,7 +185,7 @@ export const server: Plugin = async ({ client }) => {
           displayStyle: tool.schema
             .enum(["slug", "name"])
             .optional()
-            .describe("How to display model names: 'slug' for full ID (default), 'name' for friendly name"),
+            .describe("How to display model names: 'name' for friendly name (default), 'slug' for full ID"),
           apiStyle: tool.schema
             .enum(["openai", "anthropic"])
             .optional()

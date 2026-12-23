@@ -12,6 +12,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - **V1 TUI parity:** new `/providers` Providers+ menu (provider list, add, refresh all, edit, add models, reload one provider, auto refresh, model settings, delete), plus `/delete-provider`, `/model-settings` and per-provider 5h `autoRefresh` with a server timer. New `delete-provider` and `model-settings` agent tools.
 
 ### Changed
+- **V1 package 2.5.2 and V2 package 1.7.37**: friendly model names are now the default (`displayStyle: "name"`) for all providers and future discoveries in V1, V2, TUI and GUI. The plugin uses the endpoint name first, then models.dev metadata, then the raw model ID. Full IDs remain available with `displayStyle: "slug"`.
 - **V1 package 2.5.1 and V2 package 1.7.31**: added the `opencode-plugin` npm keyword to improve plugin directory discoverability.
 - **V2 package 1.7.30**: removed the **Turn off** button from the Desktop GUI auto-compact modal (leave the threshold empty and save to turn it off) and clarified its threshold and Queue notes.
 

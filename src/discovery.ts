@@ -325,7 +325,7 @@ const ANTHROPIC_VERSION = "2023-06-01"
 export async function discoverAndEnrich(
   baseURL: string,
   apiKey?: string,
-  displayStyle: DisplayStyle = "slug",
+  displayStyle: DisplayStyle = "name",
   style: ApiStyle = "openai",
 ): Promise<Record<string, EnrichedModel>> {
   const rawModels = await fetchEndpointModels(baseURL, apiKey, style)

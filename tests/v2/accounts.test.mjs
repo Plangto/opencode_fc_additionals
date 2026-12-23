@@ -54,6 +54,12 @@ async function boot(hostOptions = {}) {
   return { host, cleanup, directory, handlers }
 }
 
+test("default display style uses friendly model names for future discoveries", () => {
+  assert.equal(parseOptions({}).displayStyle, "name")
+  assert.equal(parseOptions({ displayStyle: "slug" }).displayStyle, "slug")
+  assert.equal(parseOptions({ providers: { proxy: { displayStyle: "slug" } } }).providers.proxy.displayStyle, "slug")
+})
+
 test("accounts can be named, listed, switched and removed; status stays secret-free", async () => {
   const { host, cleanup, handlers } = await boot()
   try {

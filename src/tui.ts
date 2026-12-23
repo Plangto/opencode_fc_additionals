@@ -165,14 +165,14 @@ async function addProviderFlow(api: TuiPluginApi): Promise<void> {
 
   const displayStyle = await showSelect<DisplayStyle>(api, "Model Display Names", [
     {
+      title: "Friendly Name",
+      value: "name",
+      description: "Gemini 3.1 Pro (default; may be ambiguous)",
+    },
+    {
       title: "Full Slug",
       value: "slug",
       description: "vertex/gemini-3.1-pro (best for proxies)",
-    },
-    {
-      title: "Friendly Name",
-      value: "name",
-      description: "Gemini 3.1 Pro (may be ambiguous)",
     },
   ])
   if (!displayStyle) return
