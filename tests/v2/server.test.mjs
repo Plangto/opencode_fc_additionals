@@ -441,7 +441,7 @@ test("setModelThinking persists per model as the default variant, leaves setting
     assert.deepEqual(proxy.modelIDs, ["fixture-a", "vendor/gpt-4o"])
     const detail = proxy.modelDetails.find((d) => d.id === "vendor/gpt-4o")
     assert.equal(detail.type, "chat")
-    assert.equal(detail.name, "GPT-4o")
+    assert.equal(detail.name, "vendor/gpt-4o")
     assert.equal(detail.context, 128000)
     assert.equal(detail.output, 16384)
     assert.deepEqual(detail.input, ["text", "image"])
@@ -907,7 +907,7 @@ test("explicit opt-in adds discovered models alongside explicit ones; aisdk pack
     { providers: { pinned: { discover: true, displayStyle: "name" } } },
   )
   assert.deepEqual(models(host, "pinned"), ["fixture-a", "manual", "vendor/gpt-4o"])
-  assert.equal(host.records().get("pinned").models.get("vendor/gpt-4o").name, "GPT-4o")
+  assert.equal(host.records().get("pinned").models.get("vendor/gpt-4o").name, "vendor/gpt-4o")
 })
 
 test("manual config model overrides keep precedence over discovered metadata", async () => {

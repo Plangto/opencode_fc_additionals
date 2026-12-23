@@ -825,7 +825,7 @@ export async function discoverAndEnrich(baseURL: string, options: DiscoverOption
       : undefined
     const endpointLimit = endpointCost(item)
     const model: EnrichedModel = {
-      name: options.displayStyle !== "slug" ? remoteName ?? meta?.name ?? id : id,
+      name: options.displayStyle !== "slug" ? remoteName ?? id : id,
       limit: {
         context: endpointContext(item) ?? meta?.limit?.context ?? 128_000,
         input: meta?.limit?.input,
@@ -898,7 +898,7 @@ export async function enrichManualModel(
     ...(options.providerID ? { providerID: options.providerID } : {}),
   })
   const model: EnrichedModel = {
-    name: meta?.name ?? id,
+    name: id,
     limit: {
       context: meta?.limit?.context ?? 128_000,
       input: meta?.limit?.input,

@@ -54,7 +54,7 @@ async function boot(hostOptions = {}) {
   return { host, cleanup, directory, handlers }
 }
 
-test("default display style uses friendly model names for future discoveries", () => {
+test("default display style uses endpoint names before raw IDs", () => {
   assert.equal(parseOptions({}).displayStyle, "name")
   assert.equal(parseOptions({ displayStyle: "slug" }).displayStyle, "slug")
   assert.equal(parseOptions({ providers: { proxy: { displayStyle: "slug" } } }).providers.proxy.displayStyle, "slug")

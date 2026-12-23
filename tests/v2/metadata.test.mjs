@@ -120,6 +120,19 @@ test("an endpoint that reuses a catalog provider host inherits that provider's m
   assert.deepEqual(discovered[SHARED].reasoning_options, [{ type: "toggle" }, { type: "effort", values: ["low", "max"] }])
 })
 
+test("model names prefer endpoint name and display_name, then raw ID over catalog metadata", async () => {
+  fixture.state.models = [
+    { id: "named", name: "Endpoint Name" },
+    { id: "displayed", display_name: "Endpoint Display" },
+    { id: SHARED },
+  ]
+  restore = stubModelsDev(CATALOG)
+  const discovered = await discoverAndEnrich(fixture.baseURL)
+  assert.equal(discovered.named.name, "Endpoint Name")
+  assert.equal(discovered.displayed.name, "Endpoint Display")
+  assert.equal(discovered[SHARED].name, SHARED)
+})
+
 test("endpoint limit, pricing and reasoning fields are read when the model is unknown to models.dev", async () => {
   fixture.state.models = [
     {

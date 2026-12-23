@@ -5,6 +5,11 @@ All notable changes to `@plangto/opencode_fc_additionals_v2` are documented here
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [1.7.38] - 2026-12-23
+
+### Changed
+- **Model name order:** use endpoint `name`, then endpoint `display_name`, then the raw model ID. models.dev metadata still supplies limits, cost and capabilities, but it no longer changes the displayed model name.
+
 ## [1.7.37] - 2026-12-23
 
 ### Changed

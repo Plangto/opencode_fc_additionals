@@ -1,6 +1,6 @@
 {
   "name": "@plangto/opencode_fc_additionals",
-  "version": "2.5.3",
+  "version": "2.5.4",
   "description": "Dynamic model discovery for OpenAI-compatible providers in OpenCode with models.dev enrichment",
   "type": "module",
   "main": "./dist/server.js",

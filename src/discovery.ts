@@ -386,11 +386,11 @@ export async function discoverAndEnrich(
     const epContext = endpointContextWindow(item)
     const epOutput = endpointMaxOutput(item)
 
+    const endpointName = item.name && item.name !== item.id ? item.name : undefined
+    const endpointDisplayName = item.display_name && item.display_name !== item.id ? item.display_name : undefined
     const displayName = displayStyle === "slug"
       ? id
-      : (item.name && item.name !== item.id ? item.name : undefined)
-        ?? (item.display_name && item.display_name !== item.id ? item.display_name : undefined)
-        ?? meta?.name ?? id
+      : endpointName ?? endpointDisplayName ?? id
 
     const model: EnrichedModel = {
       name: displayName,
@@ -462,7 +462,7 @@ export async function enrichManualModel(
   const lookup = await getLookupMap()
   const meta = resolveLookupMeta(lookup, id)
   const model: EnrichedModel = {
-    name: meta?.name ?? id,
+    name: id,
     limit: {
       context: meta?.limit.context ?? 128_000,
       input: meta?.limit.input,
