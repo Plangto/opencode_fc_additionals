@@ -5,6 +5,14 @@ All notable changes to `@plangto/opencode_fc_additionals_v2` are documented here
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [1.7.40] - 2026-12-23
+
+### Changed
+- **Auto-compact GUI layout:** the composer now has one `Auto-compact` button. It opens a modal with current session controls and a collapsible `Subagents` section. Both sections use the plain `Threshold (tokens)` label.
+
+### Fixed
+- **Subagent auto-compact scope:** the subagent threshold now applies only to subagents of the session that set it (`subagentAutoCompact/<sessionID>` storage). Other sessions and their subagents are not affected.
+
 ## [1.7.39] - 2026-12-23
 
 ### Added

@@ -832,7 +832,7 @@ export async function runSessionContext(ctx: Context, sessionID?: string): Promi
       : "off"
   const subagentRaw = await ctx.ui.dialog.prompt({
     title: "Subagents auto-compact threshold",
-    description: `Current: ${subagentCurrent}. Leave empty to turn off.`,
+    description: `Applies only to subagents of this session. Current: ${subagentCurrent}. Leave empty to turn off.`,
     placeholder: "e.g. 100000 or 180k",
     ...(current.subagentAutoCompactAt !== undefined ? { value: String(current.subagentAutoCompactAt) } : {}),
   })

@@ -466,6 +466,7 @@ export function createHost({ directory, configProviders: staticConfig = {}, cata
     session: {
       current: undefined,
       parentID: undefined,
+      parentIDs: {},
       switched: [],
       hooks: {},
       compactCalls: [],
@@ -478,15 +479,21 @@ export function createHost({ directory, configProviders: staticConfig = {}, cata
       },
       commandCalls: [],
       contextValue: undefined,
-      get: async () =>
-        host.session.current
+      get: async (input) => {
+        const sessionID = typeof input?.sessionID === "string" ? input.sessionID : undefined
+        const parentID =
+          sessionID && Object.prototype.hasOwnProperty.call(host.session.parentIDs, sessionID)
+            ? host.session.parentIDs[sessionID]
+            : host.session.parentID
+        return host.session.current
           ? {
               data: {
                 model: structuredClone(host.session.current),
-                ...(typeof host.session.parentID === "string" ? { parentID: host.session.parentID } : {}),
+                ...(typeof parentID === "string" ? { parentID } : {}),
               },
             }
-          : { data: {} },
+          : { data: {} }
+      },
       switchModel: async (input) => {
         host.session.switched.push(structuredClone(input))
         host.session.current = structuredClone(input.model)

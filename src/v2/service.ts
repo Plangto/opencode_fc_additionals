@@ -54,8 +54,8 @@ export const AUTO_REFRESH_INTERVAL_MS = 5 * 60 * 60 * 1000
 /** Refresh buttons and startup discovery run up to this many providers at once; others queue. */
 export const REFRESH_WORKERS = 3
 
-/** Plugin storage key for the shared subagent auto-compact threshold. */
-const SUBAGENT_AUTO_COMPACT_KEY = "subagentAutoCompact"
+/** Storage key prefix for per-session subagent auto-compact thresholds. */
+const SUBAGENT_AUTO_COMPACT_STORAGE_PREFIX = "subagentAutoCompact/"
 
 interface AutoCompactSetting {
   readonly tokens: number
@@ -335,10 +335,10 @@ export function createService(host: Host, options: PluginOptions, runtime: Servi
   const sessionOverrides = new Map<string, SessionOverride>()
   // Per-session auto-compaction settings (absent = off). Queue defaults to false.
   const sessionAutoCompact = new Map<string, AutoCompactSetting>()
-  // Shared auto-compaction setting for subagent sessions (detected by parentID).
-  let subagentAutoCompact: AutoCompactSetting | undefined
-  // Session IDs already checked for a parentID, so hooks do not re-read them.
-  const sessionParentCache = new Map<string, boolean>()
+  // Auto-compaction setting for subagents of a parent session (keyed by parent session ID).
+  const subagentAutoCompactByParent = new Map<string, AutoCompactSetting>()
+  // Session ID -> parent session ID (null when the session has no parent), so hooks do not re-read.
+  const sessionParentCache = new Map<string, string | null>()
   const subagentSessions = new Set<string>()
   // Per-session per-model thinking choices, applied as OpenCode's native session variant.
   const sessionThinking = new Map<string, Map<string, SessionThinkingChoice>>()
@@ -3348,10 +3348,9 @@ export function createService(host: Host, options: PluginOptions, runtime: Servi
     return typeof data.id === "string" && data.id.length > 0 ? data.id : undefined
   }
 
-  /** True when the session is a subagent run (OpenCode session info has a parentID). */
-  async function isSubagentSession(sessionID: string): Promise<boolean> {
-    const cached = sessionParentCache.get(sessionID)
-    if (cached !== undefined) return cached
+  /** Parent session ID when the session is a subagent run (OpenCode session info has a parentID). */
+  async function parentOfSession(sessionID: string): Promise<string | undefined> {
+    if (sessionParentCache.has(sessionID)) return sessionParentCache.get(sessionID) ?? undefined
     let parent: unknown
     try {
       const info = unwrapData(await host.session?.get?.({ sessionID }))
@@ -3359,26 +3358,27 @@ export function createService(host: Host, options: PluginOptions, runtime: Servi
     } catch {
       parent = undefined
     }
-    const result = typeof parent === "string" && parent.length > 0
-    sessionParentCache.set(sessionID, result)
-    if (result) subagentSessions.add(sessionID)
-    return result
+    const parentID = typeof parent === "string" && parent.length > 0 ? parent : undefined
+    sessionParentCache.set(sessionID, parentID ?? null)
+    if (parentID) subagentSessions.add(sessionID)
+    return parentID
   }
 
-  /** Current-session setting wins; otherwise subagents use the shared subagent setting. */
+  /** Current-session setting wins; otherwise subagents use their parent session's subagent setting. */
   async function autoCompactSettingFor(sessionID: string): Promise<AutoCompactSetting | undefined> {
     await ensureInit()
     const own = sessionAutoCompact.get(sessionID)
     if (own) return own
-    if (!subagentAutoCompact) return undefined
-    if (!(await isSubagentSession(sessionID))) return undefined
-    return subagentAutoCompact
+    const parentID = await parentOfSession(sessionID)
+    if (!parentID) return undefined
+    return subagentAutoCompactByParent.get(parentID)
   }
 
-  /** Clears queued/cached auto-compactions of subagent sessions when the shared setting changes. */
-  async function resetSubagentAutoCompact(): Promise<void> {
+  /** Clears queued/cached auto-compactions of one parent's subagent sessions when its setting changes. */
+  async function resetSubagentAutoCompact(parentID: string): Promise<void> {
     for (const id of [...subagentSessions]) {
       if (sessionAutoCompact.has(id)) continue
+      if (sessionParentCache.get(id) !== parentID) continue
       await cancelQueuedAutoCompact(id)
       autoCompactQueued.delete(id)
       autoCompactPending.delete(id)
@@ -3526,6 +3526,7 @@ export function createService(host: Host, options: PluginOptions, runtime: Servi
       const sessionID = typeof data.sessionID === "string" ? data.sessionID : undefined
       if (!sessionID) return
       sessionAutoCompact.delete(sessionID)
+      subagentAutoCompactByParent.delete(sessionID)
       sessionParentCache.delete(sessionID)
       subagentSessions.delete(sessionID)
       latestContextTokens.delete(sessionID)
@@ -3536,6 +3537,7 @@ export function createService(host: Host, options: PluginOptions, runtime: Servi
       sessionOverrides.delete(sessionID)
       void host.storage?.remove(`${SESSION_THINKING_STORAGE_PREFIX}${sessionID}`).catch(() => undefined)
       void host.storage?.remove(`${SESSION_AUTO_COMPACT_STORAGE_PREFIX}${sessionID}`).catch(() => undefined)
+      void host.storage?.remove(`${SUBAGENT_AUTO_COMPACT_STORAGE_PREFIX}${sessionID}`).catch(() => undefined)
       void host.storage?.remove(`${SESSION_CONTEXT_STORAGE_PREFIX}${sessionID}`).catch(() => undefined)
     }
   }
@@ -3552,13 +3554,11 @@ export function createService(host: Host, options: PluginOptions, runtime: Servi
     if (!storage?.scan) return
     try {
       // Read the independent setting groups in parallel so plugin loading stays fast.
-      const [scanned, autoScanned, thinkingScanned, subagentValue] = (await Promise.all([
+      const [scanned, autoScanned, thinkingScanned, subagentScanned] = (await Promise.all([
         storage.scan({ prefix: SESSION_CONTEXT_STORAGE_PREFIX, limit: 10_000 }),
         storage.scan({ prefix: SESSION_AUTO_COMPACT_STORAGE_PREFIX, limit: 10_000 }),
         storage.scan({ prefix: SESSION_THINKING_STORAGE_PREFIX, limit: 10_000 }),
-        typeof storage.get === "function"
-          ? Promise.resolve(storage.get(SUBAGENT_AUTO_COMPACT_KEY)).catch(() => undefined)
-          : Promise.resolve(undefined),
+        storage.scan({ prefix: SUBAGENT_AUTO_COMPACT_STORAGE_PREFIX, limit: 10_000 }),
       ])) as unknown[]
       const entries = isRecord(scanned) && Array.isArray(scanned.entries) ? scanned.entries : []
       for (const item of entries) {
@@ -3584,11 +3584,17 @@ export function createService(host: Host, options: PluginOptions, runtime: Servi
         if (typeof tokens !== "number" || !Number.isInteger(tokens) || tokens < SESSION_AUTO_COMPACT_MIN || tokens > SESSION_AUTO_COMPACT_MAX) continue
         sessionAutoCompact.set(sessionID, { tokens, queue })
       }
-      if (isRecord(subagentValue)) {
-        const tokens = subagentValue.tokens
-        const queue = subagentValue.queue === true
+      const subagentEntries = isRecord(subagentScanned) && Array.isArray(subagentScanned.entries) ? subagentScanned.entries : []
+      for (const item of subagentEntries) {
+        const value = isRecord(item) ? item.value : undefined
+        const key = isRecord(item) && typeof item.key === "string" ? item.key : undefined
+        if (!key || !isRecord(value)) continue
+        const parentID = key.slice(SUBAGENT_AUTO_COMPACT_STORAGE_PREFIX.length)
+        const tokens = value.tokens
+        const queue = value.queue === true
+        if (!parentID || parentID.length > 256) continue
         if (typeof tokens === "number" && Number.isInteger(tokens) && tokens >= SESSION_AUTO_COMPACT_MIN && tokens <= SESSION_AUTO_COMPACT_MAX) {
-          subagentAutoCompact = { tokens, queue }
+          subagentAutoCompactByParent.set(parentID, { tokens, queue })
         }
       }
       const thinkingEntries = isRecord(thinkingScanned) && Array.isArray(thinkingScanned.entries) ? thinkingScanned.entries : []
@@ -3776,6 +3782,7 @@ export function createService(host: Host, options: PluginOptions, runtime: Servi
     const context = override?.context ?? parsed?.context
     const defaultContext = model && baseID ? defaultContextOf(model.providerID, baseID) : undefined
     const autoCompact = sessionAutoCompact.get(sessionID)
+    const subagentAutoCompact = subagentAutoCompactByParent.get(sessionID)
     const usedTokens = await readSessionTokens(sessionID)
     const thinkingPreferences = sessionThinkingList(sessionID)
     return {
@@ -3855,14 +3862,14 @@ export function createService(host: Host, options: PluginOptions, runtime: Servi
       }
       if (subagentTokens !== undefined) {
         if (subagentTokens === 0) {
-          subagentAutoCompact = undefined
-          await resetSubagentAutoCompact()
-          if (storage) await storage.remove(SUBAGENT_AUTO_COMPACT_KEY)
+          subagentAutoCompactByParent.delete(sessionID)
+          await resetSubagentAutoCompact(sessionID)
+          if (storage) await storage.remove(`${SUBAGENT_AUTO_COMPACT_STORAGE_PREFIX}${sessionID}`)
         } else {
-          subagentAutoCompact = { tokens: subagentTokens, queue: subagentQueue }
-          await resetSubagentAutoCompact()
+          subagentAutoCompactByParent.set(sessionID, { tokens: subagentTokens, queue: subagentQueue })
+          await resetSubagentAutoCompact(sessionID)
           if (storage) {
-            await storage.set(SUBAGENT_AUTO_COMPACT_KEY, { tokens: subagentTokens, ...(subagentQueue ? { queue: true } : {}) })
+            await storage.set(`${SUBAGENT_AUTO_COMPACT_STORAGE_PREFIX}${sessionID}`, { tokens: subagentTokens, ...(subagentQueue ? { queue: true } : {}) })
           }
         }
       }

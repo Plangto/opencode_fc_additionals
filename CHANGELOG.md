@@ -12,6 +12,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - **V1 TUI parity:** new `/providers` Providers+ menu (provider list, add, refresh all, edit, add models, reload one provider, auto refresh, model settings, delete), plus `/delete-provider`, `/model-settings` and per-provider 5h `autoRefresh` with a server timer. New `delete-provider` and `model-settings` agent tools.
 
 ### Changed
+- **V2 package 1.7.40**: the composer has one `Auto-compact` button that opens a modal with current session controls and a collapsible `Subagents` section (field label is just `Threshold (tokens)`). Subagent auto-compact is now stored per session and applies only to subagents of that session.
 - **V1 package 2.5.5 and V2 package 1.7.39**: provider refreshes now run up to 3 at once and queue extra refresh clicks instead of locking behind one provider. V1 startup config discovery also uses 3 workers, and V2 plugin startup no longer waits for session setting storage scans (the scans run in parallel, and the models.dev cache parse is reused).
 - **V2 package 1.7.39**: added subagents auto-compact (shared threshold and queue option for sessions with a `parentID`) in `/session-context` and the Desktop GUI, and changed the GUI auto-compact control from a full modal to an inline dropdown with current session and subagents fields.
 - **V1 package 2.5.4 and V2 package 1.7.38**: model names now use endpoint `name`, then endpoint `display_name`, then the raw model ID. models.dev names no longer replace raw IDs for discovered or manually added models.

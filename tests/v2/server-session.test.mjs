@@ -386,31 +386,37 @@ test("session auto-compact queue option persists and hooks always read fresh tra
   }
 })
 
-test("subagents auto-compact applies to sessions with a parentID, persists globally, and turning it off cancels queued compaction", async () => {
+test("subagents auto-compact applies only to the setting session's subagents, persists per session, and turning it off cancels queued compaction", async () => {
   const { host, cleanup } = await boot({ configProviders: { proxy: { settings: { baseURL: fixture.baseURL } } } })
   try {
     const handlers = rpc(host)
     const methods = DynamicProvidersRpc.methods
     host.session.current = { providerID: "proxy", id: "fixture-a" }
+    host.session.parentIDs = { ses_sub: "ses_parent", ses_other_sub: "ses_other" }
     const set = await handlers.setSessionAutoCompact({ sessionID: "ses_parent", tokens: 0, subagentTokens: 50000, subagentQueue: true })
     assert.equal(set.ok, true, set.message)
     assert.equal("autoCompactAt" in set, false)
     assert.equal(set.subagentAutoCompactAt, 50000)
     assert.equal(set.subagentAutoCompactQueue, true)
     assert.deepEqual(jsonSchemaErrors(methods.setSessionAutoCompact.output, set), [])
-    assert.deepEqual(host.pluginStorage.get("subagentAutoCompact"), { tokens: 50000, queue: true })
+    assert.deepEqual(host.pluginStorage.get("subagentAutoCompact/ses_parent"), { tokens: 50000, queue: true })
     let info = await handlers.getSessionContext({ sessionID: "ses_parent" })
     assert.equal(info.subagentAutoCompactAt, 50000)
     assert.equal(info.subagentAutoCompactQueue, true)
     assert.deepEqual(jsonSchemaErrors(methods.getSessionContext.output, info), [])
+    const otherInfo = await handlers.getSessionContext({ sessionID: "ses_other" })
+    assert.equal(otherInfo.subagentAutoCompactAt, undefined)
+    assert.equal(otherInfo.subagentAutoCompactQueue, undefined)
 
     // A main session has no per-session setting and is not compacted by the subagent setting.
     host.emit({ type: "session.step.ended", data: { sessionID: "ses_plain", tokens: { input: 60000 } } })
     await settle()
     assert.equal(host.session.compactCalls.length, 0)
 
-    // A session with a parentID is a subagent run and uses the shared subagent setting.
-    host.session.parentID = "ses_parent"
+    // A subagent of ses_parent uses the setting; another session's subagent does not.
+    host.emit({ type: "session.step.ended", data: { sessionID: "ses_other_sub", tokens: { input: 60000 } } })
+    await settle()
+    assert.equal(host.session.compactCalls.length, 0)
     host.emit({ type: "session.step.ended", data: { sessionID: "ses_sub", tokens: { input: 60000 } } })
     await until(() => host.session.compactCalls.length === 1, 2000, "subagent compaction")
     assert.deepEqual(host.session.compactCalls[0], { sessionID: "ses_sub", delivery: "queue" })
@@ -420,7 +426,7 @@ test("subagents auto-compact applies to sessions with a parentID, persists globa
     assert.equal(off.ok, true, off.message)
     assert.equal("subagentAutoCompactAt" in off, false)
     assert.deepEqual(host.session.inboxCancelCalls, [{ sessionID: "ses_sub", inboxID: "inbox_compact_1" }])
-    assert.equal(host.pluginStorage.has("subagentAutoCompact"), false)
+    assert.equal(host.pluginStorage.has("subagentAutoCompact/ses_parent"), false)
     info = await handlers.getSessionContext({ sessionID: "ses_parent" })
     assert.equal(info.subagentAutoCompactAt, undefined)
     assert.equal(info.subagentAutoCompactQueue, undefined)
@@ -432,16 +438,18 @@ test("subagents auto-compact applies to sessions with a parentID, persists globa
   }
 })
 
-test("subagents auto-compact setting loads from plugin storage on startup", async () => {
+test("per-session subagent auto-compact settings load from plugin storage on startup", async () => {
   const { host, cleanup } = await boot({ configProviders: { proxy: { settings: { baseURL: fixture.baseURL } } } })
   try {
     host.session.current = { providerID: "proxy", id: "fixture-a" }
-    host.pluginStorage.set("subagentAutoCompact", { tokens: 40000, queue: true })
+    host.pluginStorage.set("subagentAutoCompact/ses_parent", { tokens: 40000, queue: true })
     const fresh = await plugin.setup(host)
     await settle()
     const info = await host.rpcs.at(-1).handlers.getSessionContext({ sessionID: "ses_parent" })
     assert.equal(info.subagentAutoCompactAt, 40000)
     assert.equal(info.subagentAutoCompactQueue, true)
+    const other = await host.rpcs.at(-1).handlers.getSessionContext({ sessionID: "ses_other" })
+    assert.equal(other.subagentAutoCompactAt, undefined)
     await fresh()
   } finally {
     await cleanup()

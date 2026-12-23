@@ -169,6 +169,7 @@ interface AutoCompactDropdownState {
   readonly connections: TextEditorConnection[]
   mainQueue: boolean
   subagentQueue: boolean
+  subagentsOpen: boolean
   saving: boolean
   error: string
 }
@@ -290,7 +291,9 @@ export default plugin.defineWindow((ctx) => {
   } catch {
     // Host text editors are unavailable; Add provider falls back to prompts.
   }
+  const AUTO_COMPACT_DIALOG_ID = "session-auto-compact"
   let autoCompactDropdown: AutoCompactDropdownState | undefined
+  let autoCompactDialogReady = false
   let autoCompactMainEditor: TextEditor | undefined
   let autoCompactSubagentEditor: TextEditor | undefined
   try {
@@ -2360,14 +2363,24 @@ export default plugin.defineWindow((ctx) => {
     autoCompactDropdown = undefined
   }
 
-  function toggleAutoCompactDropdown(sessionId: string): void {
-    if (autoCompactDropdown?.saving) return
-    if (autoCompactDropdown?.sessionId === sessionId) {
-      disposeAutoCompactDropdown()
-      touch()
-      return
+  function closeAutoCompactDialog(): void {
+    disposeAutoCompactDropdown()
+    try {
+      Dialog.Close()
+    } catch {
+      // The dialog may already be closed.
     }
-    if (!autoCompactMainEditor || !autoCompactSubagentEditor) {
+    touch()
+  }
+
+  function autoCompactDialogDismissed(): void {
+    disposeAutoCompactDropdown()
+    touch()
+  }
+
+  function openAutoCompactDialog(sessionId: string): void {
+    if (autoCompactDropdown?.saving) return
+    if (!autoCompactDialogReady || !autoCompactMainEditor || !autoCompactSubagentEditor) {
       changeSessionAutoCompact(sessionId)
       return
     }
@@ -2382,24 +2395,32 @@ export default plugin.defineWindow((ctx) => {
       Toast.Error("Auto-compact", errorText(cause))
       return
     }
-    const dropdown: AutoCompactDropdownState = {
+    const dialog: AutoCompactDropdownState = {
       sessionId,
       mainEditor: autoCompactMainEditor,
       subagentEditor: autoCompactSubagentEditor,
       connections: [],
       mainQueue: state?.autoCompactQueue === true,
       subagentQueue: state?.subagentAutoCompactQueue === true,
+      subagentsOpen: false,
       saving: false,
       error: "",
     }
-    autoCompactDropdown = dropdown
+    autoCompactDropdown = dialog
     const submit = (): void => {
       task.spawn(async () => {
-        await saveAutoCompactDropdown(dropdown)
+        await saveAutoCompactDropdown(dialog)
       })
     }
-    dropdown.connections.push(dropdown.mainEditor.Submitted.Connect(submit))
-    dropdown.connections.push(dropdown.subagentEditor.Submitted.Connect(submit))
+    dialog.connections.push(dialog.mainEditor.Submitted.Connect(submit))
+    dialog.connections.push(dialog.subagentEditor.Submitted.Connect(submit))
+    try {
+      Dialog.Open(AUTO_COMPACT_DIALOG_ID, { sessionID: sessionId })
+    } catch (cause) {
+      disposeAutoCompactDropdown()
+      Toast.Error("Auto-compact", errorText(cause))
+      return
+    }
     touch()
   }
 
@@ -2459,7 +2480,7 @@ export default plugin.defineWindow((ctx) => {
     if (autoCompactDropdown !== state || state.saving) return
     const tokens = parseContextInput(state.mainEditor.Text())
     if (tokens === null) {
-      state.error = "Current session: enter a token count like 100000 or 100k, or leave empty to turn auto-compact off."
+      state.error = "Threshold: enter a token count like 100000 or 100k, or leave empty to turn auto-compact off."
       touch()
       return
     }
@@ -2493,6 +2514,11 @@ export default plugin.defineWindow((ctx) => {
         applySessionAutoCompactResult(state.sessionId, res, { tokens: subagentTokens, queue: subagentQueue })
         Toast.Success("Auto-compact updated", res.message ?? "")
         disposeAutoCompactDropdown()
+        try {
+          Dialog.Close()
+        } catch {
+          // The dialog may already be closed.
+        }
         touch()
       } else {
         state.saving = false
@@ -2515,95 +2541,110 @@ export default plugin.defineWindow((ctx) => {
         await saveAutoCompactDropdown(state)
       })
     }
-    return ui.col(
-      {
-        key: `auto-compact-dropdown-${sessionId}`,
-        w: "full",
-        gap: 10,
-        px: 12,
-        py: 10,
-        fill: "surface-1",
-        border: "border-weak",
-        borderWidth: 1,
-        radius: 8,
-      },
-      [
-        ui.text("Current session auto-compact", {
+    return ui.col({ key: "auto-compact-dialog", w: "full" }, [
+      ui.row({ key: "auto-compact-dialog-title", w: "full", pad: 16, align: "center" }, [
+        ui.text("Auto-compact", {
           size: 13,
           weight: "medium",
           lineHeight: 16,
+          tracking: -0.04,
           color: "text-chrome",
         }),
-        editProviderField(
-          "auto-compact-threshold",
-          "Threshold (tokens)",
-          "Current session: accepts tokens or shorthand like 100k. Leave empty to turn auto-compact off.",
-          state.mainEditor,
-          { placeholder: "e.g. 100000 or 100k" },
-        ),
-        ui.col({ key: "auto-compact-queue-group", w: "full", gap: 6 }, [
-          ui.row({ key: "auto-compact-queue-row", w: "full", align: "center", justify: "between", gap: 8 }, [
-            ui.col({ key: "auto-compact-queue-text", gap: 2 }, [
-              ui.text("Queue", { size: 13, weight: "medium", lineHeight: 16, color: "text-chrome" }),
-              ui.text("Current session: off compacts immediately (default). On waits for the current turn to finish.", {
-                size: 11,
-                color: "text-weak",
-                wrap: true,
-              }),
-            ]),
-            ui.switch({
-              key: "auto-compact-queue-switch",
-              checked: state.mainQueue,
-              disabled: saving,
-              onChange: view.Handler((event) => {
-                state.mainQueue = event.checked === undefined ? !state.mainQueue : event.checked
-                touch()
-              }),
-            }),
-          ]),
-        ]),
-        ui.divider(),
-        ui.text("Subagents auto-compact", {
-          size: 13,
-          weight: "medium",
-          lineHeight: 16,
-          color: "text-chrome",
-        }),
-        editProviderField(
-          "auto-compact-subagent-threshold",
-          "Subagents threshold (tokens)",
-          "Applies to subagent sessions. Leave empty to turn subagent auto-compact off.",
-          state.subagentEditor,
-          { placeholder: "e.g. 100000 or 100k" },
-        ),
-        ui.col({ key: "auto-compact-subagent-queue-group", w: "full", gap: 6 }, [
-          ui.row(
-            { key: "auto-compact-subagent-queue-row", w: "full", align: "center", justify: "between", gap: 8 },
-            [
-              ui.col({ key: "auto-compact-subagent-queue-text", gap: 2 }, [
+      ]),
+      ui.box({ w: "full", h: 1, opacity: 0.5, fill: "border-strong" }),
+      ui.col({ key: "auto-compact-dialog-body", w: "full", px: 16, pt: 16, pb: 8, gap: 16 }, [
+        ui.col({ key: "auto-compact-current-section", w: "full", gap: 10 }, [
+          ui.text("Current session", {
+            size: 13,
+            weight: "medium",
+            lineHeight: 16,
+            color: "text-chrome",
+          }),
+          editProviderField(
+            "auto-compact-threshold",
+            "Threshold (tokens)",
+            "Accepts tokens or shorthand like 100k. Leave empty to turn auto-compact off.",
+            state.mainEditor,
+            { placeholder: "e.g. 100000 or 100k" },
+          ),
+          ui.col({ key: "auto-compact-queue-group", w: "full", gap: 6 }, [
+            ui.row({ key: "auto-compact-queue-row", w: "full", align: "center", justify: "between", gap: 8 }, [
+              ui.col({ key: "auto-compact-queue-text", gap: 2 }, [
                 ui.text("Queue", { size: 13, weight: "medium", lineHeight: 16, color: "text-chrome" }),
-                ui.text("Subagents: off compacts immediately (default). On waits for the active turn to finish.", {
+                ui.text("Off compacts immediately (default). On waits for the current turn to finish.", {
                   size: 11,
                   color: "text-weak",
                   wrap: true,
                 }),
               ]),
               ui.switch({
-                key: "auto-compact-subagent-queue-switch",
-                checked: state.subagentQueue,
+                key: "auto-compact-queue-switch",
+                checked: state.mainQueue,
                 disabled: saving,
                 onChange: view.Handler((event) => {
-                  state.subagentQueue = event.checked === undefined ? !state.subagentQueue : event.checked
+                  state.mainQueue = event.checked === undefined ? !state.mainQueue : event.checked
                   touch()
                 }),
               }),
-            ],
-          ),
+            ]),
+          ]),
+        ]),
+        ui.divider(),
+        ui.col({ key: "auto-compact-subagents-section", w: "full", gap: 10 }, [
+          ui.row({ key: "auto-compact-subagents-header", w: "full", align: "center", gap: 8 }, [
+            ui.button({
+              key: "auto-compact-subagents-toggle",
+              text: state.subagentsOpen ? "Subagents ▾" : "Subagents ▸",
+              size: "small",
+              variant: "neutral",
+              help: "Show or hide subagent auto-compact settings for this session",
+              onPress: view.Handler(() => {
+                state.subagentsOpen = !state.subagentsOpen
+                touch()
+              }),
+            }),
+            ui.spacer(),
+          ]),
+          ...(state.subagentsOpen
+            ? [
+                editProviderField(
+                  "auto-compact-subagent-threshold",
+                  "Threshold (tokens)",
+                  "Applies only to subagents of this session. Leave empty to turn subagent auto-compact off.",
+                  state.subagentEditor,
+                  { placeholder: "e.g. 100000 or 100k" },
+                ),
+                ui.col({ key: "auto-compact-subagent-queue-group", w: "full", gap: 6 }, [
+                  ui.row(
+                    { key: "auto-compact-subagent-queue-row", w: "full", align: "center", justify: "between", gap: 8 },
+                    [
+                      ui.col({ key: "auto-compact-subagent-queue-text", gap: 2 }, [
+                        ui.text("Queue", { size: 13, weight: "medium", lineHeight: 16, color: "text-chrome" }),
+                        ui.text("Off compacts immediately (default). On waits for the active turn to finish.", {
+                          size: 11,
+                          color: "text-weak",
+                          wrap: true,
+                        }),
+                      ]),
+                      ui.switch({
+                        key: "auto-compact-subagent-queue-switch",
+                        checked: state.subagentQueue,
+                        disabled: saving,
+                        onChange: view.Handler((event) => {
+                          state.subagentQueue = event.checked === undefined ? !state.subagentQueue : event.checked
+                          touch()
+                        }),
+                      }),
+                    ],
+                  ),
+                ]),
+              ]
+            : []),
         ]),
         ...(state.error
           ? [
               ui.text(state.error, {
-                key: "auto-compact-dropdown-error",
+                key: "auto-compact-dialog-error",
                 size: 11,
                 lineHeight: 16,
                 wrap: true,
@@ -2612,27 +2653,24 @@ export default plugin.defineWindow((ctx) => {
               }),
             ]
           : []),
-        ui.row({ key: "auto-compact-dropdown-footer", w: "full", gap: 8 }, [
-          ui.spacer(),
-          ui.button({
-            key: "auto-compact-cancel",
-            text: "Cancel",
-            variant: "neutral",
-            onPress: () => {
-              disposeAutoCompactDropdown()
-              touch()
-            },
-          }),
-          ui.button({
-            key: "auto-compact-save",
-            text: saving ? "Saving..." : "Save",
-            variant: "contrast",
-            disabled: saving,
-            onPress: submit,
-          }),
-        ]),
-      ],
-    )
+      ]),
+      ui.row({ key: "auto-compact-dialog-footer", w: "full", pad: 16, gap: 8 }, [
+        ui.spacer(),
+        ui.button({
+          key: "auto-compact-cancel",
+          text: "Cancel",
+          variant: "neutral",
+          onPress: () => closeAutoCompactDialog(),
+        }),
+        ui.button({
+          key: "auto-compact-save",
+          text: saving ? "Saving..." : "Save",
+          variant: "contrast",
+          disabled: saving,
+          onPress: submit,
+        }),
+      ]),
+    ])
   }
 
   /** Fallback when host text editors are unavailable. */
@@ -2674,7 +2712,7 @@ export default plugin.defineWindow((ctx) => {
           queue = pick === "queue"
         }
         const subagentAnswer = await Dialog.PromptAsync({
-          title: "Subagents auto-compact threshold",
+          title: "Subagents auto-compact — Threshold",
           body: "Enter tokens or shorthand like 100k. Leave empty to turn subagent auto-compact off.",
           ...(state?.subagentAutoCompactAt !== undefined ? { initial: String(state.subagentAutoCompactAt) } : {}),
           placeholder: "e.g. 100000 or 100k",
@@ -3311,42 +3349,23 @@ export default plugin.defineWindow((ctx) => {
           return safeNode("Auto-compact", () =>
             view.Memo(
               "composer-before-auto-compact",
-              `${changed.Version()}:${sid}:${state?.loading === true ? 1 : 0}:${state?.autoCompactAt ?? ""}:${state?.autoCompactQueue === true ? 1 : 0}:${state?.subagentAutoCompactAt ?? ""}:${state?.subagentAutoCompactQueue === true ? 1 : 0}:${autoCompactDropdown?.sessionId === sid ? 1 : 0}:${autoCompactDropdown?.mainQueue === true ? 1 : 0}:${autoCompactDropdown?.subagentQueue === true ? 1 : 0}:${autoCompactDropdown?.saving === true ? 1 : 0}:${autoCompactDropdown?.error ?? ""}:${autoCompactMainEditor?.Version() ?? 0}:${autoCompactSubagentEditor?.Version() ?? 0}`,
-              () => {
-                const threshold = state?.autoCompactAt
-                const subagentThreshold = state?.subagentAutoCompactAt
-                const open = autoCompactDropdown?.sessionId === sid
-                // OpenCode's own small neutral buttons; the transparent row plus spacer keeps them
+              `${changed.Version()}:${sid}:${state?.loading === true ? 1 : 0}`,
+              () =>
+                // OpenCode's own small neutral button; the transparent row plus spacer keeps it
                 // content-sized on the left instead of stretching across the composer width.
-                return ui.col({ key: `auto-compact-wrap-${sid}`, w: "full", gap: 8 }, [
+                ui.col({ key: `auto-compact-wrap-${sid}`, w: "full", gap: 8 }, [
                   ui.row({ key: `auto-compact-row-${sid}`, w: "full", align: "center", gap: 6 }, [
                     ui.button({
                       key: `auto-compact-${sid}`,
-                      text:
-                        threshold !== undefined
-                          ? `Auto-compact · ${formatTokenCount(threshold)}${state?.autoCompactQueue === true ? " · Queue" : ""}`
-                          : "Auto-compact · Off",
+                      text: "Auto-compact",
                       size: "small",
                       variant: "neutral",
-                      help: "Change this chat's auto-compact threshold and queue mode",
-                      onPress: view.Handler(() => toggleAutoCompactDropdown(sid)),
-                    }),
-                    ui.button({
-                      key: `auto-compact-subagents-${sid}`,
-                      text:
-                        subagentThreshold !== undefined
-                          ? `Subagents auto-compact · ${formatTokenCount(subagentThreshold)}${state?.subagentAutoCompactQueue === true ? " · Queue" : ""}`
-                          : "Subagents auto-compact · Off",
-                      size: "small",
-                      variant: "neutral",
-                      help: "Change subagent auto-compact threshold and queue mode",
-                      onPress: view.Handler(() => toggleAutoCompactDropdown(sid)),
+                      help: "Change this chat's auto-compact settings",
+                      onPress: view.Handler(() => openAutoCompactDialog(sid)),
                     }),
                     ui.spacer(),
                   ]),
-                  ...(open ? [autoCompactDropdownView(view, sid)].filter((node): node is UiNode => node !== null) : []),
-                ])
-              },
+                ]),
             ),
           )
         },
@@ -3446,6 +3465,25 @@ export default plugin.defineWindow((ctx) => {
       onDismiss: () => addProviderDialogDismissed(),
     })
     addProviderDialogReady = true
+  })
+
+  register("dialog session-auto-compact", () => {
+    if (typeof ctx.AddDialog !== "function" || !autoCompactMainEditor || !autoCompactSubagentEditor) return
+    ctx.AddDialog({
+      id: AUTO_COMPACT_DIALOG_ID,
+      title: "Auto-compact",
+      size: "normal",
+      render: (view: View) =>
+        safeNode("Auto-compact", () =>
+          view.Memo(
+            "session-auto-compact-dialog",
+            `${changed.Version()}|${autoCompactMainEditor?.Version() ?? 0}|${autoCompactSubagentEditor?.Version() ?? 0}|${autoCompactDropdown?.sessionId ?? ""}|${autoCompactDropdown?.subagentsOpen === true ? 1 : 0}|${autoCompactDropdown?.mainQueue === true ? 1 : 0}|${autoCompactDropdown?.subagentQueue === true ? 1 : 0}|${autoCompactDropdown?.saving === true ? 1 : 0}|${autoCompactDropdown?.error ?? ""}`,
+            () => (autoCompactDropdown ? autoCompactDropdownView(view, autoCompactDropdown.sessionId) : null),
+          ),
+        ),
+      onDismiss: () => autoCompactDialogDismissed(),
+    })
+    autoCompactDialogReady = true
   })
 
   register("command open", () =>

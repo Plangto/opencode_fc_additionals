@@ -503,7 +503,7 @@ test("GUI opencode_fc_additionals settings page holds the provider request timeo
   assert.equal(gui.toasts.at(-1).type, "success")
 })
 
-test("GUI auto-compact sits above the composer and opens a dropdown with current session and subagents controls", async () => {
+test("GUI auto-compact sits above the composer as one button and opens a modal with a subagents dropdown", async () => {
   const gui = await createGui({
     rpcResults: {
       getSessionContext: {
@@ -536,40 +536,51 @@ test("GUI auto-compact sits above the composer and opens a dropdown with current
   slot.render(gui.view, { sessionId: "ses_1", active: true })
   await new Promise((resolve) => setTimeout(resolve, 20))
   let tree = slot.render(gui.view, { sessionId: "ses_1", active: true })
-  let buttonList = gui.walk(tree, (entry) => entry.kind === "button")
-  assert.equal(buttonList.length, 2)
-  assert.equal(buttonList[0].props.text, "Auto-compact · 100k")
-  assert.equal(buttonList[1].props.text, "Subagents auto-compact · 50k")
+  const buttonList = gui.walk(tree, (entry) => entry.kind === "button")
+  assert.equal(buttonList.length, 1, "one composer button only")
+  assert.equal(buttonList[0].props.text, "Auto-compact")
   assert.equal(buttonList[0].props.variant, "neutral", "uses OpenCode's own button style")
   assert.equal(gui.walk(tree, (entry) => entry.props?.fill !== undefined).length, 0, "no custom full-width background while closed")
-  assert.equal(gui.walk(tree, (entry) => entry.kind === "spacer").length, 1, "spacer keeps the buttons content-sized")
-  assert.equal(gui.walk(tree, (entry) => entry.kind === "field").length, 0, "dropdown starts closed")
+  assert.equal(gui.walk(tree, (entry) => entry.kind === "spacer").length, 1, "spacer keeps the button content-sized")
+  assert.equal(gui.walk(tree, (entry) => entry.kind === "field").length, 0, "composer has no inline fields")
 
   buttonList[0].props.onPress()
   await new Promise((resolve) => setTimeout(resolve, 15))
-  assert.equal(gui.openedDialog(), null, "dropdown does not open a full modal")
-  tree = slot.render(gui.view, { sessionId: "ses_1", active: true })
+  assert.equal(gui.openedDialog()?.id, "session-auto-compact", "a full modal opens")
+  tree = gui.dialogTree()
   const field = (key) => gui.walk(tree, (entry) => entry.kind === "field" && entry.props.key === key)[0]
+  const switchAt = (key) => gui.walk(tree, (entry) => entry.kind === "switch" && entry.props.key === key)[0]
+  assert.equal(field("edit-auto-compact-threshold")?.props.editor.Text(), "100000", "current session threshold is prefilled")
+  assert.equal(field("edit-auto-compact-subagent-threshold"), undefined, "subagents dropdown starts closed")
+  assert.equal(switchAt("auto-compact-queue-switch").props.checked, false, "current session queue is off by default")
+  let notes = gui.walk(tree, (entry) => entry.kind === "text").map((entry) => entry.props.text)
+  assert.ok(notes.includes("Auto-compact"))
+  assert.ok(notes.includes("Current session"))
+  assert.ok(notes.includes("Threshold (tokens)"))
+  assert.equal(gui.walk(tree, (entry) => entry.kind === "button" && entry.props.text === "Subagents ▸").length, 1, "subagents section is a dropdown")
+
+  gui
+    .walk(tree, (entry) => entry.kind === "button" && entry.props.key === "auto-compact-subagents-toggle")
+    .at(0)
+    .props.onPress()
+  tree = gui.dialogTree()
   const mainField = field("edit-auto-compact-threshold")
   const subagentField = field("edit-auto-compact-subagent-threshold")
-  assert.ok(mainField && subagentField, "dropdown shows current session and subagents fields")
-  assert.equal(mainField.props.editor.Text(), "100000", "current threshold is prefilled")
+  assert.ok(mainField && subagentField, "opening the subagents dropdown shows its field")
   assert.equal(subagentField.props.editor.Text(), "50000", "subagent threshold is prefilled")
-  const switchAt = (key) => gui.walk(tree, (entry) => entry.kind === "switch" && entry.props.key === key)[0]
+  notes = gui.walk(tree, (entry) => entry.kind === "text").map((entry) => entry.props.text)
+  assert.equal(notes.filter((text) => text === "Threshold (tokens)").length, 2, "both sections use the plain Threshold label")
+  assert.equal(notes.includes("Subagents threshold (tokens)"), false, "no repeated Subagents word in the field label")
+  assert.equal(gui.walk(tree, (entry) => entry.kind === "button" && entry.props.text === "Subagents ▾").length, 1)
   const mainQueue = switchAt("auto-compact-queue-switch")
   const subagentQueue = switchAt("auto-compact-subagent-queue-switch")
-  assert.equal(mainQueue.props.checked, false, "current session queue is off by default")
-  assert.equal(subagentQueue.props.checked, false, "subagents queue is off by default")
-  const notes = gui.walk(tree, (entry) => entry.kind === "text").map((entry) => entry.props.text)
-  assert.ok(notes.includes("Current session auto-compact"))
-  assert.ok(notes.includes("Subagents auto-compact"))
-  assert.ok(notes.includes("Current session: accepts tokens or shorthand like 100k. Leave empty to turn auto-compact off."))
-  assert.ok(notes.includes("Applies to subagent sessions. Leave empty to turn subagent auto-compact off."))
+  assert.equal(mainQueue.props.checked, false)
+  assert.equal(subagentQueue.props.checked, false)
   mainField.props.editor.SetText("50000")
   subagentField.props.editor.SetText("60000")
   mainQueue.props.onChange({ checked: true })
   subagentQueue.props.onChange({ checked: true })
-  tree = slot.render(gui.view, { sessionId: "ses_1", active: true })
+  tree = gui.dialogTree()
   gui
     .walk(tree, (entry) => entry.kind === "button" && entry.props.text === "Save")
     .at(0)
@@ -583,17 +594,18 @@ test("GUI auto-compact sits above the composer and opens a dropdown with current
     subagentTokens: 60000,
     subagentQueue: true,
   })
+  assert.equal(gui.openedDialog(), null, "modal closes after save")
   const updated = slot.render(gui.view, { sessionId: "ses_1", active: true })
-  assert.equal(gui.walk(updated, (entry) => entry.kind === "field").length, 0, "dropdown closes after save")
+  assert.equal(gui.walk(updated, (entry) => entry.kind === "field").length, 0)
   const updatedButtons = gui.walk(updated, (entry) => entry.kind === "button")
-  assert.equal(updatedButtons[0].props.text, "Auto-compact · 50k · Queue")
-  assert.equal(updatedButtons[1].props.text, "Subagents auto-compact · 60k · Queue")
+  assert.equal(updatedButtons.length, 1, "still one composer button")
+  assert.equal(updatedButtons[0].props.text, "Auto-compact")
   assert.equal(gui.toasts.at(-1).type, "success")
   const settingsRows = gui.walk(gui.settingsTree(), (entry) => entry.kind === "settingsRow" && entry.props.id === "session-auto-compact")
   assert.equal(settingsRows.length, 0, "Auto-compact is not in Settings+")
 })
 
-test("GUI auto-compact dropdown sends without queue by default and an empty threshold clears the status", async () => {
+test("GUI auto-compact modal sends without queue by default and an empty threshold clears the status", async () => {
   const gui = await createGui({
     rpcResults: {
       getSessionContext: {
@@ -623,16 +635,19 @@ test("GUI auto-compact dropdown sends without queue by default and an empty thre
   assert.ok(slot)
   slot.render(gui.view, { sessionId: "ses_1", active: true })
   await new Promise((resolve) => setTimeout(resolve, 20))
-  let tree = slot.render(gui.view, { sessionId: "ses_1", active: true })
-  gui.walk(tree, (entry) => entry.kind === "button")[0].props.onPress()
+  const open = () => {
+    const tree = slot.render(gui.view, { sessionId: "ses_1", active: true })
+    gui.walk(tree, (entry) => entry.kind === "button")[0].props.onPress()
+  }
+  open()
   await new Promise((resolve) => setTimeout(resolve, 15))
-  tree = slot.render(gui.view, { sessionId: "ses_1", active: true })
+  assert.equal(gui.openedDialog()?.id, "session-auto-compact")
+  let tree = gui.dialogTree()
   const mainEditor = () => gui.walk(tree, (entry) => entry.kind === "field" && entry.props.key === "edit-auto-compact-threshold")[0].props.editor
-  const subEditor = () => gui.walk(tree, (entry) => entry.kind === "field" && entry.props.key === "edit-auto-compact-subagent-threshold")[0].props.editor
+  assert.equal(gui.walk(tree, (entry) => entry.kind === "field").length, 1, "subagents are collapsed by default")
   assert.equal(gui.walk(tree, (entry) => entry.kind === "switch")[0].props.checked, false)
-  assert.equal(gui.walk(tree, (entry) => entry.kind === "switch")[1].props.checked, false)
   mainEditor().SetText("120k")
-  tree = slot.render(gui.view, { sessionId: "ses_1", active: true })
+  tree = gui.dialogTree()
   gui
     .walk(tree, (entry) => entry.kind === "button" && entry.props.text === "Save")
     .at(0)
@@ -640,17 +655,19 @@ test("GUI auto-compact dropdown sends without queue by default and an empty thre
   await new Promise((resolve) => setTimeout(resolve, 20))
   let calls = gui.calls.filter((entry) => entry.method === "setSessionAutoCompact")
   assert.deepEqual(calls.at(-1).input, { sessionID: "ses_1", tokens: 120000, queue: false, subagentTokens: 0 })
+  assert.equal(gui.openedDialog(), null)
   tree = slot.render(gui.view, { sessionId: "ses_1", active: true })
   let buttons = gui.walk(tree, (entry) => entry.kind === "button")
-  assert.equal(buttons[0].props.text, "Auto-compact · 120k")
-  assert.equal(buttons[1].props.text, "Subagents auto-compact · Off")
+  assert.equal(buttons.length, 1)
+  assert.equal(buttons[0].props.text, "Auto-compact")
 
   gui.calls.length = 0
-  buttons[0].props.onPress()
+  open()
   await new Promise((resolve) => setTimeout(resolve, 15))
-  tree = slot.render(gui.view, { sessionId: "ses_1", active: true })
+  tree = gui.dialogTree()
+  assert.equal(mainEditor().Text(), "120000", "the saved threshold is prefilled on reopen")
   mainEditor().SetText("")
-  tree = slot.render(gui.view, { sessionId: "ses_1", active: true })
+  tree = gui.dialogTree()
   gui
     .walk(tree, (entry) => entry.kind === "button" && entry.props.text === "Save")
     .at(0)
@@ -658,10 +675,6 @@ test("GUI auto-compact dropdown sends without queue by default and an empty thre
   await new Promise((resolve) => setTimeout(resolve, 20))
   calls = gui.calls.filter((entry) => entry.method === "setSessionAutoCompact")
   assert.deepEqual(calls.at(-1).input, { sessionID: "ses_1", tokens: 0, subagentTokens: 0 })
-  tree = slot.render(gui.view, { sessionId: "ses_1", active: true })
-  buttons = gui.walk(tree, (entry) => entry.kind === "button")
-  assert.equal(buttons[0].props.text, "Auto-compact · Off", "off clears the remembered threshold")
-  assert.equal(buttons[1].props.text, "Subagents auto-compact · Off")
   assert.equal(gui.toasts.at(-1).type, "success")
 })
 
