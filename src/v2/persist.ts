@@ -336,8 +336,8 @@ export function parseConfig(text: string, file: string): Record<string, unknown>
  * config file. Used by provider transforms to tell config-owned models from models OpenCode
  * or an earlier discovery already attached to a provider.
  */
-export function readConfiguredModelsSync(directory: string): Map<string, "empty" | "explicit"> {
-  const result = new Map<string, "empty" | "explicit">()
+export function readConfiguredModelsSync(directory: string): Map<string, "empty" | "explicit" | "missing"> {
+  const result = new Map<string, "empty" | "explicit" | "missing">()
   if (!path.isAbsolute(directory)) return result
   for (const name of CONFIG_NAMES) {
     const file = path.join(directory, name)
@@ -359,9 +359,9 @@ export function readConfiguredModelsSync(directory: string): Map<string, "empty"
     for (const [id, entry] of Object.entries(providers)) {
       if (!isRecord(entry)) continue
       const models = entry.models
-      // Only an explicit `models` map is decisive: `{}` keeps dynamic discovery on, while a
-      // missing map falls back to the host record (another config layer may own the models).
-      if (isRecord(models)) result.set(id, Object.keys(models).length > 0 ? "explicit" : "empty")
+      // `missing` stays distinct from `empty`: host models may be a built-in catalog or
+      // explicit models from another config layer, and only the host record can tell.
+      result.set(id, !isRecord(models) ? "missing" : Object.keys(models).length > 0 ? "explicit" : "empty")
     }
     return result
   }

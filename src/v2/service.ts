@@ -2,7 +2,7 @@ import type { Plugin } from "@opencode/plugin"
 import type { ProviderEditor, ProviderRecord } from "@opencode/plugin/promise/provider"
 import type { IntegrationEditor } from "@opencode/plugin/promise/integration"
 import type { ModelEditor } from "@opencode/plugin/promise/model"
-import { discoverAndEnrich, enrichManualModel, refreshModelsDevCatalog, warmModelsDevCatalog, type ApiStyle, type DisplayStyle, type EnrichedModel } from "./discover.js"
+import { catalogProviderModelIDs, discoverAndEnrich, enrichManualModel, normalizeModelId, refreshModelsDevCatalog, warmModelsDevCatalog, type ApiStyle, type DisplayStyle, type EnrichedModel } from "./discover.js"
 import { applyLimitOverrides, applyNativeModel, applyThinkingPreference, thinkingVariant, toNativeModel, toNativeModels, type ModelLimitOverride, type NativeModel, type ThinkingPreference } from "./model.js"
 import type { PluginOptions, ModelOptions, ProviderOptions } from "./options.js"
 import { DEFAULT_REQUEST_TIMEOUT_SECONDS, MAX_REQUEST_TIMEOUT_SECONDS, MIN_REQUEST_TIMEOUT_SECONDS } from "./options.js"
@@ -333,6 +333,8 @@ export function createService(host: Host, options: PluginOptions, runtime: Servi
   // from the model transform (which always sees every provider transform's output).
   let candidates = new Map<string, Candidate>()
   let facts = new Map<string, Fact>()
+  // Provider IDs declared in the global config file (eligible or explicitly configured).
+  let configuredProviderIds = new Set<string>()
   // Model IDs this plugin injected during the latest provider fold, per provider.
   let injected = new Map<string, Set<string>>()
   // Config-owned models (e.g. added manually) per provider, snapshotted during the model transform.
@@ -422,6 +424,20 @@ export function createService(host: Host, options: PluginOptions, runtime: Servi
     return false
   }
 
+  /** True when every non-injected host model for the provider comes from the built-in catalog. */
+  function hostModelsAreCatalogOnly(id: string, record: ProviderRecord): boolean {
+    const ours = injected.get(id)
+    const catalog = catalogProviderModelIDs(id)
+    if (!catalog || catalog.size === 0) return false
+    let found = false
+    for (const modelID of record.models.keys()) {
+      if (ours?.has(modelID)) continue
+      if (!catalog.has(normalizeModelId(modelID))) return false
+      found = true
+    }
+    return found
+  }
+
   function selectCandidates(records: readonly ProviderRecord[]) {
     const next = new Map<string, Candidate>()
     const known = new Map<string, Fact>()
@@ -429,6 +445,7 @@ export function createService(host: Host, options: PluginOptions, runtime: Servi
     // `models: {}` (or no models key) means a provider stays eligible even if OpenCode already
     // carries models for it (for example from an earlier discovery or its own catalog).
     const configuredModels = readConfiguredModelsSync(resolveGlobalConfigDir())
+    configuredProviderIds = new Set(configuredModels.keys())
     for (const record of records) {
       const id = record.provider.id as string
       // OpenCode 2.5's built-in catalog registers hundreds of providers as `auto` (and disabled
@@ -459,7 +476,14 @@ export function createService(host: Host, options: PluginOptions, runtime: Servi
         // owns the inventory. A provider with an empty models map in the global config file
         // stays eligible even when the host already has models attached to it.
         const configured = configuredModels.get(id)
-        const ownsInventory = configured === "explicit" ? true : configured === "empty" ? false : explicitModels(id, record)
+        const ownsInventory =
+          configured === "explicit"
+            ? true
+            : configured === "empty"
+              ? false
+              : configured === "missing" && hostModelsAreCatalogOnly(id, record)
+                ? false
+                : explicitModels(id, record)
         if (ownsInventory) continue
       }
       next.set(id, {
@@ -605,7 +629,7 @@ export function createService(host: Host, options: PluginOptions, runtime: Servi
 
   function statusProviderIds(): string[] {
     const ids = new Set([...candidates.keys(), ...pending.keys()])
-    for (const [id, fact] of facts) if (fact.baseURL && !fact.linked) ids.add(id)
+    for (const [id, fact] of facts) if (fact.baseURL && (!fact.linked || configuredProviderIds.has(id))) ids.add(id)
     return [...ids].sort()
   }
 

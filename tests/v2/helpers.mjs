@@ -302,9 +302,11 @@ export function createHost({ directory, configProviders: staticConfig = {}, cata
     // model map (2.5.1): they must never become candidates or show up in our picker facts.
     for (const [id, item] of Object.entries(catalogProviders)) {
       const pkg = item.package ?? "@opencode/ai/providers/openai-compatible"
+      const models = new Map()
+      for (const modelID of Object.keys(item.models ?? {})) models.set(modelID, Model.Info.default(id, modelID))
       next.set(id, {
         provider: { id, integrationID: id, name: item.name ?? id, activation: "auto", package: pkg, settings: { baseURL: item.baseURL } },
-        models: new Map(),
+        models,
       })
     }
     const editor = providerEditor(next)

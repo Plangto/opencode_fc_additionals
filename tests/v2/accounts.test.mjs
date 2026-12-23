@@ -1,6 +1,7 @@
 import { test, beforeEach, afterEach } from "node:test"
 import assert from "node:assert/strict"
 import fs from "node:fs/promises"
+import path from "node:path"
 import plugin from "../../packages/v2/dist/v2/server.js"
 import { isManageResult, isStatusResult } from "../../packages/v2/dist/v2/rpc.js"
 import { clearModelsDevCache } from "../../packages/v2/dist/v2/discover.js"
@@ -215,6 +216,55 @@ test("a provider with models: {} stays eligible even when the host already carri
     const proxy = status.providers.find((p) => p.id === "proxy")
     assert.equal(proxy.models, 2)
     assert.deepEqual(proxy.modelIDs.slice().sort(), ["alpha", "beta"])
+  } finally {
+    await cleanup()
+  }
+})
+
+test("a configured provider without a models map stays eligible when the host catalog already has models with that ID", async () => {
+  fixture.state.modelsByKey = undefined
+  fixture.state.models = ["alpha", "beta"]
+  const directory = await tempDir()
+  const configFile = testConfigPath(directory, "opencode.jsonc")
+  const catalogCache = path.join(process.env.XDG_CACHE_HOME, "opencode-fc-additionals-v2", "models-dev.json")
+  await fs.mkdir(path.dirname(catalogCache), { recursive: true })
+  await fs.writeFile(
+    catalogCache,
+    JSON.stringify({
+      timestamp: Date.now(),
+      data: { sandbase: { id: "sandbase", models: { catalogModel: { id: "catalogModel", name: "Catalog Model" } } } },
+    }),
+  )
+  await fs.writeFile(
+    configFile,
+    JSON.stringify(
+      {
+        providers: {
+          sandbase: {
+            package: "@opencode/ai/providers/openai-compatible",
+            settings: { baseURL: fixture.baseURL },
+          },
+        },
+      },
+      null,
+      2,
+    ),
+  )
+  const host = createHost({
+    directory,
+    configFromFile: true,
+    catalogProviders: { sandbase: { baseURL: fixture.baseURL, models: { catalogModel: {} } } },
+  })
+  host.options = {}
+  const cleanup = await plugin.setup(host)
+  await settle()
+  const handlers = host.rpcs[0].handlers
+  try {
+    const status = await handlers.status({})
+    const sandbase = status.providers.find((provider) => provider.id === "sandbase")
+    assert.ok(sandbase, `sandbase missing from status: ${JSON.stringify(status.providers.map((p) => p.id))}`)
+    assert.ok(sandbase.modelIDs.includes("alpha"), JSON.stringify(sandbase.modelIDs))
+    assert.ok(sandbase.modelIDs.includes("beta"), JSON.stringify(sandbase.modelIDs))
   } finally {
     await cleanup()
   }

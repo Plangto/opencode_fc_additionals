@@ -157,6 +157,8 @@ let catalogFetch: Promise<ModelsDevCatalog | null> | null = null
 let catalogFetchToken: object | undefined
 let catalogFailedAt = 0
 let cacheEpoch = 0
+let cachedCatalogModels: Map<string, ReadonlySet<string>> | null = null
+let cachedCatalogEpoch = -1
 
 export function clearModelsDevCache(): void {
   cacheEpoch++
@@ -203,6 +205,23 @@ export function normalizeModelId(id: string): string {
   const slash = normalized.lastIndexOf("/")
   if (slash !== -1) normalized = normalized.slice(slash + 1)
   return normalized.replaceAll(":", "-")
+}
+
+/** Model IDs the cached models.dev catalog lists for a provider, if the cache exists. */
+export function catalogProviderModelIDs(providerID: string): ReadonlySet<string> | undefined {
+  if (cachedCatalogEpoch !== cacheEpoch) {
+    cachedCatalogModels = null
+    cachedCatalogEpoch = cacheEpoch
+  }
+  if (cachedCatalogModels === null) {
+    const cached = readCache()
+    if (!cached) return undefined
+    const built = buildLookup(cached.data)
+    const map = new Map<string, ReadonlySet<string>>()
+    for (const [id, models] of built.providers) map.set(id, new Set(models.keys()))
+    cachedCatalogModels = map
+  }
+  return cachedCatalogModels.get(normalizeModelId(providerID))
 }
 
 export function sanitizeModelId(id: string): string {

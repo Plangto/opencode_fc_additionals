@@ -5,6 +5,11 @@ All notable changes to `@plangto/opencode_fc_additionals_v2` are documented here
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [1.7.34] - 2026-12-23
+
+### Fixed
+- **Configured providers hidden by the built-in catalog:** a provider declared in the global config without a `models` key (for example `sandbase`) stays eligible for discovery when OpenCode's built-in catalog already has models with that ID. Explicit models from another config layer still take ownership.
+
 ## [1.7.33] - 2026-12-23
 
 ### Changed
