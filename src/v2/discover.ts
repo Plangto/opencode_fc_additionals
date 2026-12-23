@@ -159,10 +159,13 @@ let catalogFailedAt = 0
 let cacheEpoch = 0
 let cachedCatalogModels: Map<string, ReadonlySet<string>> | null = null
 let cachedCatalogEpoch = -1
+let loadedCatalog: ModelsDevCatalog | null = null
 
 export function clearModelsDevCache(): void {
   cacheEpoch++
   lookup = null
+  loadedCatalog = null
+  cachedCatalogModels = null
   catalogFetch = null
   catalogFetchToken = undefined
   catalogFailedAt = 0
@@ -186,17 +189,30 @@ export function refreshModelsDevCatalog(): void {
   void fetchCatalog()
     .then((data) => {
       if (!data || epoch !== cacheEpoch) return
+      cachedCatalogModels = null
+      loadedCatalog = data
       lookup = Promise.resolve(buildLookup(data))
     })
     .catch(() => undefined)
 }
 
-/** Starts warming the models.dev catalog early (no-op when a cache is already present). */
-export function warmModelsDevCatalog(): void {
+/**
+ * Starts warming the models.dev catalog early (no-op when a fresh cache is already present).
+ * Resolves true when a non-empty catalog was fetched and is now usable by the sync lookup.
+ */
+export function warmModelsDevCatalog(): Promise<boolean> {
   const cached = readCache()
-  if (cached && Date.now() - cached.timestamp <= CACHE_TTL) return
-  if (Date.now() - catalogFailedAt < CATALOG_RETRY) return
-  void fetchCatalog()
+  if (cached && Date.now() - cached.timestamp <= CACHE_TTL) return Promise.resolve(false)
+  if (Date.now() - catalogFailedAt < CATALOG_RETRY) return Promise.resolve(false)
+  return fetchCatalog()
+    .then((data) => {
+      if (!data) return false
+      cachedCatalogModels = null
+      loadedCatalog = data
+      lookup = Promise.resolve(buildLookup(data))
+      return Object.keys(data).length > 0
+    })
+    .catch(() => false)
 }
 
 export function normalizeModelId(id: string): string {
@@ -214,9 +230,9 @@ export function catalogProviderModelIDs(providerID: string): ReadonlySet<string>
     cachedCatalogEpoch = cacheEpoch
   }
   if (cachedCatalogModels === null) {
-    const cached = readCache()
-    if (!cached) return undefined
-    const built = buildLookup(cached.data)
+    const data = loadedCatalog ?? readCache()?.data
+    if (!data) return undefined
+    const built = buildLookup(data)
     const map = new Map<string, ReadonlySet<string>>()
     for (const [id, models] of built.providers) map.set(id, new Set(models.keys()))
     cachedCatalogModels = map
@@ -272,6 +288,7 @@ function writeCache(data: ModelsDevCatalog): void {
 function fetchCatalog(): Promise<ModelsDevCatalog | null> {
   if (catalogFetch) return catalogFetch
   const token = {}
+  const epoch = cacheEpoch
   const run = (async () => {
     try {
       const res = await fetch(MODELS_DEV_URL, {
@@ -288,6 +305,10 @@ function fetchCatalog(): Promise<ModelsDevCatalog | null> {
         catalogFailedAt = Date.now()
         return null
       }
+      // A cache clear can happen while this download is in flight; never restore that generation.
+      if (epoch !== cacheEpoch) return null
+      cachedCatalogModels = null
+      loadedCatalog = data as ModelsDevCatalog
       writeCache(data as ModelsDevCatalog)
       catalogFailedAt = 0
       return data as ModelsDevCatalog

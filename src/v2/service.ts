@@ -3959,7 +3959,14 @@ export function createService(host: Host, options: PluginOptions, runtime: Servi
     start() {
       watchConnections()
       syncAutoRefresh()
-      warmModelsDevCatalog()
+      void warmModelsDevCatalog()
+        .then((refreshed) => {
+          if (!refreshed || lifetime.signal.aborted) return
+          // A provider hidden before the catalog loaded (for example because the host catalog
+          // already had models with its ID) can become eligible now; re-fold and discover it.
+          scheduleReconcile({ reload: true })
+        })
+        .catch(() => undefined)
       scheduleReconcile({ discover: true })
     },
     /** Status after work already in flight at call time settles (does not occupy the mutation queue). */

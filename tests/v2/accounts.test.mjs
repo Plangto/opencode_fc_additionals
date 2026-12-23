@@ -4,7 +4,7 @@ import fs from "node:fs/promises"
 import path from "node:path"
 import plugin from "../../packages/v2/dist/v2/server.js"
 import { isManageResult, isStatusResult } from "../../packages/v2/dist/v2/rpc.js"
-import { clearModelsDevCache } from "../../packages/v2/dist/v2/discover.js"
+import { catalogProviderModelIDs, clearModelsDevCache, refreshModelsDevCatalog } from "../../packages/v2/dist/v2/discover.js"
 import { parseOptions } from "../../packages/v2/dist/v2/options.js"
 import {
   assertNoSecret,
@@ -15,6 +15,7 @@ import {
   stubModelsDev,
   tempDir,
   testConfigPath,
+  until,
 } from "./helpers.mjs"
 
 const KEY_ONE = "sk-test-account-one"
@@ -269,6 +270,67 @@ test("a configured provider without a models map stays eligible when the host ca
     await cleanup()
   }
 })
+
+test("a configured provider hidden before the catalog loads is rediscovered after the catalog fetch", async () => {
+  fixture.state.modelsByKey = undefined
+  fixture.state.models = ["alpha", "beta"]
+  const directory = await tempDir()
+  const configFile = testConfigPath(directory, "opencode.jsonc")
+  await fs.writeFile(
+    configFile,
+    JSON.stringify(
+      {
+        providers: {
+          sandbase: {
+            package: "@opencode/ai/providers/openai-compatible",
+            settings: { baseURL: fixture.baseURL },
+          },
+        },
+      },
+      null,
+      2,
+    ),
+  )
+  restore()
+  restore = stubModelsDev({
+    sandbase: { id: "sandbase", models: { catalogModel: { id: "catalogModel", name: "Catalog Model" } } },
+  })
+  const host = createHost({
+    directory,
+    configFromFile: true,
+    catalogProviders: { sandbase: { baseURL: fixture.baseURL, models: { catalogModel: {} } } },
+  })
+  host.options = {}
+  const cleanup = await plugin.setup(host)
+  const handlers = host.rpcs[0].handlers
+  try {
+    const sandbase = await until(async () => {
+      const status = await handlers.status({})
+      return status.providers.find((provider) => provider.id === "sandbase")
+    }, 3000, "sandbase visible after catalog fetch")
+    await until(() => sandbase.modelIDs.includes("alpha") || models(host, "sandbase")?.includes("alpha"), 3000, "sandbase discovered")
+    const latest = await handlers.status({})
+    assert.ok(latest.providers.find((provider) => provider.id === "sandbase").modelIDs.includes("alpha"))
+  } finally {
+    await cleanup()
+  }
+})
+
+test("refreshing models.dev clears the cached catalog model index", async () => {
+  const catalog = { first: { id: "first", models: { oldmodel: { id: "oldmodel", name: "Old" } } } }
+  restore()
+  restore = stubModelsDev(catalog)
+  refreshModelsDevCatalog()
+  await until(() => catalogProviderModelIDs("first")?.has("oldmodel"), 3000, "first catalog loaded")
+  catalog.second = { id: "second", models: { newmodel: { id: "newmodel", name: "New" } } }
+  refreshModelsDevCatalog()
+  await until(() => catalogProviderModelIDs("second")?.has("newmodel"), 3000, "refreshed catalog indexed")
+})
+
+function models(host, id) {
+  const record = host.records().get(id)
+  return record ? [...record.models.keys()].sort() : undefined
+}
 
 test("updateProvider edits name and baseURL, keeps models and options, and renames with accounts", async () => {
   const directory = await tempDir()
