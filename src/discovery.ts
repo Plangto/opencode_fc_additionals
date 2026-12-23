@@ -8,11 +8,9 @@ const require = createRequire(import.meta.url)
 const { version: PKG_VERSION } = require("../package.json")
 
 const MODELS_DEV_URL = "https://models.dev/api.json"
-const CACHE_DIR = path.join(
-  os.homedir() || "/tmp",
-  ".cache",
-  "opencode-fc-additionals",
-)
+const CACHE_ROOT = process.env.XDG_CACHE_HOME
+  || path.join(os.homedir() || "/tmp", ".cache")
+const CACHE_DIR = path.join(CACHE_ROOT, "opencode-fc-additionals")
 const CACHE_FILE = path.join(CACHE_DIR, "models-dev.json")
 const CACHE_TTL = 6 * 60 * 60 * 1000 // 6 hours
 
@@ -60,8 +58,14 @@ interface ModelsDevProvider {
 // across all providers in a single startup cycle. Cleared by clearModelsDevCache()
 // (e.g. via the reload-models TUI command) so the next discoverAndEnrich call
 // rebuilds it with fresh data.
-let lookupMap: Map<string, ModelsDevModel> | null = null
-let lookupPromise: Promise<Map<string, ModelsDevModel>> | null = null
+interface LookupCandidate {
+  provider: string
+  model: ModelsDevModel
+  api?: string
+}
+
+let lookupMap: Map<string, LookupCandidate[]> | null = null
+let lookupPromise: Promise<Map<string, LookupCandidate[]>> | null = null
 
 export function normalizeModelId(id: string): string {
   let normalized = id.toLowerCase()
@@ -131,21 +135,63 @@ async function fetchModelsDevCatalog(): Promise<Record<string, ModelsDevProvider
   return {}
 }
 
-function buildLookupMap(catalog: Record<string, ModelsDevProvider>): Map<string, ModelsDevModel> {
-  const map = new Map<string, ModelsDevModel>()
+function buildLookupMap(catalog: Record<string, ModelsDevProvider>): Map<string, LookupCandidate[]> {
+  const map = new Map<string, LookupCandidate[]>()
   for (const provider of Object.values(catalog)) {
     if (!provider.models) continue
     for (const model of Object.values(provider.models)) {
       const key = normalizeModelId(model.id)
-      if (!map.has(key)) {
-        map.set(key, model)
-      }
+      const list = map.get(key)
+      const entry: LookupCandidate = { provider: provider.id, model, api: provider.api }
+      if (list) list.push(entry)
+      else map.set(key, [entry])
     }
   }
   return map
 }
 
-async function getLookupMap(): Promise<Map<string, ModelsDevModel>> {
+function hostOf(value: string | undefined): string | undefined {
+  if (!value) return undefined
+  try {
+    return new URL(value).host.toLowerCase()
+  } catch {
+    return undefined
+  }
+}
+
+/** Picks the most relevant catalog entry when several providers share a model ID. */
+function resolveLookupMeta(
+  lookup: Map<string, LookupCandidate[]>,
+  rawID: string,
+  baseURL?: string,
+): ModelsDevModel | undefined {
+  const candidates = lookup.get(normalizeModelId(rawID))
+  if (!candidates || candidates.length === 0) return undefined
+  const raw = rawID.trim().toLowerCase()
+  const host = hostOf(baseURL)
+  const rawHasColon = raw.includes(":")
+  const score = (candidate: LookupCandidate): number => {
+    let value = 0
+    if (host && hostOf(candidate.api) === host) value += 1000
+    if (candidate.model.id.toLowerCase() === raw) value += 100
+    if (candidate.model.id.includes(":") === rawHasColon) value += 10
+    const vendor = raw.includes("/") ? raw.slice(0, raw.indexOf("/")) : undefined
+    if (vendor && candidate.provider.toLowerCase() === vendor) value += 5
+    return value
+  }
+  let best = candidates[0]
+  let bestScore = score(best)
+  for (const candidate of candidates.slice(1)) {
+    const candidateScore = score(candidate)
+    if (candidateScore > bestScore) {
+      best = candidate
+      bestScore = candidateScore
+    }
+  }
+  return best.model
+}
+
+async function getLookupMap(): Promise<Map<string, LookupCandidate[]>> {
   if (lookupMap) return lookupMap
   if (!lookupPromise) {
     lookupPromise = fetchModelsDevCatalog().then(catalog => {
@@ -334,8 +380,7 @@ export async function discoverAndEnrich(
 
   for (const item of rawModels) {
     const id = sanitizeModelId(item.id)
-    const key = normalizeModelId(id)
-    const meta = lookup.get(key)
+    const meta = resolveLookupMeta(lookup, id, baseURL)
     const caps = parseEndpointCapabilities(item)
 
     const epContext = endpointContextWindow(item)
@@ -415,7 +460,7 @@ export async function enrichManualModel(
     return { id, error: `Invalid model ID '${rawID}'. Use letters, digits and - _ / : . only.` }
   }
   const lookup = await getLookupMap()
-  const meta = lookup.get(normalizeModelId(id))
+  const meta = resolveLookupMeta(lookup, id)
   const model: EnrichedModel = {
     name: meta?.name ?? id,
     limit: {
