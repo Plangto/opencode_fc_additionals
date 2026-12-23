@@ -5,6 +5,16 @@ All notable changes to `@plangto/opencode_fc_additionals_v2` are documented here
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [1.7.39] - 2026-12-23
+
+### Added
+- **Subagents auto-compact:** a shared threshold and queue option for subagent sessions (detected by `parentID`), stored under `subagentAutoCompact`, with `subagentTokens`/`subagentQueue` on `setSessionAutoCompact` and `subagentAutoCompactAt`/`subagentAutoCompactQueue` from `getSessionContext`. Turning it off cancels queued subagent compaction.
+
+### Changed
+- **Auto-compact dropdown:** the Desktop GUI composer control now opens an inline dropdown (not a full modal) with current session and subagents threshold fields and queue switches. `/session-context` now asks for both current session and subagents settings.
+- **Concurrent refresh queue:** refresh tasks run up to 3 providers at once and queue extra refreshes, including startup discovery and auto refresh, instead of one global lock.
+- **Faster startup:** session setting storage scans no longer block plugin registration and run in parallel; repeated models.dev cache reads reuse the parsed result.
+
 ## [1.7.38] - 2026-12-23
 
 ### Changed

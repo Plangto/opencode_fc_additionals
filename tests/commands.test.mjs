@@ -78,6 +78,47 @@ test("reloadAllProviders includes providers with baseURL even without dynamic fl
   }
 })
 
+test("reloadAllProviders runs at most three provider refreshes at once and queues the rest", async () => {
+  const endpoints = ["a", "b", "c", "d", "e"]
+  const releases = []
+  const started = []
+  let active = 0
+  let peak = 0
+  globalThis.fetch = async (url) => {
+    const value = String(url)
+    if (value === "https://models.dev/api.json") {
+      return new Response(JSON.stringify({}), { status: 200 })
+    }
+    const match = /^https:\/\/([a-e])\.test\/v1\/models$/.exec(value)
+    if (!match) throw new Error(`Unexpected fetch: ${value}`)
+    const id = match[1]
+    started.push(id)
+    active++
+    peak = Math.max(peak, active)
+    await new Promise((resolve) => releases.push(resolve))
+    active--
+    return new Response(JSON.stringify({ data: [{ id: `${id}-model` }] }), { status: 200 })
+  }
+  try {
+    const providers = Object.fromEntries(endpoints.map((id) => [id, { options: { baseURL: `https://${id}.test/v1` } }]))
+    const pending = reloadAllProviders(providers)
+    await new Promise((resolve) => setTimeout(resolve, 20))
+    assert.equal(active, 3, "only three providers start at once")
+    assert.deepEqual(started.slice(0, 3).sort(), ["a", "b", "c"])
+    while (releases.length > 0 || started.length < endpoints.length) {
+      const release = releases.shift()
+      if (release) release()
+      await new Promise((resolve) => setTimeout(resolve, 10))
+    }
+    const result = await pending
+    assert.equal(peak, 3, "peak concurrency is three")
+    assert.equal(result.failures, 0)
+    assert.equal(result.updatedProviderIds.length, endpoints.length)
+  } finally {
+    globalThis.fetch = originalFetch
+  }
+})
+
 test("validateEditProviderParams accepts valid edits and rejects bad IDs, URLs and empty changes", () => {
   assert.strictEqual(
     validateEditProviderParams({

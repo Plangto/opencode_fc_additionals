@@ -2,7 +2,7 @@
 import { tool } from "@opencode-ai/plugin"
 import { discoverAndEnrich } from "./discovery.js"
 import { sanitizeErrorMessage, sanitizeUrl } from "./security.js"
-import { reloadAllProviders, addProvider, validateAddProviderParams, validateEditProviderParams, persistProviderApiKey } from "./commands.js"
+import { REFRESH_WORKERS, reloadAllProviders, runWithConcurrency, addProvider, validateAddProviderParams, validateEditProviderParams, persistProviderApiKey } from "./commands.js"
 import {
   persistProvidersToLocalConfig,
   removeProviderFromLocalConfig,
@@ -66,9 +66,8 @@ export const server: Plugin = async ({ client }) => {
     config: async (cfg: OpenCodeConfig) => {
       if (!cfg.provider) return
 
-      for (const [providerId, providerConfig] of Object.entries(cfg.provider)) {
-        if (!shouldDiscover(providerConfig)) continue
-
+      const discoverable = Object.entries(cfg.provider).filter(([, providerConfig]) => shouldDiscover(providerConfig))
+      await runWithConcurrency(discoverable, REFRESH_WORKERS, async ([providerId, providerConfig]) => {
         const baseURL = providerConfig.options!.baseURL!
         const apiKey = getApiKey(providerConfig, providerId)
 
@@ -94,7 +93,7 @@ export const server: Plugin = async ({ client }) => {
                 service: id,
               },
             })
-            continue
+            return
           }
 
           // Merge with existing config models instead of replacing them: manually added
@@ -125,7 +124,7 @@ export const server: Plugin = async ({ client }) => {
             },
           })
         }
-      }
+      })
     },
 
     tool: {

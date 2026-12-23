@@ -1013,6 +1013,42 @@ test("refresh via RPC targets a single provider and reports ineligible IDs", asy
   }
 })
 
+test("concurrent refreshes run three providers at once and queue the extra refresh", async () => {
+  const ids = ["p1", "p2", "p3", "p4"]
+  const { host } = await boot({
+    configProviders: Object.fromEntries(ids.map((id) => [id, { settings: { baseURL: fixture.baseURL } }])),
+  })
+  const released = new Set()
+  try {
+    fixture.state.hold = true
+    const baseline = fixture.state.seenAuth.length
+    const release = (index) => {
+      if (released.has(index)) return
+      released.add(index)
+      fixture.state.held[index]()
+    }
+    const pending = ids.map((providerID) => rpc(host).refresh({ providerID }))
+    await until(() => (fixture.state.held?.length ?? 0) === 3, 2000, "three refreshes in flight")
+    assert.equal(fixture.state.seenAuth.length - baseline, 3, "only three provider requests start at once")
+    release(0)
+    await until(() => (fixture.state.held?.length ?? 0) === 4, 2000, "queued refresh starts")
+    assert.equal(fixture.state.seenAuth.length - baseline, 4)
+    release(1)
+    release(2)
+    release(3)
+    const results = await Promise.all(pending)
+    for (const [index, result] of results.entries()) {
+      assert.equal(result.failures, 0, result.errors.join("\n"))
+      assert.deepEqual(result.updatedProviderIds, [ids[index]])
+    }
+  } finally {
+    fixture.state.hold = false
+    for (const [index, close] of (fixture.state.held ?? []).entries()) {
+      if (!released.has(index)) close()
+    }
+  }
+})
+
 test("discovery authenticates exactly like 2.0.21 execution: active connection (newest stored, then env), then settings.apiKey", async () => {
   const cases = [
     { name: "settings + stored", settings: "sk-test-settings", env: undefined, stored: "sk-test-stored", expect: "sk-test-stored" },

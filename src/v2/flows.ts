@@ -788,7 +788,7 @@ export async function runSessionContext(ctx: Context, sessionID?: string): Promi
       ? `${formatTokens(current.autoCompactAt)} tokens${current.autoCompactQueue === true ? " (queued)" : ""}`
       : "off"
   const autoRaw = await ctx.ui.dialog.prompt({
-    title: "Session auto-compact threshold",
+    title: "Current session auto-compact threshold",
     description: `Current: ${autoCurrent}. Leave empty to turn off.`,
     placeholder: "e.g. 100000 or 180k",
     ...(current.autoCompactAt !== undefined ? { value: String(current.autoCompactAt) } : {}),
@@ -814,7 +814,7 @@ export async function runSessionContext(ctx: Context, sessionID?: string): Promi
   let queue = false
   if (autoCompactAt > 0) {
     const queuePick = await ctx.ui.dialog.select<"direct" | "queue">({
-      title: "Session auto-compact delivery",
+      title: "Current session auto-compact delivery",
       options: [
         { title: "Send without queue", value: "direct", description: "Compact right away when the threshold is reached (default)" },
         { title: "Queue", value: "queue", description: "Queue compaction behind the current turn" },
@@ -826,11 +826,56 @@ export async function runSessionContext(ctx: Context, sessionID?: string): Promi
     }
     queue = queuePick === "queue"
   }
+  const subagentCurrent =
+    current.subagentAutoCompactAt !== undefined
+      ? `${formatTokens(current.subagentAutoCompactAt)} tokens${current.subagentAutoCompactQueue === true ? " (queued)" : ""}`
+      : "off"
+  const subagentRaw = await ctx.ui.dialog.prompt({
+    title: "Subagents auto-compact threshold",
+    description: `Current: ${subagentCurrent}. Leave empty to turn off.`,
+    placeholder: "e.g. 100000 or 180k",
+    ...(current.subagentAutoCompactAt !== undefined ? { value: String(current.subagentAutoCompactAt) } : {}),
+  })
+  if (subagentRaw === undefined) {
+    ctx.ui.toast.show({ message: "Session settings unchanged.", variant: "info" })
+    return false
+  }
+  const subagentTrimmed = subagentRaw.trim()
+  let subagentTokens = 0
+  if (subagentTrimmed !== "" && subagentTrimmed !== "0") {
+    const parsed = parseTokenCount(subagentTrimmed)
+    if (parsed === null || parsed === undefined || parsed < SESSION_CONTEXT_MIN) {
+      ctx.ui.toast.show({
+        message: `Invalid subagents auto-compact threshold. Enter a whole number of at least ${SESSION_CONTEXT_MIN} tokens (e.g. 100000 or 100k), or 0 to turn it off.`,
+        variant: "error",
+        duration: 6000,
+      })
+      return false
+    }
+    subagentTokens = parsed
+  }
+  let subagentQueue = false
+  if (subagentTokens > 0) {
+    const queuePick = await ctx.ui.dialog.select<"direct" | "queue">({
+      title: "Subagents auto-compact delivery",
+      options: [
+        { title: "Send without queue", value: "direct", description: "Compact subagents right away (default)" },
+        { title: "Queue", value: "queue", description: "Queue subagent compaction behind the active turn" },
+      ],
+    })
+    if (queuePick === undefined) {
+      ctx.ui.toast.show({ message: "Session settings unchanged.", variant: "info" })
+      return false
+    }
+    subagentQueue = queuePick === "queue"
+  }
   try {
     const auto = await client.setSessionAutoCompact({
       sessionID: sid,
       tokens: autoCompactAt,
       ...(autoCompactAt > 0 ? { queue } : {}),
+      subagentTokens,
+      ...(subagentTokens > 0 ? { subagentQueue } : {}),
     })
     if (auto.ok) {
       ctx.ui.toast.show({ message: auto.message, variant: "success", duration: 6000 })

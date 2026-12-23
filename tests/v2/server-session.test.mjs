@@ -386,6 +386,68 @@ test("session auto-compact queue option persists and hooks always read fresh tra
   }
 })
 
+test("subagents auto-compact applies to sessions with a parentID, persists globally, and turning it off cancels queued compaction", async () => {
+  const { host, cleanup } = await boot({ configProviders: { proxy: { settings: { baseURL: fixture.baseURL } } } })
+  try {
+    const handlers = rpc(host)
+    const methods = DynamicProvidersRpc.methods
+    host.session.current = { providerID: "proxy", id: "fixture-a" }
+    const set = await handlers.setSessionAutoCompact({ sessionID: "ses_parent", tokens: 0, subagentTokens: 50000, subagentQueue: true })
+    assert.equal(set.ok, true, set.message)
+    assert.equal("autoCompactAt" in set, false)
+    assert.equal(set.subagentAutoCompactAt, 50000)
+    assert.equal(set.subagentAutoCompactQueue, true)
+    assert.deepEqual(jsonSchemaErrors(methods.setSessionAutoCompact.output, set), [])
+    assert.deepEqual(host.pluginStorage.get("subagentAutoCompact"), { tokens: 50000, queue: true })
+    let info = await handlers.getSessionContext({ sessionID: "ses_parent" })
+    assert.equal(info.subagentAutoCompactAt, 50000)
+    assert.equal(info.subagentAutoCompactQueue, true)
+    assert.deepEqual(jsonSchemaErrors(methods.getSessionContext.output, info), [])
+
+    // A main session has no per-session setting and is not compacted by the subagent setting.
+    host.emit({ type: "session.step.ended", data: { sessionID: "ses_plain", tokens: { input: 60000 } } })
+    await settle()
+    assert.equal(host.session.compactCalls.length, 0)
+
+    // A session with a parentID is a subagent run and uses the shared subagent setting.
+    host.session.parentID = "ses_parent"
+    host.emit({ type: "session.step.ended", data: { sessionID: "ses_sub", tokens: { input: 60000 } } })
+    await until(() => host.session.compactCalls.length === 1, 2000, "subagent compaction")
+    assert.deepEqual(host.session.compactCalls[0], { sessionID: "ses_sub", delivery: "queue" })
+
+    // Turning subagents off removes the stored setting and cancels a still-queued compaction.
+    const off = await handlers.setSessionAutoCompact({ sessionID: "ses_parent", tokens: 0, subagentTokens: 0 })
+    assert.equal(off.ok, true, off.message)
+    assert.equal("subagentAutoCompactAt" in off, false)
+    assert.deepEqual(host.session.inboxCancelCalls, [{ sessionID: "ses_sub", inboxID: "inbox_compact_1" }])
+    assert.equal(host.pluginStorage.has("subagentAutoCompact"), false)
+    info = await handlers.getSessionContext({ sessionID: "ses_parent" })
+    assert.equal(info.subagentAutoCompactAt, undefined)
+    assert.equal(info.subagentAutoCompactQueue, undefined)
+
+    assert.equal((await handlers.setSessionAutoCompact({ sessionID: "ses_parent", tokens: 0, subagentTokens: 500 })).ok, false)
+    assert.equal((await handlers.setSessionAutoCompact({ sessionID: "ses_parent", tokens: 0, subagentTokens: 50000, subagentQueue: "yes" })).ok, false)
+  } finally {
+    await cleanup()
+  }
+})
+
+test("subagents auto-compact setting loads from plugin storage on startup", async () => {
+  const { host, cleanup } = await boot({ configProviders: { proxy: { settings: { baseURL: fixture.baseURL } } } })
+  try {
+    host.session.current = { providerID: "proxy", id: "fixture-a" }
+    host.pluginStorage.set("subagentAutoCompact", { tokens: 40000, queue: true })
+    const fresh = await plugin.setup(host)
+    await settle()
+    const info = await host.rpcs.at(-1).handlers.getSessionContext({ sessionID: "ses_parent" })
+    assert.equal(info.subagentAutoCompactAt, 40000)
+    assert.equal(info.subagentAutoCompactQueue, true)
+    await fresh()
+  } finally {
+    await cleanup()
+  }
+})
+
 test("setSessionThinking applies the native session variant per chat, persists per session and never writes the global model default", async () => {
   const directory = await tempDir()
   const configPath = configFile(directory)

@@ -1,6 +1,6 @@
 import { test } from "node:test"
 import assert from "node:assert"
-import { fetchEndpointModels, normalizeModelId } from "../dist/discovery.js"
+import { clearModelsDevCache, discoverAndEnrich, fetchEndpointModels, normalizeModelId } from "../dist/discovery.js"
 
 test("normalizeModelId strips models/ prefix and org prefixes", () => {
   assert.strictEqual(normalizeModelId("gpt-4o"), "gpt-4o")
@@ -46,6 +46,67 @@ test("fetchEndpointModels keeps authority-looking base paths on the base origin"
     const url = await requestFor(base)
     assert.strictEqual(new URL(url).origin, new URL(base).origin, `request origin for ${base}`)
     assert.strictEqual(url, expected)
+  }
+})
+
+test("V1 discovery names prefer endpoint name and display_name, then raw ID, never models.dev name", async () => {
+  clearModelsDevCache()
+  const savedFetch = globalThis.fetch
+  const catalogModel = (id) => ({
+    id,
+    name: `Catalog ${id}`,
+    release_date: "2025-01-01",
+    attachment: false,
+    reasoning: false,
+    temperature: false,
+    tool_call: true,
+    cost: { input: 1, output: 2 },
+    limit: { context: 64000, output: 4096 },
+  })
+  globalThis.fetch = async (input) => {
+    const url = String(input instanceof Request ? input.url : input)
+    if (url === "https://models.dev/api.json") {
+      return new Response(
+        JSON.stringify({
+          vendor: {
+            id: "vendor",
+            api: "https://endpoint.test/v1",
+            models: {
+              "name-model": catalogModel("name-model"),
+              "display-model": catalogModel("display-model"),
+              "raw-model": catalogModel("raw-model"),
+              "same-name-model": catalogModel("same-name-model"),
+            },
+          },
+        }),
+        { status: 200 },
+      )
+    }
+    if (url === "https://endpoint.test/v1/models") {
+      return new Response(
+        JSON.stringify({
+          data: [
+            { id: "name-model", name: "Endpoint Name" },
+            { id: "display-model", display_name: "Endpoint Display" },
+            { id: "raw-model" },
+            { id: "same-name-model", name: "same-name-model" },
+          ],
+        }),
+        { status: 200 },
+      )
+    }
+    throw new Error(`Unexpected fetch: ${url}`)
+  }
+  try {
+    const result = await discoverAndEnrich("https://endpoint.test/v1", undefined, "name")
+    assert.equal(result["name-model"].name, "Endpoint Name")
+    assert.equal(result["display-model"].name, "Endpoint Display")
+    assert.equal(result["raw-model"].name, "raw-model")
+    assert.equal(result["same-name-model"].name, "same-name-model")
+    assert.equal(result["raw-model"].limit.context, 64000, "models.dev still enriches metadata")
+  } finally {
+    globalThis.fetch = savedFetch
+    clearModelsDevCache()
   }
 })
 

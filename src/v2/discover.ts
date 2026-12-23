@@ -160,12 +160,16 @@ let cacheEpoch = 0
 let cachedCatalogModels: Map<string, ReadonlySet<string>> | null = null
 let cachedCatalogEpoch = -1
 let loadedCatalog: ModelsDevCatalog | null = null
+let diskCache: { readonly epoch: number; readonly signature: string; readonly value: { timestamp: number; data: ModelsDevCatalog } | null } | null = null
+let hasDiskCacheEntries = false
 
 export function clearModelsDevCache(): void {
   cacheEpoch++
   lookup = null
   loadedCatalog = null
   cachedCatalogModels = null
+  diskCache = null
+  hasDiskCacheEntries = false
   catalogFetch = null
   catalogFetchToken = undefined
   catalogFailedAt = 0
@@ -245,11 +249,29 @@ export function sanitizeModelId(id: string): string {
 }
 
 function readCache(): { timestamp: number; data: ModelsDevCatalog } | null {
+  const files = cacheFiles()
+  const signature = files
+    .map((file) => {
+      try {
+        const stat = fs.statSync(file)
+        return `${file}:${stat.mtimeMs}:${stat.size}`
+      } catch {
+        return `${file}:none`
+      }
+    })
+    .join("|")
+  if (diskCache && diskCache.epoch === cacheEpoch && diskCache.signature === signature) return diskCache.value
+  // Most startups have no cache yet: skip parsing work when no file exists.
+  if (!hasDiskCacheEntries && signature.endsWith(":none") && files.every((file) => signature.includes(`${file}:none`))) {
+    diskCache = { epoch: cacheEpoch, signature, value: null }
+    return null
+  }
   let best: { timestamp: number; data: ModelsDevCatalog } | null = null
-  for (const file of cacheFiles()) {
+  for (const file of files) {
     try {
       const parsed = JSON.parse(fs.readFileSync(file, "utf8")) as { timestamp?: unknown; data?: unknown }
       if (!parsed || typeof parsed !== "object" || !parsed.data || typeof parsed.data !== "object" || Array.isArray(parsed.data)) continue
+      hasDiskCacheEntries = true
       const timestamp = typeof parsed.timestamp === "number" ? parsed.timestamp : 0
       // Prefer the newest usable catalog; the legacy cache is only a fallback.
       if (!best || timestamp > best.timestamp) best = { timestamp, data: parsed.data as ModelsDevCatalog }
@@ -257,6 +279,7 @@ function readCache(): { timestamp: number; data: ModelsDevCatalog } | null {
       // missing or corrupt cache
     }
   }
+  diskCache = { epoch: cacheEpoch, signature, value: best }
   return best
 }
 

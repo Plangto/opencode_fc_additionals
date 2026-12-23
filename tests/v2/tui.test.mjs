@@ -899,10 +899,10 @@ test("Settings+ flow rejects out-of-range timeouts without calling setRequestTim
   assert.equal(env.toasts.at(-1).variant, "error")
 })
 
-test("session context flow asks for the auto-compact threshold and queue mode (no context limit prompt)", async () => {
+test("session context flow asks for current session and subagents auto-compact thresholds and queue modes", async () => {
   const env = createContext({
-    prompts: ["100000"],
-    selects: ["direct"],
+    prompts: ["100000", "120k"],
+    selects: ["direct", "queue"],
     responses: {
       getSessionContext: {
         sessionID: "ses_1",
@@ -911,14 +911,18 @@ test("session context flow asks for the auto-compact threshold and queue mode (n
         defaultContext: 128000,
         autoCompactAt: 50000,
         autoCompactQueue: false,
+        subagentAutoCompactAt: 60000,
+        subagentAutoCompactQueue: false,
         usedTokens: 12000,
       },
       setSessionAutoCompact: {
         ok: true,
-        message: "Session auto-compact set at 100k tokens.",
+        message: "Session auto-compact set at 100k tokens. Subagents auto-compact set at 120k tokens (queued).",
         sessionID: "ses_1",
         autoCompactAt: 100000,
         autoCompactQueue: false,
+        subagentAutoCompactAt: 120000,
+        subagentAutoCompactQueue: true,
       },
     },
   })
@@ -926,34 +930,65 @@ test("session context flow asks for the auto-compact threshold and queue mode (n
   assert.equal(ok, true)
   const rpcCalls = env.calls.filter((c) => c.type === "rpc")
   assert.deepEqual(rpcCalls.map((c) => c.name), ["getSessionContext", "setSessionAutoCompact"])
-  assert.deepEqual(rpcCalls[1].input, { sessionID: "ses_1", tokens: 100000, queue: false })
-  const select = env.calls.find((c) => c.type === "select")
-  assert.deepEqual(select.values, ["direct", "queue"], "queue is offered off (direct) first by default")
+  assert.deepEqual(rpcCalls[1].input, {
+    sessionID: "ses_1",
+    tokens: 100000,
+    queue: false,
+    subagentTokens: 120000,
+    subagentQueue: true,
+  })
+  const selects = env.calls.filter((c) => c.type === "select")
+  assert.deepEqual(selects[0].values, ["direct", "queue"], "queue is offered off (direct) first by default")
+  assert.deepEqual(selects[1].values, ["direct", "queue"], "subagents queue is offered off (direct) first by default")
+  const prompts = env.calls.filter((c) => c.type === "prompt")
+  assert.equal(prompts.length, 2)
+  assert.match(prompts[0].title, /Current session auto-compact/)
+  assert.match(prompts[1].title, /Subagents auto-compact/)
   assert.equal(env.toasts.at(-1).variant, "success")
 })
 
-test("session context flow sends queue mode when selected and skips the queue prompt when turning off", async () => {
+test("session context flow sends queue modes when selected and skips queue prompts when turning off", async () => {
   const queueEnv = createContext({
-    prompts: ["120k"],
-    selects: ["queue"],
+    prompts: ["120k", "80k"],
+    selects: ["queue", "queue"],
     responses: {
       getSessionContext: { sessionID: "ses_2" },
-      setSessionAutoCompact: { ok: true, message: "Session auto-compact set at 120k tokens (queued).", sessionID: "ses_2", autoCompactAt: 120000, autoCompactQueue: true },
+      setSessionAutoCompact: {
+        ok: true,
+        message: "Session auto-compact set at 120k tokens (queued). Subagents auto-compact set at 80k tokens (queued).",
+        sessionID: "ses_2",
+        autoCompactAt: 120000,
+        autoCompactQueue: true,
+        subagentAutoCompactAt: 80000,
+        subagentAutoCompactQueue: true,
+      },
     },
   })
   assert.equal(await runSessionContext(queueEnv.ctx, "ses_2"), true)
   const queueCall = queueEnv.calls.filter((c) => c.type === "rpc")[1]
-  assert.deepEqual(queueCall.input, { sessionID: "ses_2", tokens: 120000, queue: true })
+  assert.deepEqual(queueCall.input, {
+    sessionID: "ses_2",
+    tokens: 120000,
+    queue: true,
+    subagentTokens: 80000,
+    subagentQueue: true,
+  })
 
   const offEnv = createContext({
-    prompts: [""],
+    prompts: ["", ""],
     responses: {
-      getSessionContext: { sessionID: "ses_3", autoCompactAt: 120000, autoCompactQueue: true },
-      setSessionAutoCompact: { ok: true, message: "Session auto-compact turned off.", sessionID: "ses_3" },
+      getSessionContext: {
+        sessionID: "ses_3",
+        autoCompactAt: 120000,
+        autoCompactQueue: true,
+        subagentAutoCompactAt: 80000,
+        subagentAutoCompactQueue: true,
+      },
+      setSessionAutoCompact: { ok: true, message: "Session auto-compact turned off. Subagents auto-compact turned off.", sessionID: "ses_3" },
     },
   })
   assert.equal(await runSessionContext(offEnv.ctx, "ses_3"), true)
   assert.equal(offEnv.calls.some((c) => c.type === "select"), false, "turning off does not ask for a queue mode")
   const offCall = offEnv.calls.filter((c) => c.type === "rpc")[1]
-  assert.deepEqual(offCall.input, { sessionID: "ses_3", tokens: 0 })
+  assert.deepEqual(offCall.input, { sessionID: "ses_3", tokens: 0, subagentTokens: 0 })
 })

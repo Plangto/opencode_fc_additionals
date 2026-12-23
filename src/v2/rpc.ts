@@ -270,6 +270,10 @@ const sessionContextInfoSchema = {
     autoCompactAt: { type: "integer", minimum: 1000, maximum: 100000000 },
     /** True when auto-compaction is queued behind the current turn; false/absent sends it without queue. */
     autoCompactQueue: { type: "boolean" },
+    /** Shared auto-compact token threshold for subagent sessions. */
+    subagentAutoCompactAt: { type: "integer", minimum: 1000, maximum: 100000000 },
+    /** True when subagent auto-compaction is queued behind the active turn. */
+    subagentAutoCompactQueue: { type: "boolean" },
     /** Latest measured context size for this session, when known. */
     usedTokens: { type: "integer", minimum: 0, maximum: 100000000 },
     /** Per-model thinking choices stored for this session only. */
@@ -324,6 +328,8 @@ const setSessionAutoCompactOutput = {
     sessionID: { type: "string" },
     autoCompactAt: { type: "integer", minimum: 1000, maximum: 100000000 },
     autoCompactQueue: { type: "boolean" },
+    subagentAutoCompactAt: { type: "integer", minimum: 1000, maximum: 100000000 },
+    subagentAutoCompactQueue: { type: "boolean" },
   },
   required: ["ok", "message"],
   additionalProperties: false,
@@ -470,6 +476,10 @@ export const DynamicProvidersRpc = {
           tokens: { type: "integer", minimum: 0, maximum: 100000000 },
           /** Queue the compaction behind the current turn (default false: send without queue). */
           queue: { type: "boolean" },
+          /** Shared auto-compact threshold for subagent sessions; 0 turns it off. */
+          subagentTokens: { type: "integer", minimum: 0, maximum: 100000000 },
+          /** Queue subagent compaction behind the active turn (default false). */
+          subagentQueue: { type: "boolean" },
         },
         required: ["sessionID", "tokens"],
         additionalProperties: false,
@@ -756,6 +766,8 @@ export type SessionContextInfo = {
   readonly defaultContext?: number
   readonly autoCompactAt?: number
   readonly autoCompactQueue?: boolean
+  readonly subagentAutoCompactAt?: number
+  readonly subagentAutoCompactQueue?: boolean
   readonly usedTokens?: number
   readonly thinkingPreferences?: readonly SessionThinkingEntry[]
 }
@@ -796,6 +808,10 @@ export type SetSessionAutoCompactInput = {
   readonly tokens: number
   /** Queue the compaction behind the current turn (default false: send without queue). */
   readonly queue?: boolean
+  /** Shared auto-compact threshold for subagent sessions; 0 turns it off. */
+  readonly subagentTokens?: number
+  /** Queue subagent compaction behind the active turn (default false). */
+  readonly subagentQueue?: boolean
 }
 
 export type SetSessionAutoCompactResult =
@@ -805,6 +821,8 @@ export type SetSessionAutoCompactResult =
       readonly sessionID: string
       readonly autoCompactAt?: number
       readonly autoCompactQueue?: boolean
+      readonly subagentAutoCompactAt?: number
+      readonly subagentAutoCompactQueue?: boolean
     }
   | {
       readonly ok: false
@@ -1204,6 +1222,8 @@ export function isSessionContextInfo(value: unknown): value is SessionContextInf
     optional(value.defaultContext, (v) => typeof v === "number" && Number.isInteger(v) && v >= 1) &&
     optional(value.autoCompactAt, (v) => typeof v === "number" && Number.isInteger(v) && v >= 1000) &&
     optional(value.autoCompactQueue, (v) => typeof v === "boolean") &&
+    optional(value.subagentAutoCompactAt, (v) => typeof v === "number" && Number.isInteger(v) && v >= 1000) &&
+    optional(value.subagentAutoCompactQueue, (v) => typeof v === "boolean") &&
     optional(value.usedTokens, (v) => isCount(v)) &&
     optional(
       value.thinkingPreferences,
@@ -1243,7 +1263,9 @@ export function isSetSessionAutoCompactResult(value: unknown): value is SetSessi
     return (
       typeof value.sessionID === "string" &&
       optional(value.autoCompactAt, (v) => typeof v === "number" && Number.isInteger(v) && v >= 1000) &&
-      optional(value.autoCompactQueue, (v) => typeof v === "boolean")
+      optional(value.autoCompactQueue, (v) => typeof v === "boolean") &&
+      optional(value.subagentAutoCompactAt, (v) => typeof v === "number" && Number.isInteger(v) && v >= 1000) &&
+      optional(value.subagentAutoCompactQueue, (v) => typeof v === "boolean")
     )
   }
   return (

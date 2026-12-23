@@ -2,6 +2,29 @@ import { discoverAndEnrich, clearModelsDevCache, type DisplayStyle } from "./dis
 import { isValidUrl, sanitizeErrorMessage } from "./security.js"
 import { getApiKey, type ProviderConfig } from "./types.js"
 
+export const REFRESH_WORKERS = 3
+
+/** Runs `worker` over `items` with at most `limit` tasks in flight; others wait in order. */
+export async function runWithConcurrency<T, R>(
+  items: readonly T[],
+  limit: number,
+  worker: (item: T, index: number) => Promise<R>,
+): Promise<R[]> {
+  const results = new Array<R>(items.length)
+  let next = 0
+  const size = Math.max(1, Math.min(limit, items.length))
+  await Promise.all(
+    Array.from({ length: size }, async () => {
+      for (;;) {
+        const index = next++
+        if (index >= items.length) return
+        results[index] = await worker(items[index], index)
+      }
+    }),
+  )
+  return results
+}
+
 export interface ReloadResult {
   totalModels: number
   failures: number
@@ -81,18 +104,20 @@ export async function reloadAllProviders(
 
   clearModelsDevCache()
 
-  const outcomes = await Promise.allSettled(
-    dynamicProviders.map(([id, cfg]) => reloadOneProvider(id, cfg)),
-  )
+  const outcomes = await runWithConcurrency(dynamicProviders, REFRESH_WORKERS, async ([id, cfg]) => {
+    try {
+      return await reloadOneProvider(id, cfg)
+    } catch (error) {
+      return {
+        providerId: id,
+        models: null,
+        error: `Unexpected error: ${sanitizeErrorMessage(error)}`,
+      } satisfies ProviderReloadOutcome
+    }
+  })
 
   for (const outcome of outcomes) {
-    if (outcome.status === "rejected") {
-      result.failures++
-      result.errors.push(`Unexpected error: ${sanitizeErrorMessage(outcome.reason)}`)
-      continue
-    }
-
-    const { providerId, models, warning, error } = outcome.value
+    const { providerId, models, warning, error } = outcome
 
     if (error) {
       result.failures++

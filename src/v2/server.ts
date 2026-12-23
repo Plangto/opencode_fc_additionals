@@ -207,7 +207,19 @@ export function parseSetSessionAutoCompactInput(
     return "Invalid input: tokens must be an integer between 0 and 100000000."
   }
   if (raw.queue !== undefined && typeof raw.queue !== "boolean") return "Invalid input: queue must be a boolean."
-  return { sessionID, tokens: raw.tokens, ...(typeof raw.queue === "boolean" ? { queue: raw.queue } : {}) }
+  if (raw.subagentTokens !== undefined) {
+    if (typeof raw.subagentTokens !== "number" || !Number.isInteger(raw.subagentTokens) || raw.subagentTokens < 0 || raw.subagentTokens > 100_000_000) {
+      return "Invalid input: subagentTokens must be an integer between 0 and 100000000."
+    }
+  }
+  if (raw.subagentQueue !== undefined && typeof raw.subagentQueue !== "boolean") return "Invalid input: subagentQueue must be a boolean."
+  return {
+    sessionID,
+    tokens: raw.tokens,
+    ...(typeof raw.queue === "boolean" ? { queue: raw.queue } : {}),
+    ...(typeof raw.subagentTokens === "number" ? { subagentTokens: raw.subagentTokens } : {}),
+    ...(typeof raw.subagentQueue === "boolean" ? { subagentQueue: raw.subagentQueue } : {}),
+  }
 }
 
 export function parseSetRequestTimeoutInput(raw: unknown): { readonly seconds: number } | string {
@@ -254,7 +266,8 @@ export function formatRefresh(result: RefreshResult): string {
 
 const setup: Plugin.Plugin["setup"] = async (ctx) => {
   const service = createService(ctx, parseOptions(ctx.options))
-  await service.init()
+  // Session settings load in the background so plugin registration and the first fold never wait.
+  void service.init().catch(() => undefined)
 
   // Keep an active per-session context override when a TUI prompt re-sends the base model.
   try {

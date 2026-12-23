@@ -139,7 +139,7 @@ export function rpcApi(ctx: Context) {
       if (!isSetSessionContextResult(result)) throw new UnexpectedResult()
       return result
     },
-    setSessionAutoCompact: async (input: { sessionID: string; tokens: number; queue?: boolean }): Promise<SetSessionAutoCompactResult> => {
+    setSessionAutoCompact: async (input: { sessionID: string; tokens: number; queue?: boolean; subagentTokens?: number; subagentQueue?: boolean }): Promise<SetSessionAutoCompactResult> => {
       const result: unknown = await client.setSessionAutoCompact(input, options)
       if (!isSetSessionAutoCompactResult(result)) throw new UnexpectedResult()
       return result

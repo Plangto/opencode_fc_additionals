@@ -51,6 +51,34 @@ const ACCOUNT_CACHE_TTL = 3_000
 /** Auto refresh interval for opted-in providers (5 hours). */
 export const AUTO_REFRESH_INTERVAL_MS = 5 * 60 * 60 * 1000
 
+/** Refresh buttons and startup discovery run up to this many providers at once; others queue. */
+export const REFRESH_WORKERS = 3
+
+/** Plugin storage key for the shared subagent auto-compact threshold. */
+const SUBAGENT_AUTO_COMPACT_KEY = "subagentAutoCompact"
+
+interface AutoCompactSetting {
+  readonly tokens: number
+  readonly queue: boolean
+}
+
+/** Runs `worker` over `items` with at most `limit` tasks in flight, keeping result order. */
+async function mapWithConcurrency<T, R>(items: readonly T[], limit: number, worker: (item: T) => Promise<R>): Promise<R[]> {
+  const results = new Array<R>(items.length)
+  let next = 0
+  const size = Math.max(1, Math.min(limit, items.length))
+  await Promise.all(
+    Array.from({ length: size }, async () => {
+      for (;;) {
+        const index = next++
+        if (index >= items.length) return
+        results[index] = await worker(items[index])
+      }
+    }),
+  )
+  return results
+}
+
 /** Test/runtime seam: the auto refresh interval is injectable so tests need not wait hours. */
 export interface ServiceRuntime {
   readonly autoRefreshMs?: number
@@ -306,7 +334,12 @@ export function createService(host: Host, options: PluginOptions, runtime: Servi
   // Per-session context window overrides (derived catalog entries).
   const sessionOverrides = new Map<string, SessionOverride>()
   // Per-session auto-compaction settings (absent = off). Queue defaults to false.
-  const sessionAutoCompact = new Map<string, { readonly tokens: number; readonly queue: boolean }>()
+  const sessionAutoCompact = new Map<string, AutoCompactSetting>()
+  // Shared auto-compaction setting for subagent sessions (detected by parentID).
+  let subagentAutoCompact: AutoCompactSetting | undefined
+  // Session IDs already checked for a parentID, so hooks do not re-read them.
+  const sessionParentCache = new Map<string, boolean>()
+  const subagentSessions = new Set<string>()
   // Per-session per-model thinking choices, applied as OpenCode's native session variant.
   const sessionThinking = new Map<string, Map<string, SessionThinkingChoice>>()
       // Latest measured context size per session, from step/idle events or session.context.
@@ -362,6 +395,11 @@ export function createService(host: Host, options: PluginOptions, runtime: Servi
   // Interactive settings writes use their own lane so they never wait behind a slow endpoint
   // discovery or a status settle; they only serialize with each other.
   let settingsQueue: Promise<unknown> = Promise.resolve()
+  // Main mutations run one at a time; refresh tasks run up to REFRESH_WORKERS in parallel and
+  // queue the rest, while never overlapping main mutations or each other's host reloads.
+  const laneQueue: Array<{ readonly lane: "main" | "refresh"; readonly start: () => void }> = []
+  let activeMain = 0
+  let activeRefresh = 0
   const background = new Set<Promise<unknown>>()
   let flags: Reconcile = { reload: false, integrations: false, discover: false, verify: false, pending: false, ownership: false }
   let timer: ReturnType<typeof setTimeout> | undefined
@@ -381,18 +419,71 @@ export function createService(host: Host, options: PluginOptions, runtime: Servi
     return signal ? AbortSignal.any([lifetime.signal, signal]) : lifetime.signal
   }
 
+  function releaseLane(lane: "main" | "refresh"): void {
+    if (lane === "main") activeMain = Math.max(0, activeMain - 1)
+    else activeRefresh = Math.max(0, activeRefresh - 1)
+    pumpLaneQueue()
+  }
+
+  function pumpLaneQueue(): void {
+    while (laneQueue.length > 0) {
+      if (activeMain > 0) return
+      const next = laneQueue[0]
+      if (next.lane === "refresh") {
+        if (activeRefresh >= REFRESH_WORKERS) return
+        laneQueue.shift()
+        activeRefresh++
+        next.start()
+        continue
+      }
+      // A main mutation waits for running refreshes to finish first.
+      if (activeRefresh > 0) return
+      laneQueue.shift()
+      activeMain++
+      next.start()
+      return
+    }
+  }
+
+  /** Runs work on a lane with cancellation semantics shared by main and refresh tasks. */
+  function scheduleLane<T>(signal: AbortSignal, run: () => Promise<T>, cancelled: () => T, lane: "main" | "refresh"): Promise<T> {
+    const result = new Promise<T>((resolve, reject) => {
+      const start = () => {
+        if (signal.aborted) {
+          resolve(cancelled())
+          releaseLane(lane)
+          return
+        }
+        let work: Promise<T>
+        try {
+          work = run()
+        } catch (error) {
+          if (signal.aborted || error instanceof CancelledError) resolve(cancelled())
+          else reject(error)
+          releaseLane(lane)
+          return
+        }
+        work.then(resolve, (error: unknown) => {
+          if (signal.aborted || error instanceof CancelledError) resolve(cancelled())
+          else reject(error)
+        }).finally(() => releaseLane(lane))
+      }
+      laneQueue.push({ lane, start })
+      pumpLaneQueue()
+    })
+    // Tracks every task scheduled so far for settledStatus() and dispose().
+    queue = Promise.allSettled([queue, result]).then(() => undefined)
+    return result
+  }
+
   /** Runs operations one at a time. Work that is cancelled before or while running settles via `cancelled`. */
   function serialize<T>(signal: AbortSignal, run: () => Promise<T>, cancelled: () => T): Promise<T> {
-    const start = () => (signal.aborted ? cancelled() : run())
-    const next = queue.then(start, start).catch((error: unknown) => {
-      if (signal.aborted || error instanceof CancelledError) return cancelled()
-      throw error
-    })
-    queue = next.then(
-      () => undefined,
-      () => undefined,
-    )
-    return next
+    return scheduleLane(signal, run, cancelled, "main")
+  }
+
+  /** Runs refresh tasks with up to REFRESH_WORKERS in flight; extras queue in order. */
+  function serializeRefresh<T>(signal: AbortSignal, run: () => Promise<T>, cancelled: () => T): Promise<T> {
+    return scheduleLane(signal, run, cancelled, "refresh")
   }
 
   /** Same cancellation semantics as `serialize`, on the settings-only lane. */
@@ -1474,7 +1565,7 @@ export function createService(host: Host, options: PluginOptions, runtime: Servi
     for (const candidate of selected) attempted.add(attemptKey(candidate))
     if (input.clearCache) refreshModelsDevCatalog()
 
-    const outcomes = await Promise.all(selected.map((candidate) => discoverCandidate(candidate, signal)))
+    const outcomes = await mapWithConcurrency(selected, REFRESH_WORKERS, (candidate) => discoverCandidate(candidate, signal))
     checkpoint(signal)
     // Config may have taken ownership meanwhile; outcomes for providers it now owns are discarded below.
     await ensureOwnership(signal, true)
@@ -1563,7 +1654,7 @@ export function createService(host: Host, options: PluginOptions, runtime: Servi
     call: CallOptions = {},
   ): Promise<RefreshResult> {
     const signal = link(call.signal)
-    return serialize(signal, () => refreshLocked(input, signal), cancelledRefresh)
+    return serializeRefresh(signal, () => refreshLocked(input, signal), cancelledRefresh)
   }
 
   /** Providers that currently qualify for auto refresh: eligible candidates opted in. */
@@ -1582,7 +1673,7 @@ export function createService(host: Host, options: PluginOptions, runtime: Servi
       if (lifetime.signal.aborted) return
       // Targeted refresh only: other providers are never polled on this timer.
       void track(
-        serialize(lifetime.signal, () => refreshLocked({ providerID: id, clearCache: true }, lifetime.signal), cancelledRefresh),
+        serializeRefresh(lifetime.signal, () => refreshLocked({ providerID: id, clearCache: true }, lifetime.signal), cancelledRefresh),
       )
         .catch(() => undefined)
         .finally(() => syncAutoRefresh())
@@ -3257,6 +3348,45 @@ export function createService(host: Host, options: PluginOptions, runtime: Servi
     return typeof data.id === "string" && data.id.length > 0 ? data.id : undefined
   }
 
+  /** True when the session is a subagent run (OpenCode session info has a parentID). */
+  async function isSubagentSession(sessionID: string): Promise<boolean> {
+    const cached = sessionParentCache.get(sessionID)
+    if (cached !== undefined) return cached
+    let parent: unknown
+    try {
+      const info = unwrapData(await host.session?.get?.({ sessionID }))
+      if (isRecord(info)) parent = info.parentID ?? info.parentId
+    } catch {
+      parent = undefined
+    }
+    const result = typeof parent === "string" && parent.length > 0
+    sessionParentCache.set(sessionID, result)
+    if (result) subagentSessions.add(sessionID)
+    return result
+  }
+
+  /** Current-session setting wins; otherwise subagents use the shared subagent setting. */
+  async function autoCompactSettingFor(sessionID: string): Promise<AutoCompactSetting | undefined> {
+    await ensureInit()
+    const own = sessionAutoCompact.get(sessionID)
+    if (own) return own
+    if (!subagentAutoCompact) return undefined
+    if (!(await isSubagentSession(sessionID))) return undefined
+    return subagentAutoCompact
+  }
+
+  /** Clears queued/cached auto-compactions of subagent sessions when the shared setting changes. */
+  async function resetSubagentAutoCompact(): Promise<void> {
+    for (const id of [...subagentSessions]) {
+      if (sessionAutoCompact.has(id)) continue
+      await cancelQueuedAutoCompact(id)
+      autoCompactQueued.delete(id)
+      autoCompactPending.delete(id)
+      latestContextTokens.delete(id)
+      freshEventTokens.delete(id)
+    }
+  }
+
   async function cancelQueuedAutoCompact(sessionID: string): Promise<boolean> {
     const inboxID = autoCompactQueued.get(sessionID)
     if (!inboxID) {
@@ -3275,9 +3405,7 @@ export function createService(host: Host, options: PluginOptions, runtime: Servi
     }
   }
 
-  function maybeAutoCompact(sessionID: string, observedTokens?: number): void {
-    const setting = sessionAutoCompact.get(sessionID)
-    if (!setting) return
+  function triggerAutoCompact(sessionID: string, setting: AutoCompactSetting, observedTokens?: number): void {
     const used = observedTokens ?? latestContextTokens.get(sessionID)
     if (used === undefined) return
     latestContextTokens.set(sessionID, used)
@@ -3296,7 +3424,7 @@ export function createService(host: Host, options: PluginOptions, runtime: Servi
           const inboxID = inboxIDOf(result)
           if (inboxID) autoCompactQueued.set(sessionID, inboxID)
           // If the setting changed while the call was in flight, remove what was just queued.
-          if (sessionAutoCompact.get(sessionID) !== setting) {
+          if ((await autoCompactSettingFor(sessionID)) !== setting) {
             autoCompactPending.delete(sessionID)
             if (inboxID) await cancelQueuedAutoCompact(sessionID)
           }
@@ -3307,6 +3435,12 @@ export function createService(host: Host, options: PluginOptions, runtime: Servi
     ).catch(() => undefined)
   }
 
+  async function maybeAutoCompact(sessionID: string, observedTokens?: number): Promise<void> {
+    const setting = await autoCompactSettingFor(sessionID)
+    if (!setting) return
+    triggerAutoCompact(sessionID, setting, observedTokens)
+  }
+
   /** Observes step/idle hooks and event payloads for per-session token usage. */
   async function handleSessionActivity(input: unknown): Promise<void> {
     if (!isRecord(input)) return
@@ -3314,11 +3448,13 @@ export function createService(host: Host, options: PluginOptions, runtime: Servi
     if (!sessionID) return
     // Skip the transcript read entirely for sessions that have no auto-compact setting
     // or that are already waiting for a compaction.
-    if (!sessionAutoCompact.has(sessionID) || autoCompactPending.has(sessionID)) return
+    if (autoCompactPending.has(sessionID)) return
+    const setting = await autoCompactSettingFor(sessionID)
+    if (!setting) return
     const tokens = isRecord(input.tokens) ? tokenTotal(input.tokens) : undefined
     if (tokens !== undefined) {
       latestContextTokens.set(sessionID, tokens)
-      maybeAutoCompact(sessionID, tokens)
+      triggerAutoCompact(sessionID, setting, tokens)
       return
     }
     // Trigger immediately when an already observed count is at/past the threshold, so a
@@ -3326,7 +3462,7 @@ export function createService(host: Host, options: PluginOptions, runtime: Servi
     // completion and setting changes, so a high cached value is still current.
     const cached = latestContextTokens.get(sessionID)
     if (cached !== undefined) {
-      maybeAutoCompact(sessionID, cached)
+      triggerAutoCompact(sessionID, setting, cached)
       // A step event just delivered final tokens; the following hook can reuse them.
       const freshAt = freshEventTokens.get(sessionID)
       if (freshAt !== undefined && Date.now() - freshAt <= EVENT_TOKENS_FRESH_MS) return
@@ -3334,9 +3470,11 @@ export function createService(host: Host, options: PluginOptions, runtime: Servi
     // Hooks do not carry token counts, so read the current transcript instead of reusing a
     // cached value that may predate the last step. Overlapping step/idle hooks share one read.
     const used = await readSessionTokens(sessionID)
+    const current = await autoCompactSettingFor(sessionID)
+    if (!current) return
     if (used !== undefined) latestContextTokens.set(sessionID, used)
-    if (used === undefined) maybeAutoCompact(sessionID)
-    else maybeAutoCompact(sessionID, used)
+    if (used === undefined) triggerAutoCompact(sessionID, current)
+    else triggerAutoCompact(sessionID, current, used)
   }
 
   /** Handles session lifecycle/usage events from the host event stream. */
@@ -3350,7 +3488,7 @@ export function createService(host: Host, options: PluginOptions, runtime: Servi
       if (sessionID && tokens !== undefined) {
         latestContextTokens.set(sessionID, tokens)
         freshEventTokens.set(sessionID, Date.now())
-        maybeAutoCompact(sessionID, tokens)
+        void maybeAutoCompact(sessionID, tokens)
       }
       return
     }
@@ -3388,6 +3526,8 @@ export function createService(host: Host, options: PluginOptions, runtime: Servi
       const sessionID = typeof data.sessionID === "string" ? data.sessionID : undefined
       if (!sessionID) return
       sessionAutoCompact.delete(sessionID)
+      sessionParentCache.delete(sessionID)
+      subagentSessions.delete(sessionID)
       latestContextTokens.delete(sessionID)
       freshEventTokens.delete(sessionID)
       autoCompactPending.delete(sessionID)
@@ -3400,11 +3540,26 @@ export function createService(host: Host, options: PluginOptions, runtime: Servi
     }
   }
 
+  let initPromise: Promise<void> | undefined
+
+  function ensureInit(): Promise<void> {
+    if (!initPromise) initPromise = initSessionOverrides().catch(() => undefined)
+    return initPromise
+  }
+
   async function initSessionOverrides(): Promise<void> {
     const storage = host.storage
     if (!storage?.scan) return
     try {
-      const scanned = (await storage.scan({ prefix: SESSION_CONTEXT_STORAGE_PREFIX, limit: 10_000 })) as unknown
+      // Read the independent setting groups in parallel so plugin loading stays fast.
+      const [scanned, autoScanned, thinkingScanned, subagentValue] = (await Promise.all([
+        storage.scan({ prefix: SESSION_CONTEXT_STORAGE_PREFIX, limit: 10_000 }),
+        storage.scan({ prefix: SESSION_AUTO_COMPACT_STORAGE_PREFIX, limit: 10_000 }),
+        storage.scan({ prefix: SESSION_THINKING_STORAGE_PREFIX, limit: 10_000 }),
+        typeof storage.get === "function"
+          ? Promise.resolve(storage.get(SUBAGENT_AUTO_COMPACT_KEY)).catch(() => undefined)
+          : Promise.resolve(undefined),
+      ])) as unknown[]
       const entries = isRecord(scanned) && Array.isArray(scanned.entries) ? scanned.entries : []
       for (const item of entries) {
         const value = isRecord(item) ? item.value : undefined
@@ -3417,7 +3572,6 @@ export function createService(host: Host, options: PluginOptions, runtime: Servi
         if (parseDerivedContextModelID(id)?.baseID !== baseID) continue
         sessionOverrides.set(sessionID, { sessionID, providerID, id, baseID, context })
       }
-      const autoScanned = (await storage.scan({ prefix: SESSION_AUTO_COMPACT_STORAGE_PREFIX, limit: 10_000 })) as unknown
       const autoEntries = isRecord(autoScanned) && Array.isArray(autoScanned.entries) ? autoScanned.entries : []
       for (const item of autoEntries) {
         const value = isRecord(item) ? item.value : undefined
@@ -3430,7 +3584,13 @@ export function createService(host: Host, options: PluginOptions, runtime: Servi
         if (typeof tokens !== "number" || !Number.isInteger(tokens) || tokens < SESSION_AUTO_COMPACT_MIN || tokens > SESSION_AUTO_COMPACT_MAX) continue
         sessionAutoCompact.set(sessionID, { tokens, queue })
       }
-      const thinkingScanned = (await storage.scan({ prefix: SESSION_THINKING_STORAGE_PREFIX, limit: 10_000 })) as unknown
+      if (isRecord(subagentValue)) {
+        const tokens = subagentValue.tokens
+        const queue = subagentValue.queue === true
+        if (typeof tokens === "number" && Number.isInteger(tokens) && tokens >= SESSION_AUTO_COMPACT_MIN && tokens <= SESSION_AUTO_COMPACT_MAX) {
+          subagentAutoCompact = { tokens, queue }
+        }
+      }
       const thinkingEntries = isRecord(thinkingScanned) && Array.isArray(thinkingScanned.entries) ? thinkingScanned.entries : []
       for (const item of thinkingEntries) {
         const value = isRecord(item) ? item.value : undefined
@@ -3607,6 +3767,7 @@ export function createService(host: Host, options: PluginOptions, runtime: Servi
   async function getSessionContextLocked(input: { readonly sessionID: string }, signal: AbortSignal): Promise<SessionContextInfo> {
     const sessionID = typeof input.sessionID === "string" ? input.sessionID.trim() : ""
     if (!sessionID) return { sessionID: "" }
+    await ensureInit()
     await ensureObserved(signal)
     const model = await readSessionModel(sessionID)
     const parsed = model ? parseDerivedContextModelID(model.id) : undefined
@@ -3624,6 +3785,9 @@ export function createService(host: Host, options: PluginOptions, runtime: Servi
       ...(context !== undefined ? { context } : {}),
       ...(defaultContext !== undefined ? { defaultContext } : {}),
       ...(autoCompact !== undefined ? { autoCompactAt: autoCompact.tokens, autoCompactQueue: autoCompact.queue } : {}),
+      ...(subagentAutoCompact !== undefined
+        ? { subagentAutoCompactAt: subagentAutoCompact.tokens, subagentAutoCompactQueue: subagentAutoCompact.queue }
+        : {}),
       ...(usedTokens !== undefined ? { usedTokens } : {}),
       ...(thinkingPreferences.length > 0 ? { thinkingPreferences } : {}),
     }
@@ -3645,7 +3809,21 @@ export function createService(host: Host, options: PluginOptions, runtime: Servi
     if (input.queue !== undefined && typeof input.queue !== "boolean") {
       return { ok: false, code: "invalid", message: "Queue must be true or false." }
     }
+    const subagentTokens = input.subagentTokens
+    if (subagentTokens !== undefined) {
+      if (typeof subagentTokens !== "number" || !Number.isInteger(subagentTokens) || subagentTokens < 0 || subagentTokens > SESSION_AUTO_COMPACT_MAX) {
+        return { ok: false, code: "invalid", message: "Subagents auto-compact threshold must be a whole number between 0 and 100000000 (0 turns it off)." }
+      }
+      if (subagentTokens !== 0 && subagentTokens < SESSION_AUTO_COMPACT_MIN) {
+        return { ok: false, code: "invalid", message: `Subagents auto-compact threshold must be at least ${SESSION_AUTO_COMPACT_MIN} tokens (or 0 to turn it off).` }
+      }
+    }
+    if (input.subagentQueue !== undefined && typeof input.subagentQueue !== "boolean") {
+      return { ok: false, code: "invalid", message: "Subagents queue must be true or false." }
+    }
     const queue = input.queue === true
+    const subagentQueue = input.subagentQueue === true
+    await ensureInit()
     await ensureObserved(signal)
     const storage = host.storage
     let persisted = true
@@ -3675,18 +3853,40 @@ export function createService(host: Host, options: PluginOptions, runtime: Servi
           await storage.set(`${SESSION_AUTO_COMPACT_STORAGE_PREFIX}${sessionID}`, { tokens, ...(queue ? { queue: true } : {}) })
         }
       }
+      if (subagentTokens !== undefined) {
+        if (subagentTokens === 0) {
+          subagentAutoCompact = undefined
+          await resetSubagentAutoCompact()
+          if (storage) await storage.remove(SUBAGENT_AUTO_COMPACT_KEY)
+        } else {
+          subagentAutoCompact = { tokens: subagentTokens, queue: subagentQueue }
+          await resetSubagentAutoCompact()
+          if (storage) {
+            await storage.set(SUBAGENT_AUTO_COMPACT_KEY, { tokens: subagentTokens, ...(subagentQueue ? { queue: true } : {}) })
+          }
+        }
+      }
     } catch {
       persisted = false
     }
-    const message =
+    let message =
       tokens === 0
         ? "Session auto-compact turned off."
         : `Session auto-compact set at ${formatTokens(tokens)} tokens${queue ? " (queued)" : ""}.${persisted ? "" : " Applies to this OpenCode run."}`
+    if (subagentTokens !== undefined) {
+      message +=
+        subagentTokens === 0
+          ? " Subagents auto-compact turned off."
+          : ` Subagents auto-compact set at ${formatTokens(subagentTokens)} tokens${subagentQueue ? " (queued)" : ""}.${persisted ? "" : " Applies to this OpenCode run."}`
+    }
     return {
       ok: true,
       message,
       sessionID,
       ...(tokens > 0 ? { autoCompactAt: tokens, autoCompactQueue: queue } : {}),
+      ...(subagentTokens !== undefined && subagentTokens > 0
+        ? { subagentAutoCompactAt: subagentTokens, subagentAutoCompactQueue: subagentQueue }
+        : {}),
     }
   }
 
@@ -3705,6 +3905,7 @@ export function createService(host: Host, options: PluginOptions, runtime: Servi
   async function setSessionThinkingLocked(input: SetSessionThinkingInput, signal: AbortSignal): Promise<SetSessionThinkingResult> {
     const sessionID = typeof input.sessionID === "string" ? input.sessionID.trim() : ""
     if (!sessionID || sessionID.length > 256) return { ok: false, code: "invalid", message: "Invalid session ID." }
+    await ensureInit()
     const idError = validateProviderId(input.providerID)
     if (idError) return { ok: false, code: "invalid", message: idError }
     const id = input.providerID
@@ -3795,6 +3996,7 @@ export function createService(host: Host, options: PluginOptions, runtime: Servi
   async function setSessionContextLocked(input: SetSessionContextInput, signal: AbortSignal): Promise<SetSessionContextResult> {
     const sessionID = typeof input.sessionID === "string" ? input.sessionID.trim() : ""
     if (!sessionID || sessionID.length > 256) return { ok: false, code: "invalid", message: "Invalid session ID." }
+    await ensureInit()
     const hasContext = input.context !== undefined
     const context = input.context
     if (hasContext && (typeof context !== "number" || !Number.isInteger(context) || context < 0 || context > SESSION_CONTEXT_MAX)) {
@@ -3874,8 +4076,8 @@ export function createService(host: Host, options: PluginOptions, runtime: Servi
     )
   }
 
-  async function init(): Promise<void> {
-    await initSessionOverrides()
+  function init(): Promise<void> {
+    return ensureInit()
   }
 
   function getSessionContext(input: { readonly sessionID: string }, call: CallOptions = {}): Promise<SessionContextInfo> {
@@ -3886,6 +4088,7 @@ export function createService(host: Host, options: PluginOptions, runtime: Servi
 
   /** Keeps an active per-session override and thinking choice when a prompt starts. */
   async function handleSessionPrompt(sessionID: string): Promise<void> {
+    await ensureInit()
     const override = sessionOverrides.get(sessionID)
     if (override && host.session?.switchModel) {
       const model = await readSessionModel(sessionID)

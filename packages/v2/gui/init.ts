@@ -75,6 +75,8 @@ interface SessionContextInfo {
   readonly defaultContext?: number
   readonly autoCompactAt?: number
   readonly autoCompactQueue?: boolean
+  readonly subagentAutoCompactAt?: number
+  readonly subagentAutoCompactQueue?: boolean
   readonly usedTokens?: number
   readonly thinkingPreferences?: readonly SessionThinkingPreference[]
 }
@@ -85,6 +87,8 @@ interface SessionContextState {
   readonly defaultContext?: number
   readonly autoCompactAt?: number
   readonly autoCompactQueue?: boolean
+  readonly subagentAutoCompactAt?: number
+  readonly subagentAutoCompactQueue?: boolean
   readonly usedTokens?: number
   readonly modelID?: string
   readonly thinkingPreferences?: readonly SessionThinkingPreference[]
@@ -158,11 +162,13 @@ interface AddProviderDialogState {
   error: string
 }
 
-interface AutoCompactDialogState {
+interface AutoCompactDropdownState {
   readonly sessionId: string
-  readonly editor: TextEditor
+  readonly mainEditor: TextEditor
+  readonly subagentEditor: TextEditor
   readonly connections: TextEditorConnection[]
-  queue: boolean
+  mainQueue: boolean
+  subagentQueue: boolean
   saving: boolean
   error: string
 }
@@ -284,12 +290,12 @@ export default plugin.defineWindow((ctx) => {
   } catch {
     // Host text editors are unavailable; Add provider falls back to prompts.
   }
-  const AUTO_COMPACT_DIALOG_ID = "session-auto-compact-dialog"
-  let autoCompactDialog: AutoCompactDialogState | undefined
-  let autoCompactDialogReady = false
-  let autoCompactEditor: TextEditor | undefined
+  let autoCompactDropdown: AutoCompactDropdownState | undefined
+  let autoCompactMainEditor: TextEditor | undefined
+  let autoCompactSubagentEditor: TextEditor | undefined
   try {
-    autoCompactEditor = ctx.CreateEditor("")
+    autoCompactMainEditor = ctx.CreateEditor("")
+    autoCompactSubagentEditor = ctx.CreateEditor("")
   } catch {
     // Host text editors are unavailable; Auto-compact falls back to prompts.
   }
@@ -2285,6 +2291,8 @@ export default plugin.defineWindow((ctx) => {
           ...(info.defaultContext !== undefined ? { defaultContext: info.defaultContext } : {}),
           ...(info.autoCompactAt !== undefined ? { autoCompactAt: info.autoCompactAt } : {}),
           ...(info.autoCompactQueue !== undefined ? { autoCompactQueue: info.autoCompactQueue } : {}),
+          ...(info.subagentAutoCompactAt !== undefined ? { subagentAutoCompactAt: info.subagentAutoCompactAt } : {}),
+          ...(info.subagentAutoCompactQueue !== undefined ? { subagentAutoCompactQueue: info.subagentAutoCompactQueue } : {}),
           ...(info.usedTokens !== undefined ? { usedTokens: info.usedTokens } : {}),
           ...(info.modelID !== undefined ? { modelID: info.modelID } : {}),
           ...(info.thinkingPreferences !== undefined ? { thinkingPreferences: info.thinkingPreferences } : {}),
@@ -2339,8 +2347,8 @@ export default plugin.defineWindow((ctx) => {
     })
   }
 
-  function disposeAutoCompactDialog(): void {
-    const state = autoCompactDialog
+  function disposeAutoCompactDropdown(): void {
+    const state = autoCompactDropdown
     if (!state) return
     for (const connection of state.connections) {
       try {
@@ -2349,27 +2357,61 @@ export default plugin.defineWindow((ctx) => {
         // The editor signal is already gone after a hot reload.
       }
     }
-    autoCompactDialog = undefined
+    autoCompactDropdown = undefined
   }
 
-  function closeAutoCompactDialog(): void {
-    disposeAutoCompactDialog()
-    try {
-      Dialog.Close()
-    } catch {
-      // The dialog may already be closed.
+  function toggleAutoCompactDropdown(sessionId: string): void {
+    if (autoCompactDropdown?.saving) return
+    if (autoCompactDropdown?.sessionId === sessionId) {
+      disposeAutoCompactDropdown()
+      touch()
+      return
     }
-    touch()
-  }
-
-  function autoCompactDialogDismissed(): void {
-    disposeAutoCompactDialog()
+    if (!autoCompactMainEditor || !autoCompactSubagentEditor) {
+      changeSessionAutoCompact(sessionId)
+      return
+    }
+    const state = sessionContexts.get(sessionId)
+    disposeAutoCompactDropdown()
+    try {
+      autoCompactMainEditor.SetText(state?.autoCompactAt !== undefined ? String(state.autoCompactAt) : "")
+      autoCompactSubagentEditor.SetText(
+        state?.subagentAutoCompactAt !== undefined ? String(state.subagentAutoCompactAt) : "",
+      )
+    } catch (cause) {
+      Toast.Error("Auto-compact", errorText(cause))
+      return
+    }
+    const dropdown: AutoCompactDropdownState = {
+      sessionId,
+      mainEditor: autoCompactMainEditor,
+      subagentEditor: autoCompactSubagentEditor,
+      connections: [],
+      mainQueue: state?.autoCompactQueue === true,
+      subagentQueue: state?.subagentAutoCompactQueue === true,
+      saving: false,
+      error: "",
+    }
+    autoCompactDropdown = dropdown
+    const submit = (): void => {
+      task.spawn(async () => {
+        await saveAutoCompactDropdown(dropdown)
+      })
+    }
+    dropdown.connections.push(dropdown.mainEditor.Submitted.Connect(submit))
+    dropdown.connections.push(dropdown.subagentEditor.Submitted.Connect(submit))
     touch()
   }
 
   function applySessionAutoCompactResult(
     sessionId: string,
-    res: ActionResult & { readonly autoCompactAt?: number; readonly autoCompactQueue?: boolean },
+    res: ActionResult & {
+      readonly autoCompactAt?: number
+      readonly autoCompactQueue?: boolean
+      readonly subagentAutoCompactAt?: number
+      readonly subagentAutoCompactQueue?: boolean
+    },
+    subagent?: { readonly tokens: number; readonly queue: boolean },
   ): void {
     const state = sessionContexts.get(sessionId)
     const next: {
@@ -2378,6 +2420,8 @@ export default plugin.defineWindow((ctx) => {
       defaultContext?: number
       autoCompactAt?: number
       autoCompactQueue?: boolean
+      subagentAutoCompactAt?: number
+      subagentAutoCompactQueue?: boolean
       usedTokens?: number
       modelID?: string
       thinkingPreferences?: readonly SessionThinkingPreference[]
@@ -2388,83 +2432,67 @@ export default plugin.defineWindow((ctx) => {
       ...(state?.usedTokens !== undefined ? { usedTokens: state.usedTokens } : {}),
       ...(state?.modelID !== undefined ? { modelID: state.modelID } : {}),
       ...(state?.thinkingPreferences !== undefined ? { thinkingPreferences: state.thinkingPreferences } : {}),
+      ...(subagent === undefined && state?.subagentAutoCompactAt !== undefined
+        ? {
+            subagentAutoCompactAt: state.subagentAutoCompactAt,
+            subagentAutoCompactQueue: state.subagentAutoCompactQueue === true,
+          }
+        : {}),
     }
     if (res.autoCompactAt !== undefined) {
       next.autoCompactAt = res.autoCompactAt
       next.autoCompactQueue = res.autoCompactQueue === true
     }
+    if (subagent !== undefined) {
+      if (subagent.tokens > 0) {
+        next.subagentAutoCompactAt = res.subagentAutoCompactAt ?? subagent.tokens
+        next.subagentAutoCompactQueue = res.subagentAutoCompactQueue ?? subagent.queue
+      }
+    } else if (res.subagentAutoCompactAt !== undefined) {
+      next.subagentAutoCompactAt = res.subagentAutoCompactAt
+      next.subagentAutoCompactQueue = res.subagentAutoCompactQueue === true
+    }
     sessionContexts.set(sessionId, next)
   }
 
-  function openAutoCompactDialog(sessionId: string): void {
-    if (autoCompactDialog?.saving || isBusy(`session-auto-compact:${sessionId}`)) return
-    if (!autoCompactDialogReady || !autoCompactEditor) {
-      changeSessionAutoCompact(sessionId)
-      return
-    }
-    const state = sessionContexts.get(sessionId)
-    disposeAutoCompactDialog()
-    try {
-      autoCompactEditor.SetText(state?.autoCompactAt !== undefined ? String(state.autoCompactAt) : "")
-    } catch (cause) {
-      Toast.Error("Auto-compact", errorText(cause))
-      return
-    }
-    const dialog: AutoCompactDialogState = {
-      sessionId,
-      editor: autoCompactEditor,
-      connections: [],
-      queue: state?.autoCompactQueue === true,
-      saving: false,
-      error: "",
-    }
-    autoCompactDialog = dialog
-    const submit = (): void => {
-      task.spawn(async () => {
-        await saveAutoCompactDialog(dialog)
-      })
-    }
-    dialog.connections.push(dialog.editor.Submitted.Connect(submit))
-    try {
-      Dialog.Open(AUTO_COMPACT_DIALOG_ID, { sessionID: sessionId })
-    } catch (cause) {
-      disposeAutoCompactDialog()
-      Toast.Error("Auto-compact", errorText(cause))
-      return
-    }
-    touch()
-  }
-
-  async function saveAutoCompactDialog(state: AutoCompactDialogState): Promise<void> {
-    if (autoCompactDialog !== state || state.saving) return
-    const tokens = parseContextInput(state.editor.Text())
+  async function saveAutoCompactDropdown(state: AutoCompactDropdownState): Promise<void> {
+    if (autoCompactDropdown !== state || state.saving) return
+    const tokens = parseContextInput(state.mainEditor.Text())
     if (tokens === null) {
-      state.error = "Enter a token count like 100000 or 100k, or leave empty to turn auto-compact off."
+      state.error = "Current session: enter a token count like 100000 or 100k, or leave empty to turn auto-compact off."
       touch()
       return
     }
-    const queue = tokens > 0 && state.queue
+    const subagentTokens = parseContextInput(state.subagentEditor.Text())
+    if (subagentTokens === null) {
+      state.error = "Subagents: enter a token count like 100000 or 100k, or leave empty to turn subagent auto-compact off."
+      touch()
+      return
+    }
+    const queue = tokens > 0 && state.mainQueue
+    const subagentQueue = subagentTokens > 0 && state.subagentQueue
     state.saving = true
     state.error = ""
     touch()
     try {
-      const res = await callRpc<ActionResult & { readonly autoCompactAt?: number; readonly autoCompactQueue?: boolean }>(
-        "setSessionAutoCompact",
-        {
-          sessionID: state.sessionId,
-          tokens,
-          ...(tokens > 0 ? { queue } : {}),
-        },
-      )
-      if (res?.ok) {
-        applySessionAutoCompactResult(state.sessionId, res)
-        Toast.Success("Auto-compact updated", res.message ?? "")
-        disposeAutoCompactDialog()
-        try {
-          Dialog.Close()
-        } catch {
-          // The dialog may already be closed.
+      const res = await callRpc<
+        ActionResult & {
+          readonly autoCompactAt?: number
+          readonly autoCompactQueue?: boolean
+          readonly subagentAutoCompactAt?: number
+          readonly subagentAutoCompactQueue?: boolean
         }
+      >("setSessionAutoCompact", {
+        sessionID: state.sessionId,
+        tokens,
+        ...(tokens > 0 ? { queue } : {}),
+        subagentTokens,
+        ...(subagentTokens > 0 ? { subagentQueue } : {}),
+      })
+      if (res?.ok) {
+        applySessionAutoCompactResult(state.sessionId, res, { tokens: subagentTokens, queue: subagentQueue })
+        Toast.Success("Auto-compact updated", res.message ?? "")
+        disposeAutoCompactDropdown()
         touch()
       } else {
         state.saving = false
@@ -2478,46 +2506,46 @@ export default plugin.defineWindow((ctx) => {
     }
   }
 
-  function autoCompactDialogView(view: View): UiNode | null {
-    const state = autoCompactDialog
-    if (!state) return null
+  function autoCompactDropdownView(view: View, sessionId: string): UiNode | null {
+    const state = autoCompactDropdown
+    if (!state || state.sessionId !== sessionId) return null
     const saving = state.saving
     const submit = (): void => {
       task.spawn(async () => {
-        await saveAutoCompactDialog(state)
+        await saveAutoCompactDropdown(state)
       })
     }
-    return ui.col({ key: "auto-compact-dialog", w: "full" }, [
-      ui.row({ key: "auto-compact-dialog-title", w: "full", pad: 16, align: "center" }, [
-        ui.text("Auto-compact", {
+    return ui.col(
+      {
+        key: `auto-compact-dropdown-${sessionId}`,
+        w: "full",
+        gap: 10,
+        px: 12,
+        py: 10,
+        fill: "surface-1",
+        border: "border-weak",
+        borderWidth: 1,
+        radius: 8,
+      },
+      [
+        ui.text("Current session auto-compact", {
           size: 13,
           weight: "medium",
           lineHeight: 16,
-          tracking: -0.04,
           color: "text-chrome",
-        }),
-      ]),
-      ui.box({ w: "full", h: 1, opacity: 0.5, fill: "border-strong" }),
-      ui.col({ key: "auto-compact-dialog-body", w: "full", px: 16, pt: 16, pb: 8, gap: 16 }, [
-        ui.text("Automatically compact this chat when context usage reaches the threshold.", {
-          size: 13,
-          weight: "regular",
-          lineHeight: 20,
-          wrap: true,
-          color: "text-muted",
         }),
         editProviderField(
           "auto-compact-threshold",
           "Threshold (tokens)",
-          "Accepts tokens or shorthand like 100k. Leave empty to turn auto-compact off.",
-          state.editor,
+          "Current session: accepts tokens or shorthand like 100k. Leave empty to turn auto-compact off.",
+          state.mainEditor,
           { placeholder: "e.g. 100000 or 100k" },
         ),
         ui.col({ key: "auto-compact-queue-group", w: "full", gap: 6 }, [
           ui.row({ key: "auto-compact-queue-row", w: "full", align: "center", justify: "between", gap: 8 }, [
             ui.col({ key: "auto-compact-queue-text", gap: 2 }, [
               ui.text("Queue", { size: 13, weight: "medium", lineHeight: 16, color: "text-chrome" }),
-              ui.text("Off: compact immediately (default). On: wait for the current turn to finish.", {
+              ui.text("Current session: off compacts immediately (default). On waits for the current turn to finish.", {
                 size: 11,
                 color: "text-weak",
                 wrap: true,
@@ -2525,19 +2553,57 @@ export default plugin.defineWindow((ctx) => {
             ]),
             ui.switch({
               key: "auto-compact-queue-switch",
-              checked: state.queue,
+              checked: state.mainQueue,
               disabled: saving,
               onChange: view.Handler((event) => {
-                state.queue = event.checked === undefined ? !state.queue : event.checked
+                state.mainQueue = event.checked === undefined ? !state.mainQueue : event.checked
                 touch()
               }),
             }),
           ]),
         ]),
+        ui.divider(),
+        ui.text("Subagents auto-compact", {
+          size: 13,
+          weight: "medium",
+          lineHeight: 16,
+          color: "text-chrome",
+        }),
+        editProviderField(
+          "auto-compact-subagent-threshold",
+          "Subagents threshold (tokens)",
+          "Applies to subagent sessions. Leave empty to turn subagent auto-compact off.",
+          state.subagentEditor,
+          { placeholder: "e.g. 100000 or 100k" },
+        ),
+        ui.col({ key: "auto-compact-subagent-queue-group", w: "full", gap: 6 }, [
+          ui.row(
+            { key: "auto-compact-subagent-queue-row", w: "full", align: "center", justify: "between", gap: 8 },
+            [
+              ui.col({ key: "auto-compact-subagent-queue-text", gap: 2 }, [
+                ui.text("Queue", { size: 13, weight: "medium", lineHeight: 16, color: "text-chrome" }),
+                ui.text("Subagents: off compacts immediately (default). On waits for the active turn to finish.", {
+                  size: 11,
+                  color: "text-weak",
+                  wrap: true,
+                }),
+              ]),
+              ui.switch({
+                key: "auto-compact-subagent-queue-switch",
+                checked: state.subagentQueue,
+                disabled: saving,
+                onChange: view.Handler((event) => {
+                  state.subagentQueue = event.checked === undefined ? !state.subagentQueue : event.checked
+                  touch()
+                }),
+              }),
+            ],
+          ),
+        ]),
         ...(state.error
           ? [
               ui.text(state.error, {
-                key: "auto-compact-dialog-error",
+                key: "auto-compact-dropdown-error",
                 size: 11,
                 lineHeight: 16,
                 wrap: true,
@@ -2546,41 +2612,44 @@ export default plugin.defineWindow((ctx) => {
               }),
             ]
           : []),
-      ]),
-      ui.row({ key: "auto-compact-dialog-footer", w: "full", pad: 16, gap: 8 }, [
-        ui.spacer(),
-        ui.button({
-          key: "auto-compact-cancel",
-          text: "Cancel",
-          variant: "neutral",
-          onPress: () => closeAutoCompactDialog(),
-        }),
-        ui.button({
-          key: "auto-compact-save",
-          text: saving ? "Saving..." : "Save",
-          variant: "contrast",
-          disabled: saving,
-          onPress: submit,
-        }),
-      ]),
-    ])
+        ui.row({ key: "auto-compact-dropdown-footer", w: "full", gap: 8 }, [
+          ui.spacer(),
+          ui.button({
+            key: "auto-compact-cancel",
+            text: "Cancel",
+            variant: "neutral",
+            onPress: () => {
+              disposeAutoCompactDropdown()
+              touch()
+            },
+          }),
+          ui.button({
+            key: "auto-compact-save",
+            text: saving ? "Saving..." : "Save",
+            variant: "contrast",
+            disabled: saving,
+            onPress: submit,
+          }),
+        ]),
+      ],
+    )
   }
 
-  /** Fallback when the custom dialog is unavailable. */
+  /** Fallback when host text editors are unavailable. */
   function changeSessionAutoCompact(sessionId: string, fixedValue?: string): void {
     const key = `session-auto-compact:${sessionId}`
     if (isBusy(key)) return
     task.spawn(async () => {
       try {
+        const state = sessionContexts.get(sessionId)
         let raw = fixedValue
         if (raw === undefined) {
-          const state = sessionContexts.get(sessionId)
           const answer = await Dialog.PromptAsync({
-            title: "Session auto-compact threshold",
+            title: "Current session auto-compact threshold",
             body: "Enter tokens or shorthand like 100k. Leave empty to turn auto-compact off.",
             ...(state?.autoCompactAt !== undefined ? { initial: String(state.autoCompactAt) } : {}),
             placeholder: "e.g. 100000 or 100k",
-            confirmLabel: "Save",
+            confirmLabel: "Next",
           })
           if (answer === null) return
           raw = answer
@@ -2592,9 +2661,8 @@ export default plugin.defineWindow((ctx) => {
         }
         let queue = false
         if (tokens > 0) {
-          const state = sessionContexts.get(sessionId)
           const pick = await Dialog.SelectAsync({
-            title: "Session auto-compact — Queue",
+            title: "Current session auto-compact — Queue",
             body: "Choose how auto-compact runs when the threshold is reached.",
             options: [
               { value: "direct", label: "Send without queue", description: "Compact immediately (default)" },
@@ -2605,17 +2673,50 @@ export default plugin.defineWindow((ctx) => {
           if (pick !== "direct" && pick !== "queue") return
           queue = pick === "queue"
         }
+        const subagentAnswer = await Dialog.PromptAsync({
+          title: "Subagents auto-compact threshold",
+          body: "Enter tokens or shorthand like 100k. Leave empty to turn subagent auto-compact off.",
+          ...(state?.subagentAutoCompactAt !== undefined ? { initial: String(state.subagentAutoCompactAt) } : {}),
+          placeholder: "e.g. 100000 or 100k",
+          confirmLabel: "Save",
+        })
+        if (subagentAnswer === null) return
+        const subagentTokens = parseContextInput(subagentAnswer)
+        if (subagentTokens === null) {
+          Toast.Error("Setting not saved", "Enter a token count like 100000 or 100k, or leave empty to turn subagent auto-compact off.")
+          return
+        }
+        let subagentQueue = false
+        if (subagentTokens > 0) {
+          const pick = await Dialog.SelectAsync({
+            title: "Subagents auto-compact — Queue",
+            body: "Choose how subagent auto-compact runs when the threshold is reached.",
+            options: [
+              { value: "direct", label: "Send without queue", description: "Compact subagents immediately (default)" },
+              { value: "queue", label: "Queue", description: "Wait for the active turn to finish" },
+            ],
+            value: state?.subagentAutoCompactQueue === true ? "queue" : "direct",
+          })
+          if (pick !== "direct" && pick !== "queue") return
+          subagentQueue = pick === "queue"
+        }
         if (!begin(key)) return
-        const res = await callRpc<ActionResult & { readonly autoCompactAt?: number; readonly autoCompactQueue?: boolean }>(
-          "setSessionAutoCompact",
-          {
-            sessionID: sessionId,
-            tokens,
-            ...(tokens > 0 ? { queue } : {}),
-          },
-        )
+        const res = await callRpc<
+          ActionResult & {
+            readonly autoCompactAt?: number
+            readonly autoCompactQueue?: boolean
+            readonly subagentAutoCompactAt?: number
+            readonly subagentAutoCompactQueue?: boolean
+          }
+        >("setSessionAutoCompact", {
+          sessionID: sessionId,
+          tokens,
+          ...(tokens > 0 ? { queue } : {}),
+          subagentTokens,
+          ...(subagentTokens > 0 ? { subagentQueue } : {}),
+        })
         if (res?.ok) {
-          applySessionAutoCompactResult(sessionId, res)
+          applySessionAutoCompactResult(sessionId, res, { tokens: subagentTokens, queue: subagentQueue })
           Toast.Success("Auto-compact updated", res.message ?? "")
           touch()
         } else {
@@ -3210,24 +3311,40 @@ export default plugin.defineWindow((ctx) => {
           return safeNode("Auto-compact", () =>
             view.Memo(
               "composer-before-auto-compact",
-              `${changed.Version()}:${sid}:${state?.loading === true ? 1 : 0}:${state?.autoCompactAt ?? ""}:${state?.autoCompactQueue === true ? 1 : 0}`,
+              `${changed.Version()}:${sid}:${state?.loading === true ? 1 : 0}:${state?.autoCompactAt ?? ""}:${state?.autoCompactQueue === true ? 1 : 0}:${state?.subagentAutoCompactAt ?? ""}:${state?.subagentAutoCompactQueue === true ? 1 : 0}:${autoCompactDropdown?.sessionId === sid ? 1 : 0}:${autoCompactDropdown?.mainQueue === true ? 1 : 0}:${autoCompactDropdown?.subagentQueue === true ? 1 : 0}:${autoCompactDropdown?.saving === true ? 1 : 0}:${autoCompactDropdown?.error ?? ""}:${autoCompactMainEditor?.Version() ?? 0}:${autoCompactSubagentEditor?.Version() ?? 0}`,
               () => {
                 const threshold = state?.autoCompactAt
-                // OpenCode's own small neutral button; the transparent row plus spacer keeps it
+                const subagentThreshold = state?.subagentAutoCompactAt
+                const open = autoCompactDropdown?.sessionId === sid
+                // OpenCode's own small neutral buttons; the transparent row plus spacer keeps them
                 // content-sized on the left instead of stretching across the composer width.
-                return ui.row({ key: `auto-compact-row-${sid}`, w: "full", align: "center" }, [
-                  ui.button({
-                    key: `auto-compact-${sid}`,
-                    text:
-                      threshold !== undefined
-                        ? `Auto-compact · ${formatTokenCount(threshold)}${state?.autoCompactQueue === true ? " · Queue" : ""}`
-                        : "Auto-compact · Off",
-                    size: "small",
-                    variant: "neutral",
-                    help: "Change this chat's auto-compact threshold and queue mode",
-                    onPress: view.Handler(() => openAutoCompactDialog(sid)),
-                  }),
-                  ui.spacer(),
+                return ui.col({ key: `auto-compact-wrap-${sid}`, w: "full", gap: 8 }, [
+                  ui.row({ key: `auto-compact-row-${sid}`, w: "full", align: "center", gap: 6 }, [
+                    ui.button({
+                      key: `auto-compact-${sid}`,
+                      text:
+                        threshold !== undefined
+                          ? `Auto-compact · ${formatTokenCount(threshold)}${state?.autoCompactQueue === true ? " · Queue" : ""}`
+                          : "Auto-compact · Off",
+                      size: "small",
+                      variant: "neutral",
+                      help: "Change this chat's auto-compact threshold and queue mode",
+                      onPress: view.Handler(() => toggleAutoCompactDropdown(sid)),
+                    }),
+                    ui.button({
+                      key: `auto-compact-subagents-${sid}`,
+                      text:
+                        subagentThreshold !== undefined
+                          ? `Subagents auto-compact · ${formatTokenCount(subagentThreshold)}${state?.subagentAutoCompactQueue === true ? " · Queue" : ""}`
+                          : "Subagents auto-compact · Off",
+                      size: "small",
+                      variant: "neutral",
+                      help: "Change subagent auto-compact threshold and queue mode",
+                      onPress: view.Handler(() => toggleAutoCompactDropdown(sid)),
+                    }),
+                    ui.spacer(),
+                  ]),
+                  ...(open ? [autoCompactDropdownView(view, sid)].filter((node): node is UiNode => node !== null) : []),
                 ])
               },
             ),
@@ -3238,25 +3355,6 @@ export default plugin.defineWindow((ctx) => {
   } catch {
     // Composer slots are optional on older hosts; TUI /session-context still works.
   }
-
-  register("dialog auto-compact", () => {
-    if (typeof ctx.AddDialog !== "function" || !autoCompactEditor) return
-    ctx.AddDialog({
-      id: AUTO_COMPACT_DIALOG_ID,
-      title: "Auto-compact",
-      size: "normal",
-      render: (view: View) =>
-        safeNode("Auto-compact", () =>
-          view.Memo(
-            "auto-compact-dialog",
-            `${changed.Version()}|${autoCompactEditor?.Version() ?? 0}|${autoCompactDialog?.queue === true ? 1 : 0}|${autoCompactDialog?.saving === true ? 1 : 0}|${autoCompactDialog?.error ?? ""}`,
-            () => autoCompactDialogView(view),
-          ),
-        ),
-      onDismiss: () => autoCompactDialogDismissed(),
-    })
-    autoCompactDialogReady = true
-  })
 
   register("dialog edit-provider", () => {
     if (typeof ctx.AddDialog !== "function" || !editIdEditor || !editNameEditor || !editUrlEditor) return
