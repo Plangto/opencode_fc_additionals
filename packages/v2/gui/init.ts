@@ -2607,7 +2607,7 @@ export default plugin.defineWindow((ctx) => {
             },
             [
               ui.text("Subagents", { size: 13, weight: "medium", lineHeight: 16, color: "text-chrome" }),
-              ui.text(state.subagentsOpen ? "▾" : "▸", { size: 13, lineHeight: 16, color: "text-weak" }),
+              ui.icon(state.subagentsOpen ? "chevron-down" : "chevron-right", { size: 14, color: "icon-weak" }),
             ],
           ),
           ...(state.subagentsOpen

@@ -30,6 +30,7 @@ function makeUi() {
           if (name === "spacer") return node("spacer")
           if (name === "text") return node("text", { text: args[0], ...(args[1] ?? {}) })
           if (name === "badge") return node("badge", args[0] ?? {})
+          if (name === "icon") return node("icon", { name: args[0], ...(args[1] ?? {}) })
           if (name === "button") return node("button", args[0] ?? {})
           if (name === "switch") return node("switch", args[0] ?? {})
           if (name === "iconButton") return node("iconButton", args[0] ?? {})
@@ -561,11 +562,13 @@ test("GUI auto-compact sits above the composer as one button and opens a modal w
     gui.walk(tree, (entry) => entry.kind === "frame" && entry.props.key === "auto-compact-subagents-toggle")[0]
   assert.ok(subagentToggle(), "subagents section has a clickable header row")
   assert.equal(subagentToggle().props.fill, undefined, "the header row has no button background")
-  assert.deepEqual(
-    subagentToggle().children.map((child) => child.props.text),
-    ["Subagents", "▸"],
-    "text first and the dropdown icon at the end of the row",
-  )
+  assert.equal(subagentToggle().children[0].props.text, "Subagents", "text first in the row")
+  const subagentIcon = () =>
+    gui.walk(tree, (entry) => entry.kind === "icon" && entry.props.name === "chevron-right")[0]
+  assert.ok(subagentIcon(), "right chevron icon at the end of the row")
+  assert.equal(subagentToggle().children.at(-1).kind, "icon", "the icon is the last child")
+  assert.equal(subagentToggle().children.at(-1).props.size, 14, "compact chevron size")
+  assert.equal(subagentToggle().children.at(-1).props.color, "icon-weak", "uses a theme icon color")
 
   subagentToggle().props.onPress()
   tree = gui.dialogTree()
@@ -576,10 +579,10 @@ test("GUI auto-compact sits above the composer as one button and opens a modal w
   notes = gui.walk(tree, (entry) => entry.kind === "text").map((entry) => entry.props.text)
   assert.equal(notes.filter((text) => text === "Threshold (tokens)").length, 2, "both sections use the plain Threshold label")
   assert.equal(notes.includes("Subagents threshold (tokens)"), false, "no repeated Subagents word in the field label")
-  assert.deepEqual(
-    subagentToggle().children.map((child) => child.props.text),
-    ["Subagents", "▾"],
-    "the chevron flips when the dropdown is open",
+  assert.equal(
+    gui.walk(tree, (entry) => entry.kind === "icon" && entry.props.name === "chevron-down").length,
+    1,
+    "the chevron flips down when the dropdown is open",
   )
   const mainQueue = switchAt("auto-compact-queue-switch")
   const subagentQueue = switchAt("auto-compact-subagent-queue-switch")
