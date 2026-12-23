@@ -5,6 +5,12 @@ All notable changes to `@plangto/opencode_fc_additionals_v2` are documented here
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [1.7.35] - 2026-12-23
+
+### Fixed
+- **Accounts on explicitly modeled providers:** configured providers with explicit models can be managed in Providers+ even when the host links their credential integration.
+- **Startup cost:** the cached models.dev catalog is read only when a provider actually needs catalog ownership checking.
+
 ## [1.7.34] - 2026-12-23
 
 ### Fixed

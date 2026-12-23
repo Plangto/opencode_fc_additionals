@@ -16,6 +16,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - **V2 package 1.7.30**: removed the **Turn off** button from the Desktop GUI auto-compact modal (leave the threshold empty and save to turn it off) and clarified its threshold and Queue notes.
 
 ### Fixed
+- **V2 package 1.7.35**: account management for explicitly modeled configured providers, and avoid unneeded models.dev cache parsing during provider folds.
 - **V2 package 1.7.34**: configured providers without a `models` key stay eligible when a built-in catalog provider has the same ID (for example `sandbase`).
 - **V2 package 1.7.33**: cached account status reads, skipped duplicate auto-compact transcript reads after step events, and split the V2 server tests for faster runs.
 - **V2 package 1.7.32**: fixed refreshed and discovered models disappearing from the OpenCode Desktop model picker by keeping `time.released` at 0, and sped up auto-compact hooks and model refresh.

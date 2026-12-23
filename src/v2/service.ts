@@ -427,15 +427,21 @@ export function createService(host: Host, options: PluginOptions, runtime: Servi
   /** True when every non-injected host model for the provider comes from the built-in catalog. */
   function hostModelsAreCatalogOnly(id: string, record: ProviderRecord): boolean {
     const ours = injected.get(id)
+    let found = false
+    for (const modelID of record.models.keys()) {
+      if (!ours?.has(modelID)) {
+        found = true
+        break
+      }
+    }
+    if (!found) return false
     const catalog = catalogProviderModelIDs(id)
     if (!catalog || catalog.size === 0) return false
-    let found = false
     for (const modelID of record.models.keys()) {
       if (ours?.has(modelID)) continue
       if (!catalog.has(normalizeModelId(modelID))) return false
-      found = true
     }
-    return found
+    return true
   }
 
   function selectCandidates(records: readonly ProviderRecord[]) {
@@ -1987,7 +1993,7 @@ export function createService(host: Host, options: PluginOptions, runtime: Servi
     }
     if (pending.has(id)) return { id, integrationID: id }
     const fact = facts.get(id)
-    if (fact && fact.baseURL && !fact.linked) {
+    if (fact && fact.baseURL && (!fact.linked || configuredProviderIds.has(id))) {
       return { id, integrationID: fact.integrationID, ...(fact.settingsKey ? { settingsKey: fact.settingsKey } : {}) }
     }
     return undefined
