@@ -5,6 +5,11 @@ All notable changes to `@plangto/opencode_fc_additionals_v2` are documented here
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [1.7.41] - 2026-12-23
+
+### Changed
+- **Auto-compact controls:** the composer button shows the main session state (`Auto-compact · Off` or `Auto-compact · 100k`). The `Subagents` section is now a plain clickable row with the label on the left and a chevron on the right, with no button background. Subagent auto-compact still runs when the main session auto-compact is off.
+
 ## [1.7.40] - 2026-12-23
 
 ### Changed

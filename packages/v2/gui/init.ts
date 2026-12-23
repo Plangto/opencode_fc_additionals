@@ -2591,20 +2591,25 @@ export default plugin.defineWindow((ctx) => {
         ]),
         ui.divider(),
         ui.col({ key: "auto-compact-subagents-section", w: "full", gap: 10 }, [
-          ui.row({ key: "auto-compact-subagents-header", w: "full", align: "center", gap: 8 }, [
-            ui.button({
+          ui.frame(
+            {
               key: "auto-compact-subagents-toggle",
-              text: state.subagentsOpen ? "Subagents ▾" : "Subagents ▸",
-              size: "small",
-              variant: "neutral",
-              help: "Show or hide subagent auto-compact settings for this session",
+              direction: "row",
+              w: "full",
+              align: "center",
+              justify: "between",
+              gap: 8,
+              py: 6,
               onPress: view.Handler(() => {
                 state.subagentsOpen = !state.subagentsOpen
                 touch()
               }),
-            }),
-            ui.spacer(),
-          ]),
+            },
+            [
+              ui.text("Subagents", { size: 13, weight: "medium", lineHeight: 16, color: "text-chrome" }),
+              ui.text(state.subagentsOpen ? "▾" : "▸", { size: 13, lineHeight: 16, color: "text-weak" }),
+            ],
+          ),
           ...(state.subagentsOpen
             ? [
                 editProviderField(
@@ -3349,23 +3354,27 @@ export default plugin.defineWindow((ctx) => {
           return safeNode("Auto-compact", () =>
             view.Memo(
               "composer-before-auto-compact",
-              `${changed.Version()}:${sid}:${state?.loading === true ? 1 : 0}`,
-              () =>
-                // OpenCode's own small neutral button; the transparent row plus spacer keeps it
-                // content-sized on the left instead of stretching across the composer width.
-                ui.col({ key: `auto-compact-wrap-${sid}`, w: "full", gap: 8 }, [
-                  ui.row({ key: `auto-compact-row-${sid}`, w: "full", align: "center", gap: 6 }, [
-                    ui.button({
-                      key: `auto-compact-${sid}`,
-                      text: "Auto-compact",
-                      size: "small",
-                      variant: "neutral",
-                      help: "Change this chat's auto-compact settings",
-                      onPress: view.Handler(() => openAutoCompactDialog(sid)),
-                    }),
-                    ui.spacer(),
-                  ]),
-                ]),
+              `${changed.Version()}:${sid}:${state?.loading === true ? 1 : 0}:${state?.autoCompactAt ?? ""}`,
+              () => {
+                const threshold = state?.autoCompactAt
+                return (
+                  // OpenCode's own small neutral button; the transparent row plus spacer keeps it
+                  // content-sized on the left instead of stretching across the composer width.
+                  ui.col({ key: `auto-compact-wrap-${sid}`, w: "full", gap: 8 }, [
+                    ui.row({ key: `auto-compact-row-${sid}`, w: "full", align: "center", gap: 6 }, [
+                      ui.button({
+                        key: `auto-compact-${sid}`,
+                        text: `Auto-compact · ${threshold !== undefined ? formatTokenCount(threshold) : "Off"}`,
+                        size: "small",
+                        variant: "neutral",
+                        help: "Change this chat's auto-compact settings",
+                        onPress: view.Handler(() => openAutoCompactDialog(sid)),
+                      }),
+                      ui.spacer(),
+                    ]),
+                  ])
+                )
+              },
             ),
           )
         },
