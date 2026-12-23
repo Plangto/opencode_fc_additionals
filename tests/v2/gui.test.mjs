@@ -1008,6 +1008,14 @@ test("GUI Add account and Add provider modals include a white eye button for the
   assert.equal(gui.openedDialog(), null)
 })
 
+test("GUI plugin manifest version matches the package version", () => {
+  const manifest = fs.readFileSync(path.join(root, "packages/v2/gui/plugin.toml"), "utf8")
+  const pkg = JSON.parse(fs.readFileSync(path.join(root, "packages/v2/package.json"), "utf8"))
+  const version = /^version = "([^"]+)"$/m.exec(manifest)?.[1]
+  assert.equal(version, pkg.version, "gui/plugin.toml version must match packages/v2/package.json")
+  assert.match(manifest, /^contract = "1\.22"$/m)
+})
+
 test("GUI model Settings dialog shows effective max input (not default) and no max context option", async () => {
   const provider = {
     id: "proxy",

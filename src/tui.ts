@@ -664,7 +664,8 @@ async function providersMenu(api: TuiPluginApi): Promise<void> {
 }
 
 export const tui: TuiPlugin = async (api: TuiPluginApi) => {
-  api.command.register(() => [
+  // Legacy v1 command API; the latest v1 hosts mark it optional but still provide it.
+  api.command?.register(() => [
     {
       title: "Providers+ - providers & models",
       value: "providers",

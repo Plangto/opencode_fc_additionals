@@ -12,6 +12,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - **V1 TUI parity:** new `/providers` Providers+ menu (provider list, add, refresh all, edit, add models, reload one provider, auto refresh, model settings, delete), plus `/delete-provider`, `/model-settings` and per-provider 5h `autoRefresh` with a server timer. New `delete-provider` and `model-settings` agent tools.
 
 ### Changed
+- **V2 package 1.7.43**: GUI manifest version/schema and README install version updated; V2 dev dependencies aligned with `@opencode/plugin` 2.6.4 and `@opentui` 0.8+; newer plugin type compatibility fixes.
 - **V2 package 1.7.42**: the `Subagents` row uses OpenCode's own chevron icon (`chevron-right` / `chevron-down`) at the end of the row.
 - **V2 package 1.7.41**: composer button shows `Auto-compact · Off` or the main threshold; the `Subagents` section is a plain row with text first and a chevron at the end. Subagent auto-compact works while main auto-compact is off.
 - **V2 package 1.7.40**: the composer has one `Auto-compact` button that opens a modal with current session controls and a collapsible `Subagents` section (field label is just `Threshold (tokens)`). Subagent auto-compact is now stored per session and applies only to subagents of that session.
@@ -24,6 +25,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - **V2 package 1.7.30**: removed the **Turn off** button from the Desktop GUI auto-compact modal (leave the threshold empty and save to turn it off) and clarified its threshold and Queue notes.
 
 ### Fixed
+- **V1 package 2.5.6**: the server clears its auto-refresh timer on the new V1 `dispose` hook, and the TUI accepts the optional legacy `api.command` API on newer V1 hosts.
+- **V2 package 1.7.43**: GUI contract type fixes (result fields, host editor type, `iconButton` prop, timer callbacks), removed private plugin type import, and RPC README completeness.
 - **V2 package 1.7.36**: recheck provider eligibility after a missing or stale models.dev catalog loads, and clear the cached catalog model index on refresh.
 - **V2 package 1.7.35**: account management for explicitly modeled configured providers, and avoid unneeded models.dev cache parsing during provider folds.
 - **V2 package 1.7.34**: configured providers without a `models` key stay eligible when a built-in catalog provider has the same ID (for example `sandbase`).

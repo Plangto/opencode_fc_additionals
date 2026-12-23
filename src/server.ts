@@ -63,6 +63,9 @@ export const server: Plugin = async ({ client }) => {
   autoRefreshTimer.unref?.()
 
   return {
+    dispose: async () => {
+      clearInterval(autoRefreshTimer)
+    },
     config: async (cfg: OpenCodeConfig) => {
       if (!cfg.provider) return
 

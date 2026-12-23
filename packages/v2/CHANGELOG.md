@@ -5,6 +5,17 @@ All notable changes to `@plangto/opencode_fc_additionals_v2` are documented here
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [1.7.43] - 2026-12-23
+
+### Changed
+- **GUI manifest:** `gui/plugin.toml` now matches the package version and points to the official contract 1.22 schema; README install examples use the current version.
+- **V2 host compatibility:** dev dependencies now match the declared `@opencode/plugin >=2.6.4 <3` peer range (`@opencode/plugin`/`@opencode/theme` 2.6.4, `@opentui/*` 0.9.18, peer minimum `>=0.8.0`).
+
+### Fixed
+- **Newer `@opencode/plugin` types:** replaced the removed private `DeepMutable` import with a local type and fixed the branded variant typing.
+- **Desktop GUI contract types:** corrected `RefreshResult` and `ActionResult` fields, used the full host `Editor` type, removed the invalid `iconButton` `raise` prop, and fixed host `setTimeout` callback typing.
+- **RPC docs:** README lists `editAccount` and `getAccountKey`.
+
 ## [1.7.42] - 2026-12-23
 
 ### Changed

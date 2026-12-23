@@ -1,7 +1,16 @@
 import type { Model } from "@opencode/plugin"
-import type { DeepMutable } from "@opencode/plugin/promise/types"
 import type { ApiStyle, EnrichedModel } from "./discover.js"
 import { isModelType, type ModelType } from "./rpc.js"
+
+type DeepMutable<A> = A extends (...args: never[]) => unknown
+  ? A
+  : A extends ReadonlyMap<infer K, infer V>
+    ? Map<DeepMutable<K>, DeepMutable<V>>
+    : A extends ReadonlyArray<infer I>
+      ? DeepMutable<I>[]
+      : A extends object
+        ? { -readonly [K in keyof A]: DeepMutable<A[K]> }
+        : A
 
 type MutableModel = DeepMutable<Model.Info>
 
@@ -231,7 +240,7 @@ export function thinkingVariant(
   return ids.has("on") ? "on" : undefined
 }
 
-type ModelWithExperimental = MutableModel & {
+type ModelWithExperimental = Omit<MutableModel, "experimental"> & {
   experimental?: { defaultVariant?: string } & Record<string, unknown>
 }
 

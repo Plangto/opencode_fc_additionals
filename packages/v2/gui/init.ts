@@ -52,12 +52,16 @@ interface RefreshResult {
   readonly updatedProviderIds: readonly string[]
   readonly warnings: readonly string[]
   readonly errors: readonly string[]
+  readonly providers?: readonly ProviderStatus[]
+  readonly cancelled?: boolean
 }
 
 interface ActionResult {
   readonly ok: boolean
   readonly message?: string
   readonly code?: string
+  readonly providerID?: string
+  readonly accounts?: readonly ProviderAccount[]
 }
 
 interface SessionThinkingPreference {
@@ -98,18 +102,7 @@ interface TextEditorConnection {
   Disconnect(): void
 }
 
-interface TextEditorSignal {
-  Connect(callback: (text: string) => void): TextEditorConnection
-}
-
-interface TextEditor {
-  Text(): string
-  SetText(text: string): void
-  Version(): number
-  Focus(): void
-  readonly Changed: TextEditorSignal
-  readonly Submitted: TextEditorSignal
-}
+interface TextEditor extends Editor {}
 
 interface EditProviderDialogState {
   readonly providerID: string
@@ -401,7 +394,7 @@ export default plugin.defineWindow((ctx) => {
         return await callRpc<T>(method, input)
       } catch (cause) {
         last = cause
-        if (attempt < delays.length) await new Promise((resolve) => setTimeout(resolve, delays[attempt]))
+        if (attempt < delays.length) await new Promise<void>((resolve) => setTimeout(() => resolve(), delays[attempt]))
       }
     }
     throw last
@@ -1095,7 +1088,6 @@ export default plugin.defineWindow((ctx) => {
           size: "small",
           color: "icon-strong",
           pin: { right: 4, top: 4 },
-          raise: true,
           disabled: loading || options.saving,
           onPress: view.Handler(options.onToggle),
         }),
@@ -1848,7 +1840,7 @@ export default plugin.defineWindow((ctx) => {
         // Status may also be transiently unavailable during the reload; try the idempotent save.
       }
       if (result?.ok === false) return result
-      if (attempt < 2) await new Promise((resolve) => setTimeout(resolve, attempt === 0 ? 100 : 250))
+      if (attempt < 2) await new Promise<void>((resolve) => setTimeout(() => resolve(), attempt === 0 ? 100 : 250))
     }
     throw last instanceof Error ? last : new Error("Auto refresh save failed.")
   }
