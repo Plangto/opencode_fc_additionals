@@ -462,6 +462,138 @@ test("GUI removes a deleted provider immediately and hides it from stale status 
   assert.equal(gui.hasLabel("proxy"), true)
 })
 
+test("GUI provider list rows have a trash delete button that confirms and removes the provider", async () => {
+  const provider = { id: "proxy", baseURL: "https://api.example.com/v1", models: 1, modelIDs: ["a"], modelDetails: [{ id: "a", name: "Model A" }] }
+  const other = { id: "other", baseURL: "https://other.example/v1", models: 1, modelIDs: ["b"], modelDetails: [{ id: "b", name: "Model B" }] }
+  const gui = await createGui({
+    providers: [provider, other],
+    confirm: true,
+    rpcResults: {
+      removeProvider: { ok: true, providerID: "proxy", message: "Provider 'proxy' removed." },
+    },
+  })
+  const deleteProxy = gui.walk(gui.tree(), (entry) => entry.kind === "iconButton" && entry.props.label === "Delete provider proxy").at(0)
+  assert.ok(deleteProxy, "list row has a delete icon button")
+  assert.equal(deleteProxy.props.icon, "trash")
+  assert.equal(deleteProxy.props.variant, "ghost")
+  assert.equal(deleteProxy.props.disabled, false)
+  assert.ok(gui.walk(gui.tree(), (entry) => entry.kind === "iconButton" && entry.props.label === "Delete provider other").at(0))
+  deleteProxy.props.onPress()
+  await new Promise((resolve) => setTimeout(resolve, 20))
+  assert.deepEqual(gui.calls.filter((call) => call.method === "removeProvider").map((call) => call.input), [{ providerID: "proxy" }])
+  assert.equal(gui.hasLabel("proxy"), false, "deleted provider leaves the list immediately")
+  assert.equal(gui.hasLabel("other"), true)
+  assert.equal(gui.toasts.at(-1).type, "success")
+  assert.equal(gui.toasts.at(-1).title, "Provider deleted")
+  assert.match(gui.toasts.at(-1).description, /proxy/)
+})
+
+test("GUI custom model rows have a trash delete button only for config-defined models and delete through removeModel", async () => {
+  const provider = {
+    id: "proxy",
+    baseURL: "https://api.example.com/v1",
+    models: 3,
+    modelIDs: ["custom-1", "fixture-a", "legacy"],
+    modelDetails: [
+      { id: "custom-1", name: "Custom One", source: "custom", context: 128000, output: 8192 },
+      { id: "fixture-a", name: "Fixture A", source: "discovered", context: 64000 },
+      { id: "legacy", name: "Legacy" },
+    ],
+  }
+  const gui = await createGui({
+    selected: "proxy",
+    providers: [provider],
+    confirm: true,
+    rpcResults: {
+      removeModel: { ok: true, message: "Model 'custom-1' removed from provider 'proxy' in opencode.jsonc." },
+    },
+  })
+  const deleteButtons = gui.walk(gui.tree(), (entry) => entry.kind === "iconButton" && String(entry.props.label ?? "").startsWith("Delete model "))
+  assert.deepEqual(deleteButtons.map((entry) => entry.props.label), ["Delete model custom-1"])
+  assert.equal(deleteButtons[0].props.icon, "trash")
+  assert.equal(deleteButtons[0].props.variant, "ghost")
+  const statusCalls = gui.calls.filter((call) => call.method === "status").length
+
+  deleteButtons[0].props.onPress()
+  await new Promise((resolve) => setTimeout(resolve, 20))
+  assert.deepEqual(gui.calls.filter((call) => call.method === "removeModel").map((call) => call.input), [
+    { providerID: "proxy", modelID: "custom-1" },
+  ])
+  assert.equal(gui.toasts.at(-1).type, "success")
+  assert.equal(gui.toasts.at(-1).title, "Model deleted")
+  assert.match(gui.toasts.at(-1).description, /custom-1/)
+  assert.equal(gui.hasLabel("custom-1"), false, "deleted model row disappears immediately")
+  assert.equal(gui.hasLabel("fixture-a"), true)
+  assert.equal(gui.selected(), "proxy")
+  assert.equal(gui.calls.filter((call) => call.method === "status").length, statusCalls, "no racing status refresh after delete")
+
+  // A stale status reload still containing the deleted model must not resurrect the row.
+  gui.setStatus([provider])
+  gui.handlers["config.updated"]()
+  await new Promise((resolve) => setTimeout(resolve, 20))
+  assert.equal(gui.hasLabel("custom-1"), false)
+  assert.equal(gui.hasLabel("fixture-a"), true)
+
+  // Once a status confirms the model is gone, a later re-add with the same ID is shown again.
+  const confirmedGone = { ...provider, models: 2, modelIDs: ["fixture-a", "legacy"], modelDetails: provider.modelDetails.filter((entry) => entry.id !== "custom-1") }
+  gui.setStatus([confirmedGone])
+  gui.handlers["config.updated"]()
+  await new Promise((resolve) => setTimeout(resolve, 20))
+  assert.equal(gui.hasLabel("custom-1"), false)
+  gui.setStatus([provider])
+  gui.handlers["config.updated"]()
+  await new Promise((resolve) => setTimeout(resolve, 20))
+  assert.equal(gui.hasLabel("custom-1"), true)
+})
+
+test("GUI model delete failure reports the server error and keeps the row", async () => {
+  const provider = {
+    id: "proxy",
+    baseURL: "https://api.example.com/v1",
+    models: 1,
+    modelIDs: ["custom-1"],
+    modelDetails: [{ id: "custom-1", source: "custom" }],
+  }
+  const gui = await createGui({
+    selected: "proxy",
+    providers: [provider],
+    confirm: true,
+    rpcResults: {
+      removeModel: { ok: false, code: "invalid", message: "Model 'custom-1' is not a custom model defined in the global OpenCode config." },
+    },
+  })
+  const button = gui.walk(gui.tree(), (entry) => entry.kind === "iconButton" && entry.props.label === "Delete model custom-1").at(0)
+  button.props.onPress()
+  await new Promise((resolve) => setTimeout(resolve, 20))
+  assert.equal(gui.calls.filter((call) => call.method === "removeModel").length, 1)
+  assert.equal(gui.toasts.at(-1).type, "error")
+  assert.equal(gui.toasts.at(-1).title, "Model not deleted")
+  assert.match(gui.toasts.at(-1).description, /not a custom model/)
+  assert.equal(gui.hasLabel("custom-1"), true, "failed delete leaves the row visible")
+  assert.equal(gui.selected(), "proxy")
+})
+
+test("GUI delete buttons do nothing when the confirmation is cancelled", async () => {
+  const provider = {
+    id: "proxy",
+    baseURL: "https://api.example.com/v1",
+    models: 1,
+    modelIDs: ["custom-1"],
+    modelDetails: [{ id: "custom-1", source: "custom" }],
+  }
+  const list = await createGui({ providers: [provider], confirm: false })
+  list.walk(list.tree(), (entry) => entry.kind === "iconButton" && entry.props.label === "Delete provider proxy").at(0).props.onPress()
+  await new Promise((resolve) => setTimeout(resolve, 15))
+  assert.equal(list.calls.filter((call) => call.method === "removeProvider").length, 0)
+  assert.equal(list.hasLabel("proxy"), true)
+
+  const detail = await createGui({ selected: "proxy", providers: [provider], confirm: false })
+  detail.walk(detail.tree(), (entry) => entry.kind === "iconButton" && entry.props.label === "Delete model custom-1").at(0).props.onPress()
+  await new Promise((resolve) => setTimeout(resolve, 15))
+  assert.equal(detail.calls.filter((call) => call.method === "removeModel").length, 0)
+  assert.equal(detail.hasLabel("custom-1"), true)
+})
+
 test("GUI opencode_fc_additionals settings page holds the provider request timeout and Providers+ no longer shows session/timeout rows", async () => {
   const gui = await createGui({
     statusExtra: { requestTimeoutSeconds: 180 },

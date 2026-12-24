@@ -6,13 +6,13 @@ import { catalogProviderModelIDs, discoverAndEnrich, enrichManualModel, normaliz
 import { applyLimitOverrides, applyNativeModel, applyThinkingPreference, thinkingVariant, toNativeModel, toNativeModels, type ModelLimitOverride, type NativeModel, type ThinkingPreference } from "./model.js"
 import type { PluginOptions, ModelOptions, ProviderOptions } from "./options.js"
 import { DEFAULT_REQUEST_TIMEOUT_SECONDS, MAX_REQUEST_TIMEOUT_SECONDS, MIN_REQUEST_TIMEOUT_SECONDS } from "./options.js"
-import { ConfigError, persistAutoRefresh, persistManualModels, persistModelLimit, persistModelThinking, persistProvider, persistRequestTimeout, readConfiguredModelsSync, readProviders, removeProvider as removeProviderFromConfig, resolveGlobalConfigDir, updateProvider as updateProviderInConfig, type PersistedModel } from "./persist.js"
+import { ConfigError, persistAutoRefresh, persistManualModels, persistModelLimit, persistModelThinking, persistProvider, persistRequestTimeout, readConfiguredModelsSync, readProviders, removeManualModel, removeProvider as removeProviderFromConfig, resolveGlobalConfigDir, updateProvider as updateProviderInConfig, type PersistedModel } from "./persist.js"
 import { markSettingsSaved, readCachedInventories, recentSettingsSaveSources, removeCachedInventory, writeCachedInventory, type CachedInventory } from "./inventory-cache.js"
-import { MODEL_TYPES, isModelType, type AccountKeyInput, type AccountKeyResult, type AddAccountInput, type AddModelLimit, type EditAccountInput, type AddModelResult, type AddProviderResult, type ManageResult, type ModelDetail, type ModelType, type ProviderAccount, type ProviderStatus, type RefreshResult, type RemoveAccountInput, type RemoveProviderInput, type SessionContextInfo, type SessionThinkingEntry, type SetAutoRefreshResult, type SetModelLimitInput, type SetModelLimitResult, type SetModelThinkingInput, type SetModelThinkingResult, type SetRequestTimeoutResult, type SetSessionAutoCompactInput, type SetSessionAutoCompactResult, type SetSessionContextInput, type SetSessionContextResult, type SetSessionThinkingInput, type SetSessionThinkingResult, type SettingsInfo, type SwitchAccountInput, type UpdateProviderInput } from "./rpc.js"
+import { MODEL_TYPES, isModelType, type AccountKeyInput, type AccountKeyResult, type AddAccountInput, type AddModelLimit, type EditAccountInput, type AddModelResult, type AddProviderResult, type ManageResult, type ModelDetail, type ModelType, type ProviderAccount, type ProviderStatus, type RefreshResult, type RemoveAccountInput, type RemoveModelInput, type RemoveProviderInput, type SessionContextInfo, type SessionThinkingEntry, type SetAutoRefreshResult, type SetModelLimitInput, type SetModelLimitResult, type SetModelThinkingInput, type SetModelThinkingResult, type SetRequestTimeoutResult, type SetSessionAutoCompactInput, type SetSessionAutoCompactResult, type SetSessionContextInput, type SetSessionContextResult, type SetSessionThinkingInput, type SetSessionThinkingResult, type SettingsInfo, type SwitchAccountInput, type UpdateProviderInput } from "./rpc.js"
 import { SESSION_AUTO_COMPACT_MAX, SESSION_AUTO_COMPACT_MIN, SESSION_AUTO_COMPACT_STORAGE_PREFIX, SESSION_CONTEXT_MAX, SESSION_CONTEXT_MIN, SESSION_CONTEXT_STORAGE_PREFIX, SESSION_THINKING_STORAGE_PREFIX, autoCompactThreshold, contextOverrideLimit, derivedContextModelID, formatTokens, parseDerivedContextModelID } from "./session-context.js"
 import { CancelledError, SafeError, checkBaseURL, displayURL, fingerprint, isHttpUrl, safeMessage, urlSecrets } from "./secure.js"
 
-export type { AccountKeyInput, AccountKeyResult, AddAccountInput, AddModelResult, AddProviderResult, EditAccountInput, ManageResult, ProviderAccount, ProviderStatus, RefreshResult, RemoveAccountInput, RemoveProviderInput, SetAutoRefreshInput, SetAutoRefreshResult, SetModelLimitInput, SetModelLimitResult, SetModelThinkingInput, SetModelThinkingResult, SetRequestTimeoutResult, SetSessionAutoCompactInput, SetSessionAutoCompactResult, SetSessionThinkingInput, SetSessionThinkingResult, SettingsInfo, SwitchAccountInput, UpdateProviderInput } from "./rpc.js"
+export type { AccountKeyInput, AccountKeyResult, AddAccountInput, AddModelResult, AddProviderResult, EditAccountInput, ManageResult, ProviderAccount, ProviderStatus, RefreshResult, RemoveAccountInput, RemoveModelInput, RemoveProviderInput, SetAutoRefreshInput, SetAutoRefreshResult, SetModelLimitInput, SetModelLimitResult, SetModelThinkingInput, SetModelThinkingResult, SetRequestTimeoutResult, SetSessionAutoCompactInput, SetSessionAutoCompactResult, SetSessionThinkingInput, SetSessionThinkingResult, SettingsInfo, SwitchAccountInput, UpdateProviderInput } from "./rpc.js"
 
 export const NATIVE_PACKAGE = "@opencode/ai/providers/openai-compatible"
 /** Native Anthropic Messages-style package: same discovery, different wire protocol. */
@@ -2529,6 +2529,102 @@ export function createService(host: Host, options: PluginOptions, runtime: Servi
     )
   }
 
+  /** Drops cached per-model state so a removed custom model cannot reappear from stale folds. */
+  function clearModelState(providerID: string, modelID: string): void {
+    const current = optionOverrides.get(providerID)
+    if (current?.models !== undefined && Object.prototype.hasOwnProperty.call(current.models, modelID)) {
+      const models: Record<string, ModelOptions> = { ...current.models }
+      delete models[modelID]
+      const { models: _removedModels, ...rest } = current
+      if (Object.keys(models).length > 0) optionOverrides.set(providerID, { ...rest, models })
+      else if (Object.keys(rest).length > 0) optionOverrides.set(providerID, rest)
+      else optionOverrides.delete(providerID)
+    }
+    const custom = customModels.get(providerID)
+    if (custom !== undefined) {
+      const remaining = custom.filter((detail) => detail.id !== modelID)
+      if (remaining.length > 0) customModels.set(providerID, remaining)
+      else customModels.delete(providerID)
+    }
+    modelCatalog.delete(catalogKey(providerID, modelID))
+  }
+
+  async function removeModelLocked(input: RemoveModelInput, signal: AbortSignal): Promise<ManageResult> {
+    const idError = validateProviderId(input.providerID)
+    if (idError) return { ok: false, code: "invalid", message: idError }
+    const id = input.providerID
+    const modelID = typeof input.modelID === "string" ? input.modelID.trim() : ""
+    if (!modelID || modelID.includes("#") || modelID.length > 1024) {
+      return { ok: false, code: "invalid", message: "Invalid model ID." }
+    }
+    await ensureObserved(signal)
+    await ensureOwnership(signal)
+    checkpoint(signal)
+    const directory = resolveGlobalConfigDir()
+    let entry: unknown
+    try {
+      entry = (await readProviders(directory))[id]
+    } catch (error) {
+      if (error instanceof CancelledError) throw error
+      return {
+        ok: false,
+        code: error instanceof ConfigError && (error.code === "invalid" || error.code === "conflict") ? error.code : "config_error",
+        message: safeMessage(error),
+      }
+    }
+    if (entry === undefined || !isRecord(entry)) {
+      return { ok: false, code: "invalid", message: `Provider '${id}' does not exist in the global OpenCode config.` }
+    }
+    const configuredModels = isRecord(entry.models) ? entry.models : undefined
+    if (configuredModels === undefined || !Object.prototype.hasOwnProperty.call(configuredModels, modelID)) {
+      return {
+        ok: false,
+        code: "invalid",
+        message: `Model '${modelID}' is not a custom model defined in the global OpenCode config for provider '${id}'; discovered models cannot be deleted here.`,
+      }
+    }
+    let configPath: string
+    try {
+      const removed = await removeManualModel(directory, id, modelID, { signal })
+      configPath = removed.path
+      noteSettingsSaved()
+    } catch (error) {
+      if (error instanceof CancelledError) throw error
+      return {
+        ok: false,
+        code: error instanceof ConfigError && (error.code === "invalid" || error.code === "conflict") ? error.code : "config_error",
+        message: safeMessage(error),
+      }
+    }
+    checkpoint(signal)
+    clearModelState(id, modelID)
+    let reloadWarning = ""
+    try {
+      await reloadHost(signal)
+    } catch (error) {
+      if (error instanceof CancelledError) throw error
+      reloadWarning = ` OpenCode reload failed: ${safeMessage(error)}`
+    }
+    // The host may not have folded the config write yet when reloadHost runs; keep the
+    // removed model hidden from stale status until a later fold catches up.
+    clearModelState(id, modelID)
+    await refreshAccountCache()
+    return {
+      ok: true,
+      providerID: id,
+      message: `Model '${modelID}' removed from provider '${id}' in ${configPath}.${reloadWarning}`,
+    }
+  }
+
+  function removeModel(input: RemoveModelInput, call: CallOptions = {}): Promise<ManageResult> {
+    const signal = link(call.signal)
+    return serialize(
+      signal,
+      () => removeModelLocked(input, signal),
+      () => ({ ok: false, code: "cancelled", message: "Cancelled: the request was aborted or the plugin was unloaded. Nothing was changed." }),
+    )
+  }
+
   interface CapturedKeyAccount {
     readonly credentialID: string
     readonly label: string
@@ -4158,6 +4254,7 @@ export function createService(host: Host, options: PluginOptions, runtime: Servi
     switchAccount,
     removeAccount,
     removeProvider,
+    removeModel,
     updateProvider,
     setAutoRefresh,
     setModelThinking,

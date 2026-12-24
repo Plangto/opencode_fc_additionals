@@ -1,12 +1,12 @@
 ﻿import type { Plugin } from "@opencode/plugin"
 import { parseOptions } from "./options.js"
 import { DynamicProvidersRpc, MODEL_TYPES, isModelType } from "./rpc.js"
-import { createService, legacyEnvName, type AccountKeyInput, type AddAccountInput, type AddModelInput, type AddProviderInput, type EditAccountInput, type RefreshResult, type RemoveAccountInput, type RemoveProviderInput, type SetAutoRefreshInput, type SetAutoRefreshResult, type SetModelLimitInput, type SetModelLimitResult, type SetModelThinkingInput, type SetModelThinkingResult, type SetSessionThinkingInput, type SwitchAccountInput, type UpdateProviderInput } from "./service.js"
+import { createService, legacyEnvName, type AccountKeyInput, type AddAccountInput, type AddModelInput, type AddProviderInput, type EditAccountInput, type RefreshResult, type RemoveAccountInput, type RemoveModelInput, type RemoveProviderInput, type SetAutoRefreshInput, type SetAutoRefreshResult, type SetModelLimitInput, type SetModelLimitResult, type SetModelThinkingInput, type SetModelThinkingResult, type SetSessionThinkingInput, type SwitchAccountInput, type UpdateProviderInput } from "./service.js"
 
 export const id = "opencode-fc-additionals-v2"
 
 export { DynamicProvidersRpc, RPC_ID } from "./rpc.js"
-export type { AccountKeyInput, AccountKeyResult, AddAccountInput, AddModelResult, AddProviderResult, EditAccountInput, ManageResult, ProviderAccount, ProviderStatus, RefreshResult, RemoveAccountInput, RemoveProviderInput, SetAutoRefreshResult, SetModelLimitResult, SetModelThinkingResult, SetSessionThinkingResult, SwitchAccountInput, UpdateProviderInput } from "./rpc.js"
+export type { AccountKeyInput, AccountKeyResult, AddAccountInput, AddModelResult, AddProviderResult, EditAccountInput, ManageResult, ProviderAccount, ProviderStatus, RefreshResult, RemoveAccountInput, RemoveModelInput, RemoveProviderInput, SetAutoRefreshResult, SetModelLimitResult, SetModelThinkingResult, SetSessionThinkingResult, SwitchAccountInput, UpdateProviderInput } from "./rpc.js"
 
 function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === "object" && value !== null && !Array.isArray(value)
@@ -145,6 +145,15 @@ export function parseRemoveProviderInput(raw: unknown): RemoveProviderInput | st
   const providerID = optionalString(raw.providerID)?.trim()
   if (!providerID) return "Invalid input: providerID is required."
   return { providerID }
+}
+
+export function parseRemoveModelInput(raw: unknown): RemoveModelInput | string {
+  if (!isRecord(raw)) return "Invalid input: expected an object."
+  const providerID = optionalString(raw.providerID)?.trim()
+  const modelID = optionalString(raw.modelID)?.trim()
+  if (!providerID) return "Invalid input: providerID is required."
+  if (!modelID) return "Invalid input: modelID is required."
+  return { providerID, modelID }
 }
 
 export function parseUpdateProviderInput(raw: unknown): UpdateProviderInput | string {
@@ -462,6 +471,11 @@ const setup: Plugin.Plugin["setup"] = async (ctx) => {
       const parsed = parseRemoveProviderInput(input)
       if (typeof parsed === "string") return { ok: false, code: "invalid", message: parsed }
       return service.removeProvider(parsed, { signal: context?.signal })
+    },
+    removeModel: async (input, context) => {
+      const parsed = parseRemoveModelInput(input)
+      if (typeof parsed === "string") return { ok: false, code: "invalid", message: parsed }
+      return service.removeModel(parsed, { signal: context?.signal })
     },
     updateProvider: async (input, context) => {
       const parsed = parseUpdateProviderInput(input)

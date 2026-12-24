@@ -8,10 +8,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ## [Unreleased]
 
 ### Added
+- **V2 package 1.7.44**: Providers+ provider list rows have a trash delete button and every config-defined custom model row has a trash delete button; the new `removeModel` RPC deletes a custom model from the global config and clears its plugin options while rejecting discovered models.
 - **V2 package 1.7.15-1.7.26**: new `updateProvider` RPC changes a provider's display name, base URL or ID (renaming moves `providers.<id>` and this plugin's per-provider options). The Desktop GUI Edit button opens one modal dialog for ID, display name and base URL. The V2 TUI Providers+ detail view has an **Edit provider** action (key `e`) with the same fields prefilled. Account rows have an **Edit** modal for account name and API key; the key is hidden as dots with an eye button inside the field to show or hide it (`getAccountKey` RPC reads it on demand). See `packages/v2/CHANGELOG.md`.
 - **V1 TUI parity:** new `/providers` Providers+ menu (provider list, add, refresh all, edit, add models, reload one provider, auto refresh, model settings, delete), plus `/delete-provider`, `/model-settings` and per-provider 5h `autoRefresh` with a server timer. New `delete-provider` and `model-settings` agent tools.
 
 ### Changed
+- **V2 package 1.7.44**: version, GUI manifest and README updated for the custom-model delete flow and provider list delete buttons.
 - **V2 package 1.7.43**: GUI manifest version/schema and README install version updated; V2 dev dependencies aligned with `@opencode/plugin` 2.6.4 and `@opentui` 0.8+; newer plugin type compatibility fixes.
 - **V2 package 1.7.42**: the `Subagents` row uses OpenCode's own chevron icon (`chevron-right` / `chevron-down`) at the end of the row.
 - **V2 package 1.7.41**: composer button shows `Auto-compact · Off` or the main threshold; the `Subagents` section is a plain row with text first and a chevron at the end. Subagent auto-compact works while main auto-compact is off.

@@ -618,6 +618,18 @@ export const DynamicProvidersRpc = {
       },
       output: manageOutput,
     },
+    removeModel: {
+      input: {
+        type: "object",
+        properties: {
+          providerID,
+          modelID: { type: "string", minLength: 1, maxLength: 1024 },
+        },
+        required: ["providerID", "modelID"],
+        additionalProperties: false,
+      },
+      output: manageOutput,
+    },
     updateProvider: {
       input: {
         type: "object",
@@ -953,6 +965,11 @@ export type RemoveAccountInput = {
 
 export type RemoveProviderInput = {
   readonly providerID: string
+}
+
+export type RemoveModelInput = {
+  readonly providerID: string
+  readonly modelID: string
 }
 
 export type UpdateProviderInput = {

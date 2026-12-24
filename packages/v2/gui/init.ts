@@ -217,6 +217,9 @@ export default plugin.defineWindow((ctx) => {
   let activeSessionId: string | undefined
   const changed = ctx.CreateSignal()
   const removedProviderIDs = new Set<string>()
+  // Per-provider model IDs deleted in this window: stale status snapshots can briefly still
+  // list them after the config save hot reload, so hide them until a status confirms they are gone.
+  const removedModelIDs = new Map<string, Set<string>>()
   // Latest requested auto-refresh state per provider while a save is in flight; optimistic UI
   // state survives status reloads triggered by the config-save plugin hot reload.
   const autoRefreshDesired = new Map<string, boolean>()
@@ -400,6 +403,19 @@ export default plugin.defineWindow((ctx) => {
     throw last
   }
 
+  function markModelRemoved(providerID: string, modelID: string): void {
+    const models = removedModelIDs.get(providerID)
+    if (models) models.add(modelID)
+    else removedModelIDs.set(providerID, new Set([modelID]))
+  }
+
+  function unmarkModelRemoved(providerID: string, modelID: string): void {
+    const models = removedModelIDs.get(providerID)
+    if (!models) return
+    models.delete(modelID)
+    if (models.size === 0) removedModelIDs.delete(providerID)
+  }
+
   function adoptProviders(next: readonly ProviderStatus[]): void {
     let list = [...next]
     // A deleted provider can briefly reappear in a stale status while the config-save hot
@@ -407,6 +423,34 @@ export default plugin.defineWindow((ctx) => {
     for (const id of [...removedProviderIDs]) {
       if (list.some((provider) => provider.id === id)) list = list.filter((provider) => provider.id !== id)
       else removedProviderIDs.delete(id)
+    }
+    // Same protection for deleted custom models: hide them from stale snapshots until the
+    // provider's status no longer lists them anywhere.
+    for (const [providerID, modelIDs] of [...removedModelIDs]) {
+      const provider = list.find((entry) => entry.id === providerID)
+      if (!provider) {
+        removedModelIDs.delete(providerID)
+        continue
+      }
+      const details = Array.isArray(provider.modelDetails) ? provider.modelDetails : []
+      const ids = Array.isArray(provider.modelIDs) ? provider.modelIDs : []
+      const stillListed = [...modelIDs].some((id) => details.some((detail) => detail.id === id) || ids.includes(id))
+      if (!stillListed) {
+        removedModelIDs.delete(providerID)
+        continue
+      }
+      const remainingDetails = details.filter((detail) => !modelIDs.has(detail.id))
+      const remainingIDs = ids.filter((id) => !modelIDs.has(id))
+      list = list.map((entry) =>
+        entry.id !== providerID
+          ? entry
+          : {
+              ...entry,
+              ...(Array.isArray(entry.modelDetails) ? { modelDetails: remainingDetails } : {}),
+              modelIDs: remainingIDs,
+              models: remainingIDs.length,
+            },
+      )
     }
     list = list.map((provider) => {
       const desired = autoRefreshDesired.get(provider.id)
@@ -562,6 +606,7 @@ export default plugin.defineWindow((ctx) => {
         if (res?.ok) {
           Toast.Success("Provider added", res.message ?? `Provider '${providerID}' added.`)
           removedProviderIDs.delete(providerID)
+          removedModelIDs.delete(providerID)
           selectProvider(providerID)
           await loadStatus()
         } else {
@@ -827,6 +872,7 @@ export default plugin.defineWindow((ctx) => {
           Toast.Success("Provider updated", res.message ?? `Provider '${finalID}' updated.`)
           if (finalID !== provider.id) {
             removedProviderIDs.add(provider.id)
+            removedModelIDs.delete(provider.id)
             autoRefreshDesired.delete(provider.id)
             autoRefreshConfirmed.delete(provider.id)
             providers = providers.map((entry) =>
@@ -879,6 +925,7 @@ export default plugin.defineWindow((ctx) => {
         Toast.Success("Provider updated", res.message ?? `Provider '${finalID}' updated.`)
         if (finalID !== state.providerID) {
           removedProviderIDs.add(state.providerID)
+          removedModelIDs.delete(state.providerID)
           autoRefreshDesired.delete(state.providerID)
           autoRefreshConfirmed.delete(state.providerID)
           providers = providers.map((entry) =>
@@ -1731,6 +1778,7 @@ export default plugin.defineWindow((ctx) => {
         })
         if (res?.ok) {
           Toast.Success("Models added", res.message ?? `Added ${modelIDs.length} model(s).`)
+          for (const added of res.added ?? modelIDs) unmarkModelRemoved(provider.id, added)
           await loadStatus()
         } else {
           Toast.Error("Models not added", res?.message ?? "Request failed.")
@@ -2223,6 +2271,7 @@ export default plugin.defineWindow((ctx) => {
         if (res?.ok) {
           Toast.Success("Provider deleted", res.message ?? `Provider '${provider.id}' deleted.`)
           removedProviderIDs.add(provider.id)
+          removedModelIDs.delete(provider.id)
           autoRefreshDesired.delete(provider.id)
           autoRefreshConfirmed.delete(provider.id)
           selectProvider(null)
@@ -2237,6 +2286,49 @@ export default plugin.defineWindow((ctx) => {
         }
       } catch (cause) {
         Toast.Error("Provider not deleted", errorText(cause))
+      } finally {
+        end(key)
+      }
+    })
+  }
+
+  function removeModelFlow(provider: ProviderStatus, model: ModelDetail): void {
+    const key = `remove-model:${provider.id}:${model.id}`
+    if (isBusy(key)) return
+    task.spawn(async () => {
+      try {
+        const confirmed = await Dialog.ConfirmAsync({
+          title: `Delete model — ${model.id}`,
+          body: `Delete custom model '${model.id}' from provider '${provider.id}' in your global OpenCode config?`,
+          confirmLabel: "Delete model",
+          destructive: true,
+        })
+        if (!confirmed) return
+        if (!begin(key)) return
+        const res = await callRpc<ActionResult>("removeModel", { providerID: provider.id, modelID: model.id })
+        if (res?.ok) {
+          Toast.Success("Model deleted", res.message ?? `Model '${model.id}' deleted.`)
+          markModelRemoved(provider.id, model.id)
+          // Drop the row immediately and update the shared cache: a config-save reload can
+          // briefly serve a stale status containing the removed model.
+          providers = providers.map((entry) => {
+            if (entry.id !== provider.id) return entry
+            const modelDetails = entry.modelDetails?.filter((detail) => detail.id !== model.id)
+            const modelIDs = entry.modelIDs.filter((id) => id !== model.id)
+            return {
+              ...entry,
+              ...(modelDetails !== undefined ? { modelDetails } : {}),
+              modelIDs,
+              models: modelIDs.length,
+            }
+          })
+          cacheProviders()
+          touch()
+        } else {
+          Toast.Error("Model not deleted", res?.message ?? "Request failed.")
+        }
+      } catch (cause) {
+        Toast.Error("Model not deleted", errorText(cause))
       } finally {
         end(key)
       }
@@ -2884,6 +2976,7 @@ export default plugin.defineWindow((ctx) => {
       if (provider.lastError) badges.push(ui.badge({ text: "error", variant: "danger" }))
       const activeAccount = (provider.accounts ?? []).find((account) => account.active)
       const refreshing = isBusy(`refresh:${provider.id}`)
+      const deleting = isBusy(`remove-provider:${provider.id}`)
       return ui.frame(
         {
           key: `provider-${provider.id}`,
@@ -2935,6 +3028,16 @@ export default plugin.defineWindow((ctx) => {
             disabled: isEditingProvider(provider.id),
             onPress: view.Handler(() => openEditProvider(provider)),
           }),
+          ui.iconButton({
+            key: `delete-${provider.id}`,
+            icon: "trash",
+            label: `Delete provider ${provider.id}`,
+            help: deleting ? "Deleting provider..." : "Delete provider",
+            variant: "ghost",
+            size: "small",
+            disabled: deleting,
+            onPress: view.Handler(() => removeProviderFlow(provider)),
+          }),
           ui.button({ text: "Open", size: "small", variant: "outline", onPress: open }),
         ],
       )
@@ -2951,9 +3054,11 @@ export default plugin.defineWindow((ctx) => {
     if (model.reasoning) meta.push("reasoning")
     const type = model.type ?? "chat"
     const badges: UiNode[] = []
-    if (model.source === "custom") badges.push(ui.badge({ text: "custom", variant: "neutral" }))
+    const custom = model.source === "custom"
+    if (custom) badges.push(ui.badge({ text: "custom", variant: "neutral" }))
     if (type !== "chat") badges.push(ui.badge({ text: type, variant: "neutral" }))
     if (model.thinking) badges.push(ui.badge({ text: "thinking", variant: "accent" }))
+    const deletingModel = isBusy(`remove-model:${provider.id}:${model.id}`)
     return ui.frame(
       {
         key: `model-${model.id}`,
@@ -2986,6 +3091,20 @@ export default plugin.defineWindow((ctx) => {
           disabled: isBusy(`limit:${provider.id}:${model.id}`),
           onPress: view.Handler(() => openModelSettings(provider, model, sessionId)),
         }),
+        ...(custom
+          ? [
+              ui.iconButton({
+                key: `delete-model-${provider.id}-${model.id}`,
+                icon: "trash",
+                label: `Delete model ${model.id}`,
+                help: deletingModel ? "Deleting model..." : "Delete custom model",
+                variant: "ghost",
+                size: "small",
+                disabled: deletingModel,
+                onPress: view.Handler(() => removeModelFlow(provider, model)),
+              }),
+            ]
+          : []),
       ],
     )
   }

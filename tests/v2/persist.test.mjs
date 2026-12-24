@@ -4,7 +4,7 @@ import fs from "node:fs/promises"
 import path from "node:path"
 import os from "node:os"
 import fsSync from "node:fs"
-import { persistProvider, persistModelThinking, readProviderIds, resolveConfigPath, ConfigError } from "../../packages/v2/dist/v2/persist.js"
+import { persistProvider, persistModelThinking, readProviderIds, removeManualModel, resolveConfigPath, ConfigError } from "../../packages/v2/dist/v2/persist.js"
 import { createRequire } from "node:module"
 import { spawn } from "node:child_process"
 import { SYMLINK_SKIP, tempDir } from "./helpers.mjs"
@@ -360,6 +360,73 @@ test("persistModelThinking rejects malformed config and relative directories wit
   await assert.rejects(persistModelThinking(dir, "proxy", "m", { enabled: true }), (error) => error instanceof ConfigError && error.code === "malformed")
   assert.equal(await fs.readFile(file, "utf8"), broken)
   await assert.rejects(persistModelThinking("relative/dir", "proxy", "m", { enabled: true }), (error) => error.code === "invalid")
+})
+
+test("removeManualModel removes only the chosen config model, preserves comments/siblings and clears its plugin options", async () => {
+  const dir = await tempDir()
+  const file = path.join(dir, "opencode.jsonc")
+  await fs.writeFile(
+    file,
+    `{
+  // keep root comment
+  "providers": {
+    "proxy": {
+      // keep model comment
+      "models": {
+        "keep": { "name": "Keep", "limit": { "context": 64000 } },
+        "drop": { "name": "Drop", "limit": { "input": 128000, "output": 4096 } }
+      },
+      "settings": { "baseURL": "https://api.example.com/v1" },
+      "headers": { "X-Team": "a" }
+    },
+    "other": { "models": { "x": { "name": "X" } } }
+  },
+  "plugins": [
+    {
+      "package": "@plangto/opencode_fc_additionals_v2",
+      "options": {
+        "providers": {
+          "proxy": {
+            "discover": true,
+            "models": {
+              "keep": { "limit": { "input": 32000 } },
+              "drop": { "thinking": { "enabled": false }, "limit": { "input": 128000 } }
+            }
+          }
+        }
+      }
+    },
+    "@plangto/opencode_fc_additionals_v2@1.0.2"
+  ]
+}
+`,
+  )
+  const result = await removeManualModel(dir, "proxy", "drop")
+  assert.equal(result.path, file)
+  const text = await fs.readFile(file, "utf8")
+  assert.match(text, /keep root comment/)
+  assert.match(text, /keep model comment/)
+  const parsed = parseJsonc(text)
+  assert.deepEqual(parsed.providers.proxy.models, { keep: { name: "Keep", limit: { context: 64000 } } })
+  assert.deepEqual(parsed.providers.proxy.headers, { "X-Team": "a" })
+  assert.deepEqual(parsed.providers.other, { models: { x: { name: "X" } } })
+  assert.equal("drop" in parsed.plugins[0].options.providers.proxy.models, false)
+  assert.deepEqual(parsed.plugins[0].options.providers.proxy.models.keep, { limit: { input: 32000 } })
+  assert.equal(parsed.plugins[0].options.providers.proxy.discover, true)
+  assert.equal(parsed.plugins[1], "@plangto/opencode_fc_additionals_v2@1.0.2")
+
+  await assert.rejects(removeManualModel(dir, "proxy", "drop"), (error) => error instanceof ConfigError && error.code === "invalid")
+  await assert.rejects(removeManualModel(dir, "proxy", "missing"), (error) => error.code === "invalid")
+  await assert.rejects(removeManualModel(dir, "other", "keep"), (error) => error.code === "invalid")
+  await assert.rejects(removeManualModel("relative/dir", "proxy", "keep"), (error) => error.code === "invalid")
+
+  // Removing the last model of a provider leaves an empty models map and prunes empty
+  // plugin-model containers while keeping unrelated provider options.
+  await removeManualModel(dir, "proxy", "keep")
+  const after = parseJsonc(await fs.readFile(file, "utf8"))
+  assert.deepEqual(after.providers.proxy.models, {})
+  assert.equal(after.plugins[0].options.providers.proxy.models, undefined)
+  assert.equal(after.plugins[0].options.providers.proxy.discover, true)
 })
 
 test("R6: a stale lock from a dead process is broken; cancellation before replace writes nothing", async () => {

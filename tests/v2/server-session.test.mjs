@@ -3,7 +3,7 @@ import assert from "node:assert/strict"
 import fs from "node:fs/promises"
 import path from "node:path"
 import plugin, { id as pluginID, parseAddModelInput } from "../../packages/v2/dist/v2/server.js"
-import { DynamicProvidersRpc, MODEL_TYPES, RPC_ID, isAddModelResult, isAddProviderResult, isModelDetail, isRefreshResult, isSetAutoRefreshResult, isSetModelLimitResult, isSetModelThinkingResult, isSetSessionThinkingResult, isStatusResult } from "../../packages/v2/dist/v2/rpc.js"
+import { DynamicProvidersRpc, MODEL_TYPES, RPC_ID, isAddModelResult, isAddProviderResult, isManageResult, isModelDetail, isRefreshResult, isSetAutoRefreshResult, isSetModelLimitResult, isSetModelThinkingResult, isSetSessionThinkingResult, isStatusResult } from "../../packages/v2/dist/v2/rpc.js"
 import { clearModelsDevCache } from "../../packages/v2/dist/v2/discover.js"
 import { createService } from "../../packages/v2/dist/v2/service.js"
 import { parseOptions } from "../../packages/v2/dist/v2/options.js"
@@ -278,6 +278,102 @@ test("addModel defaults custom model limits to 128k/4k, defaults thinking off, a
     assert.equal(proxy.modelDetails.find((d) => d.id === "custom-1").source, "custom")
     assert.equal(proxy.modelDetails.find((d) => d.id === "fixture-b").source, "discovered")
     assert.equal(isStatusResult(status), true)
+  } finally {
+    await cleanup()
+  }
+})
+
+test("removeModel deletes only a custom config model, clears its plugin overrides, reloads the host and rejects discovered/unknown IDs", async () => {
+  fixture.state.models = ["fixture-a"]
+  const directory = await tempDir()
+  const configPath = configFile(directory)
+  await fs.writeFile(
+    configPath,
+    JSON.stringify(
+      { plugins: [{ package: "@plangto/opencode_fc_additionals_v2" }], providers: { proxy: { settings: { baseURL: fixture.baseURL } } } },
+      null,
+      2,
+    ),
+  )
+  const { host, cleanup } = await boot({ directory, configFromFile: true })
+  try {
+    const handlers = rpc(host)
+    const methods = DynamicProvidersRpc.methods
+    const added = await handlers.addModel({ providerID: "proxy", modelIDs: ["custom-1", "custom-2"] })
+    assert.equal(added.ok, true, added.message)
+    await host.configReload()
+    const limited = await handlers.setModelLimit({ providerID: "proxy", modelID: "custom-1", input: 200000 })
+    assert.equal(limited.ok, true, limited.message)
+    const siblingLimited = await handlers.setModelLimit({ providerID: "proxy", modelID: "custom-2", output: 8192 })
+    assert.equal(siblingLimited.ok, true, siblingLimited.message)
+    await host.configReload()
+
+    let status = await handlers.status({})
+    let proxy = status.providers.find((p) => p.id === "proxy")
+    assert.deepEqual([...proxy.modelIDs].sort(), ["custom-1", "custom-2", "fixture-a"])
+    assert.equal(proxy.modelDetails.find((d) => d.id === "custom-1").source, "custom")
+    assert.equal(proxy.modelDetails.find((d) => d.id === "custom-1").inputLimit, 200000)
+    assert.equal(proxy.modelDetails.find((d) => d.id === "fixture-a").source, "discovered")
+    const beforeRemove = JSON.parse(await fs.readFile(configPath, "utf8"))
+    assert.deepEqual(beforeRemove.plugins[0].options.providers.proxy.models["custom-1"].limit, { input: 200000 })
+
+    const removed = await handlers.removeModel({ providerID: "proxy", modelID: "custom-1" })
+    assert.equal(removed.ok, true, removed.message)
+    assert.equal(removed.providerID, "proxy")
+    assert.match(removed.message, /custom-1/)
+    assert.match(removed.message, /proxy/)
+    assert.deepEqual(jsonSchemaErrors(methods.removeModel.output, removed), [])
+    assert.equal(isManageResult(removed), true)
+
+    const config = JSON.parse(await fs.readFile(configPath, "utf8"))
+    assert.deepEqual(Object.keys(config.providers.proxy.models).sort(), ["custom-2"])
+    assert.equal(config.plugins[0].options.providers.proxy.models["custom-1"], undefined)
+    assert.deepEqual(config.plugins[0].options.providers.proxy.models["custom-2"], { limit: { output: 8192 } }, "sibling model options stay")
+
+    // The host no longer knows the model; status immediately drops it even before configReload.
+    status = await handlers.status({})
+    proxy = status.providers.find((p) => p.id === "proxy")
+    assert.deepEqual([...proxy.modelIDs].sort(), ["custom-2", "fixture-a"])
+    assert.equal(proxy.modelDetails.some((d) => d.id === "custom-1"), false)
+    assert.equal(proxy.modelDetails.find((d) => d.id === "custom-2").source, "custom")
+    await host.configReload()
+    assert.equal(host.records().get("proxy").models.has("custom-1"), false)
+    assert.equal(host.models().get("proxy/custom-1"), undefined)
+    assert.equal(host.models().get("proxy/custom-2").limit.input, 128000)
+    status = await handlers.status({})
+    proxy = status.providers.find((p) => p.id === "proxy")
+    assert.deepEqual([...proxy.modelIDs].sort(), ["custom-2", "fixture-a"])
+
+    // A later refresh must not resurrect the deleted config model.
+    fixture.state.models = ["fixture-b"]
+    const refreshed = await handlers.refresh({})
+    assert.equal(refreshed.failures, 0, refreshed.errors.join("\n"))
+    assert.deepEqual([...models(host, "proxy")].sort(), ["custom-2", "fixture-b"])
+
+    // Discovered models and unknown IDs are rejected without rewriting config.
+    const beforeInvalid = await fs.readFile(configPath, "utf8")
+    const discovered = await handlers.removeModel({ providerID: "proxy", modelID: "fixture-b" })
+    assert.equal(discovered.ok, false)
+    assert.equal(discovered.code, "invalid")
+    assert.match(discovered.message, /custom model|discovered/i)
+    assert.deepEqual(jsonSchemaErrors(methods.removeModel.output, discovered), [])
+    assert.equal(isManageResult(discovered), true)
+    const unknown = await handlers.removeModel({ providerID: "proxy", modelID: "missing" })
+    assert.equal(unknown.ok, false)
+    assert.equal(unknown.code, "invalid")
+    const missingProvider = await handlers.removeModel({ providerID: "absent", modelID: "custom-2" })
+    assert.equal(missingProvider.ok, false)
+    assert.equal(missingProvider.code, "invalid")
+    const badProvider = await handlers.removeModel({ providerID: "bad id!", modelID: "custom-2" })
+    assert.equal(badProvider.ok, false)
+    assert.equal(badProvider.code, "invalid")
+    const emptyModel = await handlers.removeModel({ providerID: "proxy", modelID: "   " })
+    assert.equal(emptyModel.ok, false)
+    assert.equal(emptyModel.code, "invalid")
+    const badModel = await handlers.removeModel({ providerID: "proxy", modelID: "a#b" })
+    assert.equal(badModel.ok, false)
+    assert.equal(badModel.code, "invalid")
+    assert.equal(await fs.readFile(configPath, "utf8"), beforeInvalid, "invalid removals leave config untouched")
   } finally {
     await cleanup()
   }

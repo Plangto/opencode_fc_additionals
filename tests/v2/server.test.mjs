@@ -2,8 +2,8 @@
 import assert from "node:assert/strict"
 import fs from "node:fs/promises"
 import path from "node:path"
-import plugin, { id as pluginID, parseAddModelInput } from "../../packages/v2/dist/v2/server.js"
-import { DynamicProvidersRpc, MODEL_TYPES, RPC_ID, isAddModelResult, isAddProviderResult, isModelDetail, isRefreshResult, isSetAutoRefreshResult, isSetModelLimitResult, isSetModelThinkingResult, isSetSessionThinkingResult, isStatusResult } from "../../packages/v2/dist/v2/rpc.js"
+import plugin, { id as pluginID, parseAddModelInput, parseRemoveModelInput } from "../../packages/v2/dist/v2/server.js"
+import { DynamicProvidersRpc, MODEL_TYPES, RPC_ID, isAddModelResult, isAddProviderResult, isManageResult, isModelDetail, isRefreshResult, isSetAutoRefreshResult, isSetModelLimitResult, isSetModelThinkingResult, isSetSessionThinkingResult, isStatusResult } from "../../packages/v2/dist/v2/rpc.js"
 import { clearModelsDevCache } from "../../packages/v2/dist/v2/discover.js"
 import { createService } from "../../packages/v2/dist/v2/service.js"
 import { parseOptions } from "../../packages/v2/dist/v2/options.js"
@@ -86,6 +86,7 @@ test("default export matches the V2 loader contract { id, setup } and is not a V
     "getSettings",
     "refresh",
     "removeAccount",
+    "removeModel",
     "removeProvider",
     "setAutoRefresh",
     "setModelLimit",
@@ -98,6 +99,19 @@ test("default export matches the V2 loader contract { id, setup } and is not a V
     "switchAccount",
     "updateProvider",
   ])
+})
+
+test("parseRemoveModelInput requires providerID and modelID and trims both", () => {
+  assert.deepEqual(parseRemoveModelInput({ providerID: " proxy ", modelID: " vendor/model " }), {
+    providerID: "proxy",
+    modelID: "vendor/model",
+  })
+  assert.match(parseRemoveModelInput(null), /expected an object/)
+  assert.match(parseRemoveModelInput({ providerID: "proxy" }), /modelID is required/)
+  assert.match(parseRemoveModelInput({ modelID: "m" }), /providerID is required/)
+  assert.match(parseRemoveModelInput({ providerID: "proxy", modelID: "   " }), /modelID is required/)
+  assert.deepEqual(DynamicProvidersRpc.methods.removeModel.input.required, ["providerID", "modelID"])
+  assert.equal(DynamicProvidersRpc.methods.removeModel.input.properties.modelID.maxLength, 1024)
 })
 
 test("RPC and tool schemas avoid JSON Schema keywords the 2.0.21 host rejects (pattern)", async () => {
@@ -325,6 +339,22 @@ test("RPC outputs match their declared JSON Schemas and client guards (2.5.1 rej
     assert.equal(badEffort.code, "invalid")
     assert.deepEqual(jsonSchemaErrors(methods.setModelThinking.output, badEffort), [])
     assert.equal(isSetModelThinkingResult(badEffort), true)
+
+    const removed = await handlers.removeModel({ providerID: "proxy", modelID: "manual-1" })
+    assert.equal(removed.ok, true, removed.message)
+    assert.equal(removed.providerID, "proxy")
+    assert.match(removed.message, /manual-1/)
+    assert.deepEqual(jsonSchemaErrors(methods.removeModel.output, removed), [])
+    assert.equal(isManageResult(removed), true)
+    const afterRemove = JSON.parse(await fs.readFile(configPath, "utf8"))
+    assert.deepEqual(Object.keys(afterRemove.providers.proxy.models), ["manual-2"])
+    assert.equal(afterRemove.plugins[0].options.providers.proxy.discover, true)
+
+    const rejected = await handlers.removeModel({ providerID: "proxy", modelID: "vendor/gpt-4o" })
+    assert.equal(rejected.ok, false)
+    assert.equal(rejected.code, "invalid")
+    assert.deepEqual(jsonSchemaErrors(methods.removeModel.output, rejected), [])
+    assert.equal(isManageResult(rejected), true)
   } finally {
     await cleanup()
   }

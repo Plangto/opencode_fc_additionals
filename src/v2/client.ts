@@ -27,6 +27,7 @@ import {
   type ModelType,
   type RefreshResult,
   type RemoveAccountInput,
+  type RemoveModelInput,
   type RemoveProviderInput,
   type SessionAutoCompactErrorCode,
   type SessionContextInfo,
@@ -96,6 +97,11 @@ export function rpcApi(ctx: Context) {
     },
     removeProvider: async (input: RemoveProviderInput): Promise<ManageResult> => {
       const result: unknown = await client.removeProvider(input, options)
+      if (!isManageResult(result)) throw new UnexpectedResult()
+      return result
+    },
+    removeModel: async (input: RemoveModelInput): Promise<ManageResult> => {
+      const result: unknown = await client.removeModel(input, options)
       if (!isManageResult(result)) throw new UnexpectedResult()
       return result
     },

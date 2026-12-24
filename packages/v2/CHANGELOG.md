@@ -5,6 +5,12 @@ All notable changes to `@plangto/opencode_fc_additionals_v2` are documented here
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [1.7.44] - 2026-12-24
+
+### Added
+- **GUI provider list delete buttons:** every provider row in the `Providers+` list now has a trash delete button with the same confirmation, optimistic removal and stale-status protection as the detail view's **Delete provider** button.
+- **GUI custom model delete buttons + `removeModel` RPC:** each config-defined custom model row (`source: "custom"`) has a trash delete button; discovered models never show one. `removeModel({ providerID, modelID })` deletes the model from `providers.<id>.models` and clears matching model overrides from all matching plugin option entries, while rejecting discovered, unknown or missing-provider IDs as `invalid`.
+
 ## [1.7.43] - 2026-12-23
 
 ### Changed

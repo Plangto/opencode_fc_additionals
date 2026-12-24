@@ -561,6 +561,54 @@ export async function removeProvider(
 }
 
 /**
+ * Removes one config-defined model from `providers.<id>.models` in the global OpenCode config.
+ * Sibling models, comments, formatting and unknown keys are preserved; any per-model plugin
+ * option overrides (thinking / limits) for that model are cleared from the effective plugin
+ * entry so a later model with the same ID does not inherit stale settings.
+ */
+export async function removeManualModel(
+  directory: string,
+  providerID: string,
+  modelID: string,
+  options: {
+    readonly signal?: AbortSignal
+    /** Test seam: how long to wait for a live lock owner (default 10 s). */
+    readonly lockTimeout?: number
+  } = {},
+): Promise<{ readonly path: string }> {
+  if (!path.isAbsolute(directory)) throw new ConfigError("Location directory must be absolute", "invalid")
+  for (let attempt = 0; attempt < MAX_ATTEMPTS; attempt++) {
+    throwIfAborted(options.signal)
+    const target = await canonicalTarget(directory)
+    const sameTarget = async () => {
+      const again = await canonicalTarget(directory)
+      return again.path === target.path && again.canonical === target.canonical && again.exists === target.exists
+    }
+    const outcome = await withLock(target.canonical, () =>
+      withFileLock(target.canonical, options.signal, options.lockTimeout ?? LOCK_TIMEOUT, async (held) => {
+        if (!(await sameTarget())) return undefined
+        const original = target.exists ? await fs.readFile(target.canonical, "utf8") : undefined
+        if (original === undefined) throw new ConfigError(`Provider '${providerID}' does not exist in ${target.path}`, "invalid")
+        const next = editRemoveManualModel(original, target.path, providerID, modelID)
+        const precommit = async () => {
+          await held.verify()
+          if (!(await sameTarget())) throw new Conflict()
+        }
+        try {
+          await atomicWrite(target.canonical, next, original, options.signal, undefined, precommit)
+        } catch (error) {
+          if (error instanceof Conflict) return undefined
+          throw error
+        }
+        return { path: target.path }
+      }),
+    )
+    if (outcome) return outcome
+  }
+  throw new ConfigError(`Config ${directory} kept changing while saving; nothing was overwritten. Try again.`, "conflict")
+}
+
+/**
  * Updates `providers.<id>` in the global OpenCode config: display name, base URL and the
  * provider ID (renaming the key and moving this plugin's per-provider options with it).
  * Comments, formatting, unknown keys and other providers are preserved.
@@ -679,6 +727,62 @@ function editRemoveProvider(text: string, file: string, providerID: string): str
     throw new ConfigError(`Provider '${providerID}' does not exist in ${file}`, "invalid")
   }
   const next = applyEdits(text, modify(text, ["providers", providerID], undefined, FORMAT))
+  parseConfig(next, file)
+  return next.endsWith("\n") ? next : `${next}\n`
+}
+
+function editRemoveManualModel(text: string, file: string, providerID: string, modelID: string): string {
+  const config = parseConfig(text, file)
+  const providers = config.providers
+  if (providers !== undefined && (typeof providers !== "object" || providers === null || Array.isArray(providers))) {
+    throw new ConfigError(`Refusing to modify ${file}: "providers" must be an object`, "malformed")
+  }
+  const existing = (providers as Record<string, unknown> | undefined)?.[providerID]
+  if (existing === undefined) {
+    throw new ConfigError(`Provider '${providerID}' does not exist in ${file}`, "invalid")
+  }
+  if (!isRecord(existing)) {
+    throw new ConfigError(`Refusing to modify ${file}: providers.${providerID} must be an object`, "malformed")
+  }
+  const models = existing.models
+  if (models !== undefined && !isRecord(models)) {
+    throw new ConfigError(`Refusing to modify ${file}: providers.${providerID}.models must be an object`, "malformed")
+  }
+  if (!isRecord(models) || !Object.prototype.hasOwnProperty.call(models, modelID)) {
+    throw new ConfigError(`Model '${modelID}' is not defined for provider '${providerID}' in ${file}`, "invalid")
+  }
+  let next = text
+  const apply = (jsonPath: (string | number)[], value: unknown) => {
+    next = applyEdits(next, modify(next, jsonPath, value, FORMAT))
+  }
+  apply(["providers", providerID, "models", modelID], undefined)
+
+  // Clear per-model plugin overrides for the removed model from every plugin entry, so a
+  // stale model settings entry cannot resurface if plugin entries are reordered or a bare
+  // string registration is later converted to an object with options.
+  const plugins = config.plugins
+  if (Array.isArray(plugins)) {
+    plugins.forEach((entry, index) => {
+      if (pluginEntryPackage(entry) === undefined || !isRecord(entry)) return
+      const entryOptions = entry.options
+      if (!isRecord(entryOptions)) return
+      const optionProviders = entryOptions.providers
+      if (!isRecord(optionProviders)) return
+      const providerOptions = optionProviders[providerID]
+      if (!isRecord(providerOptions)) return
+      const optionModels = providerOptions.models
+      if (!isRecord(optionModels) || !Object.prototype.hasOwnProperty.call(optionModels, modelID)) return
+      const remainingModels = Object.keys(optionModels).filter((key) => key !== modelID)
+      const otherProviderKeys = Object.keys(providerOptions).filter((key) => key !== "models")
+      if (remainingModels.length > 0) {
+        apply(["plugins", index, "options", "providers", providerID, "models", modelID], undefined)
+      } else if (otherProviderKeys.length > 0) {
+        apply(["plugins", index, "options", "providers", providerID, "models"], undefined)
+      } else {
+        apply(["plugins", index, "options", "providers", providerID], undefined)
+      }
+    })
+  }
   parseConfig(next, file)
   return next.endsWith("\n") ? next : `${next}\n`
 }
