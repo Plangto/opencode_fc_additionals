@@ -8,11 +8,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ## [Unreleased]
 
 ### Added
+- **V2 package 1.7.45**: the Providers+ TUI detail view has a "Delete custom model…" action (key `x`) backed by the new `runRemoveModel` flow; it offers only config-defined custom models, confirms, calls the `removeModel` RPC and reopens the same provider.
+- **V1 package 2.5.7**: new `/delete-model` TUI command and "Delete model…" action in the `/providers` provider menu remove one model from `provider.<id>.models` while preserving comments and other config entries; `removeModelFromLocalConfig` persists it.
 - **V2 package 1.7.44**: Providers+ provider list rows have a trash delete button and every config-defined custom model row has a trash delete button; the new `removeModel` RPC deletes a custom model from the global config and clears its plugin options while rejecting discovered models.
 - **V2 package 1.7.15-1.7.26**: new `updateProvider` RPC changes a provider's display name, base URL or ID (renaming moves `providers.<id>` and this plugin's per-provider options). The Desktop GUI Edit button opens one modal dialog for ID, display name and base URL. The V2 TUI Providers+ detail view has an **Edit provider** action (key `e`) with the same fields prefilled. Account rows have an **Edit** modal for account name and API key; the key is hidden as dots with an eye button inside the field to show or hide it (`getAccountKey` RPC reads it on demand). See `packages/v2/CHANGELOG.md`.
 - **V1 TUI parity:** new `/providers` Providers+ menu (provider list, add, refresh all, edit, add models, reload one provider, auto refresh, model settings, delete), plus `/delete-provider`, `/model-settings` and per-provider 5h `autoRefresh` with a server timer. New `delete-provider` and `model-settings` agent tools.
 
 ### Changed
+- **V2 package 1.7.45**: Desktop GUI edit/delete controls are icon-only buttons (`edit` / `trash`) on provider list rows, account rows, the provider detail view and custom model rows; the detail view Delete provider button moved to the visible top action row above the accounts and model list and the old bottom text button was removed. Versions, GUI manifest and READMEs updated.
 - **V2 package 1.7.44**: version, GUI manifest and README updated for the custom-model delete flow and provider list delete buttons.
 - **V2 package 1.7.43**: GUI manifest version/schema and README install version updated; V2 dev dependencies aligned with `@opencode/plugin` 2.6.4 and `@opentui` 0.8+; newer plugin type compatibility fixes.
 - **V2 package 1.7.42**: the `Subagents` row uses OpenCode's own chevron icon (`chevron-right` / `chevron-down`) at the end of the row.

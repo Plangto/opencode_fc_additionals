@@ -5,6 +5,16 @@ All notable changes to `@plangto/opencode_fc_additionals_v2` are documented here
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [1.7.45] - 2026-12-24
+
+### Added
+- **TUI custom model delete:** the `Providers+` detail view has a **Delete custom model…** action (key `x`) backed by the new `runRemoveModel` flow. It offers only providers with config-defined custom models and only those models, confirms, calls the `removeModel` RPC, and reports errors/success as toasts; the dialog closes while the picker/confirmation runs and reopens at the same provider afterward.
+
+### Changed
+- **GUI edit/delete controls are icon buttons:** provider list row Edit and Delete, account row Edit and Delete, and detail view Edit provider and Delete provider now use icon-only `ui.iconButton` controls (`edit` / `trash`, ghost, small) with accessible labels and the same disabled states as before.
+- **GUI detail view Delete provider moved:** deletion moved from the bottom text button after the model list to the top action row beside Edit provider, Refresh models and Add model IDs so it is visible without scrolling; the bottom button was removed.
+- README install pin updated to 1.7.45.
+
 ## [1.7.44] - 2026-12-24
 
 ### Added

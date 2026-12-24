@@ -4,7 +4,7 @@ import fs from "node:fs/promises"
 import os from "node:os"
 import path from "node:path"
 import { parse as parseJsonc } from "jsonc-parser"
-import { persistProvidersToLocalConfig, updateProviderInLocalConfig } from "../dist/persist.js"
+import { persistProvidersToLocalConfig, removeModelFromLocalConfig, updateProviderInLocalConfig } from "../dist/persist.js"
 
 test("persistProvidersToLocalConfig replaces provider models in the global config", async () => {
   const directory = await fs.mkdtemp(path.join(os.tmpdir(), "opencode-fc-additionals-"))
@@ -100,6 +100,49 @@ test("updateProviderInLocalConfig edits name and baseURL and renames provider.<i
       /already exists/,
     )
     await assert.rejects(() => updateProviderInLocalConfig("missing", { name: "x" }), /does not exist/)
+  } finally {
+    if (previousConfigDir === undefined) delete process.env.OPENCODE_CONFIG_DIR
+    else process.env.OPENCODE_CONFIG_DIR = previousConfigDir
+    await fs.rm(directory, { recursive: true, force: true })
+  }
+})
+
+test("removeModelFromLocalConfig deletes one provider model while preserving comments and siblings", async () => {
+  const directory = await fs.mkdtemp(path.join(os.tmpdir(), "opencode-fc-additionals-model-"))
+  const filePath = path.join(directory, "opencode.jsonc")
+  const previousConfigDir = process.env.OPENCODE_CONFIG_DIR
+  process.env.OPENCODE_CONFIG_DIR = directory
+
+  try {
+    await fs.writeFile(
+      filePath,
+      [
+        "{",
+        "  // keep this comment",
+        '  "provider": {',
+        '    "proxy": {',
+        '      "options": { "baseURL": "https://api.example.com/v1" },',
+        '      "models": {',
+        '        "drop-me": { "name": "Drop Me" },',
+        '        "keep-me": { "name": "Keep Me", "limit": { "context": 128000 } }',
+        "      }",
+        "    }",
+        "  }",
+        "}",
+      ].join("\n"),
+    )
+
+    const removed = await removeModelFromLocalConfig("proxy", "drop-me")
+    assert.equal(removed.path, filePath)
+    const after = await fs.readFile(filePath, "utf8")
+    assert.match(after, /keep this comment/, "comments survive the delete")
+    const parsed = parseJsonc(after)
+    assert.deepEqual(Object.keys(parsed.provider.proxy.models), ["keep-me"])
+    assert.equal(parsed.provider.proxy.models["keep-me"].limit.context, 128000)
+    assert.equal(parsed.provider.proxy.options.baseURL, "https://api.example.com/v1")
+
+    await assert.rejects(() => removeModelFromLocalConfig("proxy", "missing"), /does not exist/)
+    await assert.rejects(() => removeModelFromLocalConfig("missing", "keep-me"), /does not exist/)
   } finally {
     if (previousConfigDir === undefined) delete process.env.OPENCODE_CONFIG_DIR
     else process.env.OPENCODE_CONFIG_DIR = previousConfigDir

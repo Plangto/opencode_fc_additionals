@@ -245,6 +245,30 @@ export async function setProviderAutoRefreshInLocalConfig(
   return { path: target.path }
 }
 
+/**
+ * Removes `provider.<id>.models.<modelId>` from the global OpenCode config, keeping comments,
+ * formatting and other entries. Dynamic providers may re-discover models on the next reload.
+ */
+export async function removeModelFromLocalConfig(
+  providerId: string,
+  modelId: string,
+): Promise<{ path: string }> {
+  const { target, original, config } = await readConfigForEdit()
+  const provider = (config.provider ?? {})[providerId]
+  if (provider === undefined) throw new Error(`Provider '${providerId}' does not exist in ${target.path}`)
+  const models = provider.models
+  if (models === undefined || typeof models !== "object" || models === null || Array.isArray(models)) {
+    throw new Error(`Provider '${providerId}' has no models to configure in ${target.path}`)
+  }
+  if ((models as Record<string, unknown>)[modelId] === undefined) {
+    throw new Error(`Model '${modelId}' does not exist in provider '${providerId}' in ${target.path}`)
+  }
+  const next = applyEdits(original, modify(original, ["provider", providerId, "models", modelId], undefined, FORMAT))
+  parseConfig(next, target.path)
+  await atomicWrite(target.path, next.endsWith("\n") ? next : `${next}\n`)
+  return { path: target.path }
+}
+
 /** Sets or resets max input / output token limits on one model in `provider.<id>.models`.**/
 export async function updateModelLimitInLocalConfig(
   providerId: string,

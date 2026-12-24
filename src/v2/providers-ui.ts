@@ -3,7 +3,7 @@ import type { JSX } from "@opentui/solid"
 import { jsx } from "@opentui/solid/jsx-runtime"
 import { createSignal } from "solid-js"
 import { errorMessage, rpcApi, type Context, type ProvidersApi } from "./client.js"
-import { runAccounts, runAddModel, runAddProvider, runEditProvider, runModelSettings, runRemoveProvider } from "./flows.js"
+import { runAccounts, runAddModel, runAddProvider, runEditProvider, runModelSettings, runRemoveModel, runRemoveProvider } from "./flows.js"
 import type { ModelDetail, ProviderStatus } from "./rpc.js"
 
 /**
@@ -21,7 +21,7 @@ import type { ModelDetail, ProviderStatus } from "./rpc.js"
  * like OpenCode's own compiled TUI plugins.
  */
 
-type ActionID = "edit" | "add-model" | "auto" | "reload" | "accounts" | "delete" | "back"
+type ActionID = "edit" | "add-model" | "remove-model" | "auto" | "reload" | "accounts" | "delete" | "back"
 
 export type Row =
   | { readonly kind: "add-provider" }
@@ -70,6 +70,7 @@ export interface ProvidersModel {
   readonly editProvider: () => Promise<void>
   readonly addModels: () => Promise<void>
   readonly manageAccounts: () => Promise<void>
+  readonly removeModel: () => Promise<void>
   readonly removeProvider: () => Promise<void>
   readonly modelSettings: (modelID: string) => Promise<void>
   readonly openThinking: (modelID: string) => void
@@ -148,6 +149,7 @@ export function createProvidersModel(ctx: Context, options: ProvidersModelOption
       return [
         { kind: "action", id: "edit" },
         { kind: "action", id: "add-model" },
+        { kind: "action", id: "remove-model" },
         { kind: "action", id: "auto" },
         { kind: "action", id: "reload" },
         { kind: "action", id: "accounts" },
@@ -320,6 +322,8 @@ export function createProvidersModel(ctx: Context, options: ProvidersModelOption
       if (!isBusy(`edit:${providerID}`)) void editProvider()
     } else if (row.id === "add-model") {
       if (!isBusy(`add-model:${providerID}`)) void addModels()
+    } else if (row.id === "remove-model") {
+      if (!isBusy(`remove-model:${providerID}`)) void removeModel()
     } else if (row.id === "auto") {
       if (!isBusy(`auto:${providerID}`)) void toggleAutoRefresh()
     } else if (row.id === "reload") {
@@ -368,6 +372,20 @@ export function createProvidersModel(ctx: Context, options: ProvidersModelOption
     close()
     try {
       await runAccounts(ctx, id)
+    } finally {
+      end(key)
+    }
+    options.onReopen?.(id)
+  }
+
+  async function removeModel(): Promise<void> {
+    const id = selected()
+    if (id === undefined) return
+    const key = `remove-model:${id}`
+    if (!begin(key)) return
+    close()
+    try {
+      await runRemoveModel(ctx, id)
     } finally {
       end(key)
     }
@@ -544,6 +562,7 @@ export function createProvidersModel(ctx: Context, options: ProvidersModelOption
           { bind: "a", title: "Add provider", group: "opencode_fc_additionals", enabled: () => view() !== "thinking", run: () => void addProvider() },
           { bind: "e", title: "Edit provider", group: "opencode_fc_additionals", enabled: () => view() === "detail", run: () => void editProvider() },
           { bind: "m", title: "Add model IDs", group: "opencode_fc_additionals", enabled: () => view() === "detail", run: () => void addModels() },
+          { bind: "x", title: "Delete custom model", group: "opencode_fc_additionals", enabled: () => view() === "detail", run: () => void removeModel() },
           { bind: "t", title: "Toggle 5h auto refresh", group: "opencode_fc_additionals", enabled: () => view() === "detail", run: () => void toggleAutoRefresh() },
           { bind: "u", title: "Accounts", group: "opencode_fc_additionals", enabled: () => view() === "detail", run: () => void manageAccounts() },
           { bind: "d", title: "Delete provider", group: "opencode_fc_additionals", enabled: () => view() === "detail", run: () => void removeProvider() },
@@ -594,6 +613,7 @@ export function createProvidersModel(ctx: Context, options: ProvidersModelOption
     editProvider,
     addModels,
     manageAccounts,
+    removeModel,
     removeProvider,
     modelSettings,
     openThinking,
@@ -735,6 +755,7 @@ function actionLabel(model: ProvidersModel, id: ActionID): string {
   const providerID = model.selected() ?? ""
   if (id === "edit") return `Edit provider (ID, name, base URL)…${model.isBusy(`edit:${providerID}`) ? " …" : ""}`
   if (id === "add-model") return `+ Add model IDs…${model.isBusy(`add-model:${providerID}`) ? " …" : ""}`
+  if (id === "remove-model") return `Delete custom model…${model.isBusy(`remove-model:${providerID}`) ? " …" : ""}`
   if (id === "auto") {
     const on = model.selectedProvider()?.autoRefresh === true
     return `Auto refresh (5h): ${on ? "ON" : "OFF"}${model.isBusy(`auto:${providerID}`) ? " …" : ""}`
@@ -957,7 +978,7 @@ function thinkingEl(ctx: Context, model: ProvidersModel): JSX.Element {
 
 function footerHint(view: ProvidersView): string {
   if (view === "thinking") return "enter save for this chat · ← back · esc close"
-  if (view === "detail") return "enter model settings · u accounts · e edit provider · m add model IDs · t auto refresh (5h) · r reload provider · d delete provider · ← back · esc close"
+  if (view === "detail") return "enter model settings · u accounts · e edit provider · m add model IDs · x delete custom model · t auto refresh (5h) · r reload provider · d delete provider · ← back · esc close"
   return "enter open · a add provider · r refresh all · esc close"
 }
 

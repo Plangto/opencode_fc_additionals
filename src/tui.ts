@@ -13,6 +13,7 @@ import {
 import { enrichManualModel } from "./discovery.js"
 import {
   persistProvidersToLocalConfig,
+  removeModelFromLocalConfig,
   removeProviderFromLocalConfig,
   setProviderAutoRefreshInLocalConfig,
   updateModelLimitInLocalConfig,
@@ -440,6 +441,81 @@ async function deleteProviderFlow(api: TuiPluginApi, presetProviderId?: string):
   }
 }
 
+async function deleteModelFlow(
+  api: TuiPluginApi,
+  presetProviderId?: string,
+  presetModelId?: string,
+): Promise<boolean> {
+  const providers = await loadProviders(api)
+  const withModels = Object.entries(providers).filter(
+    ([, p]) => p.models !== undefined && typeof p.models === "object" && Object.keys(p.models).length > 0,
+  )
+  if (withModels.length === 0) {
+    api.ui.toast({ message: "No provider models configured yet. Run /reload-models or /add-model first.", variant: "warning" })
+    return false
+  }
+  let providerId =
+    presetProviderId && withModels.some(([pid]) => pid === presetProviderId) ? presetProviderId : undefined
+  if (!providerId) {
+    const picked = await showSelect<string>(
+      api,
+      "Delete model - which provider?",
+      withModels.map(([pid, p]) => ({
+        title: pid,
+        value: pid,
+        description: `${Object.keys(p.models ?? {}).length} model(s) · ${p.options?.baseURL ?? p.api ?? ""}`,
+      })),
+    )
+    if (!picked) return false
+    providerId = picked
+  }
+  const provider = providers[providerId]
+  const models =
+    provider?.models && typeof provider.models === "object"
+      ? (provider.models as Record<string, Record<string, unknown>>)
+      : {}
+  const modelIds = Object.keys(models)
+  if (modelIds.length === 0) {
+    api.ui.toast({ message: `Provider '${providerId}' has no models to delete.`, variant: "warning" })
+    return false
+  }
+  let modelId = presetModelId && modelIds.includes(presetModelId) ? presetModelId : undefined
+  if (!modelId) {
+    const picked = await showSelect<string>(
+      api,
+      `Delete model - ${providerId}`,
+      modelIds.map((mid) => {
+        const model = models[mid] ?? {}
+        const bits: string[] = []
+        if (typeof model.name === "string" && model.name !== mid) bits.push(model.name)
+        return { title: mid, value: mid, description: bits.join(" · ") || "Model in config" }
+      }),
+    )
+    if (!picked) return false
+    modelId = picked
+  }
+  const confirmed = await showConfirm(
+    api,
+    `Delete model - ${providerId}/${modelId}`,
+    `Remove model '${modelId}' from provider '${providerId}' in your global OpenCode config? Dynamic discovery may re-add discovered models on the next reload.`,
+  )
+  if (!confirmed) return false
+  try {
+    const saved = await removeModelFromLocalConfig(providerId, modelId)
+    api.ui.toast({
+      message: `Model '${modelId}' deleted from provider '${providerId}' in ${saved.path}. Run /reload-models or restart to apply.`,
+      variant: "success",
+    })
+    return true
+  } catch (error) {
+    api.ui.toast({
+      message: `Model not deleted: ${error instanceof Error ? error.message : String(error)}`,
+      variant: "error",
+    })
+    return false
+  }
+}
+
 async function modelSettingsFlow(
   api: TuiPluginApi,
   presetProviderId?: string,
@@ -575,6 +651,7 @@ async function providerMenu(api: TuiPluginApi, startProviderId: string): Promise
     const options: Array<{ title: string; value: string; description?: string }> = [
       { title: "Edit provider (ID, name, base URL)…", value: "edit", description: "Rename keeps models and config API key" },
       { title: "Add model IDs…", value: "add-model", description: "Add model IDs with models.dev metadata" },
+      { title: "Delete model…", value: "delete-model", description: "Remove one model from this provider in the global config" },
       { title: "Reload models", value: "reload", description: "Re-discover models from this provider" },
       { title: `Auto refresh (5h): ${provider.autoRefresh === true ? "ON" : "OFF"}`, value: "auto", description: "Refresh models every 5 hours" },
       { title: "Delete provider…", value: "delete", description: "Remove this provider from the global config" },
@@ -607,6 +684,10 @@ async function providerMenu(api: TuiPluginApi, startProviderId: string): Promise
     }
     if (picked === "add-model") {
       await addModelFlow(api, providerId)
+      continue
+    }
+    if (picked === "delete-model") {
+      await deleteModelFlow(api, providerId)
       continue
     }
     if (picked === "reload") {
@@ -732,6 +813,17 @@ export const tui: TuiPlugin = async (api: TuiPluginApi) => {
       },
       onSelect: async () => {
         await addModelFlow(api)
+      },
+    },
+    {
+      title: "Delete Model",
+      value: "delete-model",
+      description: "Remove one model from an existing provider in the global OpenCode config",
+      slash: {
+        name: "delete-model",
+      },
+      onSelect: async () => {
+        await deleteModelFlow(api)
       },
     },
     {

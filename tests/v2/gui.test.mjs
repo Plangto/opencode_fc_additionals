@@ -439,7 +439,7 @@ test("GUI removes a deleted provider immediately and hides it from stale status 
     },
   })
   const statusCalls = gui.calls.filter((call) => call.method === "status").length
-  gui.buttons().find((entry) => entry.props.text === "Delete provider").props.onPress()
+  gui.walk(gui.tree(), (entry) => entry.kind === "iconButton" && entry.props.label === "Delete provider").at(0).props.onPress()
   await new Promise((resolve) => setTimeout(resolve, 20))
   assert.equal(gui.selected(), "")
   assert.equal(gui.hasLabel("proxy"), false, "deleted provider leaves the list immediately")
@@ -478,6 +478,13 @@ test("GUI provider list rows have a trash delete button that confirms and remove
   assert.equal(deleteProxy.props.variant, "ghost")
   assert.equal(deleteProxy.props.disabled, false)
   assert.ok(gui.walk(gui.tree(), (entry) => entry.kind === "iconButton" && entry.props.label === "Delete provider other").at(0))
+  const editProxy = gui.walk(gui.tree(), (entry) => entry.kind === "iconButton" && entry.props.label === "Edit provider proxy").at(0)
+  assert.ok(editProxy, "list row has an edit icon button")
+  assert.equal(editProxy.props.icon, "edit")
+  assert.equal(editProxy.props.variant, "ghost")
+  assert.equal(editProxy.props.disabled, false)
+  assert.equal(gui.buttons().some((entry) => entry.props.text === "Edit"), false, "no text Edit button remains")
+  assert.equal(gui.buttons().some((entry) => entry.props.text === "Delete"), false, "no text Delete button remains")
   deleteProxy.props.onPress()
   await new Promise((resolve) => setTimeout(resolve, 20))
   assert.deepEqual(gui.calls.filter((call) => call.method === "removeProvider").map((call) => call.input), [{ providerID: "proxy" }])
@@ -486,6 +493,79 @@ test("GUI provider list rows have a trash delete button that confirms and remove
   assert.equal(gui.toasts.at(-1).type, "success")
   assert.equal(gui.toasts.at(-1).title, "Provider deleted")
   assert.match(gui.toasts.at(-1).description, /proxy/)
+})
+
+test("GUI provider detail shows Edit and Delete icon buttons above the model list", async () => {
+  const provider = {
+    id: "proxy",
+    baseURL: "https://api.example.com/v1",
+    models: 2,
+    modelIDs: ["custom-1", "fixture-a"],
+    modelDetails: [
+      { id: "custom-1", name: "Custom One", source: "custom", context: 128000, output: 8192 },
+      { id: "fixture-a", name: "Fixture A", source: "discovered", context: 64000 },
+    ],
+    accounts: [{ id: "cred_1", label: "Personal", method: "key", active: true }],
+  }
+  const gui = await createGui({ selected: "proxy", providers: [provider] })
+  const nodes = gui.walk(gui.tree(), () => true)
+  const editIndex = nodes.findIndex((entry) => entry.kind === "iconButton" && entry.props.label === "Edit provider")
+  const deleteIndex = nodes.findIndex((entry) => entry.kind === "iconButton" && entry.props.label === "Delete provider")
+  const modelIndex = nodes.findIndex((entry) => entry.kind === "text" && entry.props.text === "custom-1")
+  assert.ok(editIndex >= 0, "detail view has an Edit provider icon button")
+  assert.ok(deleteIndex >= 0, "detail view has a Delete provider icon button")
+  assert.ok(modelIndex >= 0, "model row is rendered")
+  assert.equal(editIndex < modelIndex, true, "Edit provider sits above the model list")
+  assert.equal(deleteIndex < modelIndex, true, "Delete provider sits above the model list")
+  const edit = nodes[editIndex]
+  const remove = nodes[deleteIndex]
+  assert.equal(edit.props.icon, "edit")
+  assert.equal(edit.props.variant, "ghost")
+  assert.equal(remove.props.icon, "trash")
+  assert.equal(remove.props.variant, "ghost")
+  assert.equal(gui.buttons().some((entry) => entry.props.text === "Delete provider"), false, "no text Delete provider button remains")
+  assert.equal(gui.buttons().some((entry) => entry.props.text === "Edit provider"), false, "no text Edit provider button remains")
+
+  const editAccount = gui.walk(gui.tree(), (entry) => entry.kind === "iconButton" && entry.props.label === "Edit account Personal").at(0)
+  const deleteAccount = gui.walk(gui.tree(), (entry) => entry.kind === "iconButton" && entry.props.label === "Delete account Personal").at(0)
+  assert.ok(editAccount, "account row has an Edit icon button")
+  assert.ok(deleteAccount, "account row has a Delete icon button")
+  assert.equal(editAccount.props.icon, "edit")
+  assert.equal(deleteAccount.props.icon, "trash")
+  assert.equal(editAccount.props.variant, "ghost")
+  assert.equal(deleteAccount.props.variant, "ghost")
+  assert.equal(gui.buttons().some((entry) => entry.props.text === "Edit" || entry.props.text === "Delete"), false, "account actions are icon-only")
+})
+
+test("GUI account delete icon button confirms and removes the stored account", async () => {
+  const provider = {
+    id: "proxy",
+    baseURL: "https://api.example.com/v1",
+    models: 1,
+    modelIDs: ["a"],
+    modelDetails: [{ id: "a", name: "Model A" }],
+    accounts: [{ id: "cred_1", label: "Personal", method: "key", active: true }],
+  }
+  const gui = await createGui({
+    selected: "proxy",
+    providers: [provider],
+    confirm: true,
+    rpcResults: {
+      removeAccount: { ok: true, message: "Account 'Personal' removed." },
+    },
+  })
+  const button = gui.walk(gui.tree(), (entry) => entry.kind === "iconButton" && entry.props.label === "Delete account Personal").at(0)
+  assert.equal(button.props.icon, "trash")
+  assert.equal(button.props.variant, "ghost")
+  assert.equal(button.props.disabled, false)
+  button.props.onPress()
+  await new Promise((resolve) => setTimeout(resolve, 20))
+  assert.deepEqual(gui.calls.filter((call) => call.method === "removeAccount").map((call) => call.input), [
+    { providerID: "proxy", accountID: "cred_1" },
+  ])
+  assert.equal(gui.toasts.at(-1).type, "success")
+  assert.equal(gui.toasts.at(-1).title, "Account removed")
+  assert.match(gui.toasts.at(-1).description, /Personal/)
 })
 
 test("GUI custom model rows have a trash delete button only for config-defined models and delete through removeModel", async () => {
@@ -592,6 +672,10 @@ test("GUI delete buttons do nothing when the confirmation is cancelled", async (
   await new Promise((resolve) => setTimeout(resolve, 15))
   assert.equal(detail.calls.filter((call) => call.method === "removeModel").length, 0)
   assert.equal(detail.hasLabel("custom-1"), true)
+  detail.walk(detail.tree(), (entry) => entry.kind === "iconButton" && entry.props.label === "Delete provider").at(0).props.onPress()
+  await new Promise((resolve) => setTimeout(resolve, 15))
+  assert.equal(detail.calls.filter((call) => call.method === "removeProvider").length, 0)
+  assert.equal(detail.selected(), "proxy")
 })
 
 test("GUI opencode_fc_additionals settings page holds the provider request timeout and Providers+ no longer shows session/timeout rows", async () => {
@@ -908,8 +992,10 @@ test("GUI Edit provider opens a modal that shows the provider and saves ID, name
       updateProvider: { ok: true, providerID: "proxy2", message: "Provider 'proxy' renamed to 'proxy2'." },
     },
   })
-  const editButton = gui.buttons().find((entry) => entry.props.text === "Edit provider")
-  assert.ok(editButton, "detail view has an Edit provider button")
+  const editButton = gui.walk(gui.tree(), (entry) => entry.kind === "iconButton" && entry.props.label === "Edit provider").at(0)
+  assert.ok(editButton, "detail view has an Edit provider icon button")
+  assert.equal(editButton.props.icon, "edit")
+  assert.equal(editButton.props.variant, "ghost")
   editButton.props.onPress()
   await new Promise((resolve) => setTimeout(resolve, 15))
   const open = gui.openedDialog()
@@ -962,8 +1048,9 @@ test("GUI Edit provider modal shows errors, sends only changed fields, and cance
     updateProvider: { ok: false, message: "Provider 'other' already exists in opencode.json" },
   }
   const gui = await createGui({ providers: [provider], rpcResults })
-  const editButton = gui.buttons().find((entry) => entry.props.text === "Edit")
-  assert.ok(editButton, "provider list row has an Edit button")
+  const editButton = gui.walk(gui.tree(), (entry) => entry.kind === "iconButton" && entry.props.label === "Edit provider proxy").at(0)
+  assert.ok(editButton, "provider list row has an Edit icon button")
+  assert.equal(editButton.props.icon, "edit")
   editButton.props.onPress()
   await new Promise((resolve) => setTimeout(resolve, 15))
   assert.equal(gui.openedDialog()?.id, "edit-provider")
@@ -1011,8 +1098,10 @@ test("GUI Edit account modal loads the key hidden as dots and an eye button reve
       editAccount: { ok: true, message: "Account updated." },
     },
   })
-  const editButton = gui.buttons().find((entry) => entry.props.text === "Edit")
-  assert.ok(editButton, "account row has an Edit button")
+  const editButton = gui.walk(gui.tree(), (entry) => entry.kind === "iconButton" && entry.props.label === "Edit account Personal").at(0)
+  assert.ok(editButton, "account row has an Edit icon button")
+  assert.equal(editButton.props.icon, "edit")
+  assert.equal(editButton.props.variant, "ghost")
   editButton.props.onPress()
   await new Promise((resolve) => setTimeout(resolve, 15))
   assert.equal(gui.openedDialog()?.id, "edit-account")
@@ -1053,7 +1142,7 @@ test("GUI Edit account modal loads the key hidden as dots and an eye button reve
   assert.deepEqual(call.input, { providerID: "proxy", accountID: "cred_1", label: "Personal 2" })
   assert.equal(gui.openedDialog(), null, "modal closes after save")
 
-  gui.buttons().find((entry) => entry.props.text === "Edit").props.onPress()
+  gui.walk(gui.tree(), (entry) => entry.kind === "iconButton" && entry.props.label === "Edit account Personal").at(0).props.onPress()
   await new Promise((resolve) => setTimeout(resolve, 15))
   assert.equal(fields()[1].props.readOnly, true, "the key is hidden again when the modal reopens")
   assert.match(fields()[1].props.editor.Text(), /^•+$/, "the reopened field shows dots")

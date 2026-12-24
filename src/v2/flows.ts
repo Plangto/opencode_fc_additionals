@@ -1,5 +1,5 @@
 import { errorMessage, MODEL_TYPES, rpcApi, type Context, type ModelType, type ProvidersApi } from "./client.js"
-import type { AddModelResult, AddProviderResult, ManageResult, ModelDetail, RefreshResult, SetSessionContextResult, UpdateProviderInput } from "./rpc.js"
+import type { AddModelResult, AddProviderResult, ManageResult, ModelDetail, ProviderStatus, RefreshResult, SetSessionContextResult, UpdateProviderInput } from "./rpc.js"
 import { SESSION_CONTEXT_MIN, formatTokens, parseTokenCount } from "./session-context.js"
 
 /** User-facing wizard flows (prompts, selects, toasts). No filesystem or JSX here. */
@@ -466,6 +466,100 @@ export async function runRemoveProvider(ctx: Context, providerID?: string): Prom
     return true
   } catch (error) {
     ctx.ui.toast.show({ title: "Delete provider failed", message: errorMessage(error), variant: "error" })
+    return false
+  }
+}
+
+/**
+ * Deletes a custom (config-defined) model from one provider in the global config.
+ * Without providerID / modelID they are picked first; only `source: "custom"` models are offered.
+ * Returns true when the model was deleted.
+ */
+export async function runRemoveModel(ctx: Context, providerID?: string, modelID?: string): Promise<boolean> {
+  const client = api(ctx)
+  let providers: readonly ProviderStatus[]
+  try {
+    providers = await client.status()
+  } catch (error) {
+    ctx.ui.toast.show({ title: "Delete model failed", message: errorMessage(error), variant: "error" })
+    return false
+  }
+  const customOf = (provider: ProviderStatus | undefined): readonly ModelDetail[] =>
+    provider?.modelDetails?.filter((detail) => detail.source === "custom") ?? []
+  const describe = (detail: ModelDetail): string => {
+    const bits: string[] = []
+    if (detail.name.length > 0 && detail.name !== detail.id) bits.push(detail.name)
+    if (detail.type !== undefined && detail.type.length > 0) bits.push(detail.type)
+    const inputTokens = detail.inputLimit ?? detail.context
+    if (inputTokens !== undefined) bits.push(`${inputTokens} in`)
+    if (detail.output !== undefined) bits.push(`${detail.output} out`)
+    return bits.join(" - ") || "Custom model"
+  }
+
+  let selected = providerID
+  if (selected === undefined) {
+    const eligible = providers.filter((provider) => customOf(provider).length > 0)
+    if (eligible.length === 0) {
+      ctx.ui.toast.show({ message: "No custom models defined in the global OpenCode config.", variant: "warning" })
+      return false
+    }
+    selected = await ctx.ui.dialog.select<string>({
+      title: "Delete custom model - which provider?",
+      options: eligible.map((provider) => ({
+        title: provider.name && provider.name !== provider.id ? `${provider.id} - ${provider.name}` : provider.id,
+        value: provider.id,
+        description: `${provider.baseURL} - ${customOf(provider).length} custom model(s)`,
+      })),
+    })
+    if (selected === undefined) {
+      ctx.ui.toast.show({ message: "Delete model cancelled.", variant: "info" })
+      return false
+    }
+  }
+  const provider = providers.find((entry) => entry.id === selected)
+  const custom = customOf(provider)
+  if (custom.length === 0) {
+    ctx.ui.toast.show({
+      message: `No custom models defined in the global OpenCode config for '${selected}'.`,
+      variant: "warning",
+    })
+    return false
+  }
+  let chosenModel = modelID !== undefined && custom.some((detail) => detail.id === modelID) ? modelID : undefined
+  if (chosenModel === undefined) {
+    if (modelID !== undefined) {
+      ctx.ui.toast.show({ message: `Model '${modelID}' is not a custom model for '${selected}'.`, variant: "warning" })
+      return false
+    }
+    chosenModel = await ctx.ui.dialog.select<string>({
+      title: `Delete custom model - ${selected}`,
+      options: custom.map((detail) => ({ title: detail.id, value: detail.id, description: describe(detail) })),
+    })
+    if (chosenModel === undefined) {
+      ctx.ui.toast.show({ message: "Delete model cancelled.", variant: "info" })
+      return false
+    }
+  }
+  const confirmed = await ctx.ui.dialog.confirm({
+    title: `Delete model - ${selected}/${chosenModel}`,
+    message: `Remove custom model '${chosenModel}' from provider '${selected}' in your global OpenCode config? This cannot be undone.`,
+    label: { confirm: "Delete model", cancel: "Cancel" },
+  })
+  if (confirmed !== true) {
+    ctx.ui.toast.show({ message: "Delete model cancelled.", variant: "info" })
+    return false
+  }
+  ctx.ui.toast.show({ message: `Deleting model '${chosenModel}' from '${selected}'...`, variant: "info" })
+  try {
+    const result = await client.removeModel({ providerID: selected, modelID: chosenModel })
+    if (!result.ok) {
+      ctx.ui.toast.show({ title: "Delete model failed", message: result.message, variant: "error", duration: 8000 })
+      return false
+    }
+    ctx.ui.toast.show({ message: result.message, variant: "success", duration: 6000 })
+    return true
+  } catch (error) {
+    ctx.ui.toast.show({ title: "Delete model failed", message: errorMessage(error), variant: "error" })
     return false
   }
 }

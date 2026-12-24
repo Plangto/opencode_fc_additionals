@@ -2940,10 +2940,13 @@ export default plugin.defineWindow((ctx) => {
           : []),
         ...(!isEnv && account.method === "key"
           ? [
-              ui.button({
-                text: editing ? "Saving..." : "Edit",
+              ui.iconButton({
+                key: `edit-account-${provider.id}-${account.id}`,
+                icon: "edit",
+                label: `Edit account ${account.label}`,
+                help: editing ? "Saving..." : "Edit account",
+                variant: "ghost",
                 size: "small",
-                variant: "outline",
                 disabled: editing,
                 onPress: view.Handler(() => editAccountFlow(provider, account)),
               }),
@@ -2951,10 +2954,13 @@ export default plugin.defineWindow((ctx) => {
           : []),
         ...(!isEnv
           ? [
-              ui.button({
-                text: removing ? "Deleting..." : "Delete",
-                size: "small",
+              ui.iconButton({
+                key: `delete-account-${provider.id}-${account.id}`,
+                icon: "trash",
+                label: `Delete account ${account.label}`,
+                help: removing ? "Deleting..." : "Delete account",
                 variant: "ghost",
+                size: "small",
                 disabled: removing,
                 onPress: view.Handler(() => removeAccountFlow(provider, account)),
               }),
@@ -3020,11 +3026,13 @@ export default plugin.defineWindow((ctx) => {
             disabled: refreshing,
             onPress: view.Handler(() => startRefresh(provider.id)),
           }),
-          ui.button({
+          ui.iconButton({
             key: `edit-${provider.id}`,
-            text: isEditingProvider(provider.id) ? "Saving..." : "Edit",
+            icon: "edit",
+            label: `Edit provider ${provider.id}`,
+            help: isEditingProvider(provider.id) ? "Saving..." : "Edit provider",
+            variant: "ghost",
             size: "small",
-            variant: "outline",
             disabled: isEditingProvider(provider.id),
             onPress: view.Handler(() => openEditProvider(provider)),
           }),
@@ -3146,12 +3154,25 @@ export default plugin.defineWindow((ctx) => {
           ]
         : []),
       ui.row({ w: "full", align: "center", gap: 8, wrap: true }, [
-        ui.button({
-          text: isEditingProvider(provider.id) ? "Saving..." : "Edit provider",
+        ui.iconButton({
+          key: `edit-provider-${provider.id}`,
+          icon: "edit",
+          label: "Edit provider",
+          help: isEditingProvider(provider.id) ? "Saving..." : "Edit provider",
+          variant: "ghost",
           size: "small",
-          variant: "outline",
           disabled: isEditingProvider(provider.id),
           onPress: view.Handler(() => openEditProvider(provider)),
+        }),
+        ui.iconButton({
+          key: `delete-provider-${provider.id}`,
+          icon: "trash",
+          label: "Delete provider",
+          help: deleting ? "Deleting..." : "Delete provider",
+          variant: "ghost",
+          size: "small",
+          disabled: deleting,
+          onPress: view.Handler(() => removeProviderFlow(provider)),
         }),
         ui.button({
           text: refreshLabel,
@@ -3216,17 +3237,6 @@ export default plugin.defineWindow((ctx) => {
       ...(models.length === 0
         ? [ui.text("No models discovered yet. Refresh models or add model IDs.", { size: 12, color: "text-weak", wrap: true })]
         : [ui.col({ w: "full", gap: 6 }, models.map((model) => modelRow(view, provider, model, sessionId)))]),
-      ui.divider(),
-      ui.row({ w: "full", align: "center", justify: "end", gap: 8, wrap: true }, [
-        ui.button({
-          text: deleting ? "Deleting..." : "Delete provider",
-          size: "small",
-          variant: "danger",
-          icon: "trash",
-          disabled: deleting,
-          onPress: view.Handler(() => removeProviderFlow(provider)),
-        }),
-      ]),
     ])
   }
 

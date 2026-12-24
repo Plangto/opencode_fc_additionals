@@ -4,7 +4,7 @@ import fs from "node:fs/promises"
 import tui, { id as tuiID } from "../../packages/v2/dist/v2/tui.js"
 import { rpcApi } from "../../packages/v2/dist/v2/client.js"
 import { createProvidersModel, metadataLine, modelTypeBadge } from "../../packages/v2/dist/v2/providers-ui.js"
-import { runAccounts, runAddModel, runAddProvider, runEditProvider, runModelSettings, runRemoveProvider, runSessionContext, runSettingsPlus } from "../../packages/v2/dist/v2/flows.js"
+import { runAccounts, runAddModel, runAddProvider, runEditProvider, runModelSettings, runRemoveModel, runRemoveProvider, runSessionContext, runSettingsPlus } from "../../packages/v2/dist/v2/flows.js"
 import { RPC_ID } from "../../packages/v2/dist/v2/rpc.js"
 import { assertNoSecret, until } from "./helpers.mjs"
 
@@ -93,6 +93,7 @@ function createContext({ prompts = [], confirms = [], selects = [], responses = 
           addProvider: method("addProvider"),
           addModel: method("addModel"),
           updateProvider: method("updateProvider"),
+          removeModel: method("removeModel"),
           removeProvider: method("removeProvider"),
           addAccount: method("addAccount"),
           editAccount: method("editAccount"),
@@ -516,16 +517,17 @@ test("fc_additionals lists providers (always with add-provider and refresh-all) 
   model.activate(2)
   assert.equal(model.view(), "detail")
   assert.equal(model.selected(), "proxy")
-  assert.deepEqual(model.rows().slice(0, 7), [
+  assert.deepEqual(model.rows().slice(0, 8), [
     { kind: "action", id: "edit" },
     { kind: "action", id: "add-model" },
+    { kind: "action", id: "remove-model" },
     { kind: "action", id: "auto" },
     { kind: "action", id: "reload" },
     { kind: "action", id: "accounts" },
     { kind: "action", id: "delete" },
     { kind: "action", id: "back" },
   ])
-  const modelRows = model.rows().slice(7)
+  const modelRows = model.rows().slice(8)
   assert.deepEqual(modelRows, [
     { kind: "model", id: "a" },
     { kind: "model", id: "b" },
@@ -563,7 +565,7 @@ test("choosing a model in Providers+ opens Model Settings", async () => {
     },
   })
   model.activate(2) // open proxy
-  model.activate(7) // choose model a
+  model.activate(8) // choose model a
   await until(() => calls.some((c) => c.type === "rpc" && c.name === "setModelLimit"), 2000, "model settings save")
   const field = calls.find((c) => c.type === "select" && /Model settings/.test(c.title))
   assert.ok(field, "model settings select opened")
@@ -612,6 +614,67 @@ test("delete provider flow confirms, calls removeProvider and reports success", 
     ["removeProvider", { providerID: "proxy" }],
   ])
   assert.equal(toasts.at(-1).variant, "success")
+})
+
+test("delete custom model flow offers only config-defined models, confirms and calls removeModel", async () => {
+  const custom = { id: "custom-1", name: "Custom One", source: "custom", context: 128000, output: 8192 }
+  const discovered = { id: "fixture-a", name: "Fixture A", source: "discovered", context: 64000 }
+  const { ctx, calls, confirms, toasts } = createContext({
+    selects: ["proxy", "custom-1"],
+    confirms: [true],
+    responses: {
+      status: {
+        providers: [
+          { id: "proxy", baseURL: "https://api.example.com/v1", models: 2, modelIDs: ["custom-1", "fixture-a"], modelDetails: [custom, discovered] },
+          { id: "other", baseURL: "https://other.example/v1", models: 1, modelIDs: ["b"], modelDetails: [{ id: "b", name: "B", source: "discovered" }] },
+        ],
+      },
+      removeModel: { ok: true, message: "Model 'custom-1' removed from provider 'proxy' in opencode.jsonc." },
+    },
+  })
+  const removed = await runRemoveModel(ctx)
+  assert.equal(removed, true)
+  const selects = calls.filter((c) => c.type === "select")
+  assert.equal(selects[0].values.join(","), "proxy", "providers without custom models are not offered")
+  assert.deepEqual(selects[1].values, ["custom-1"], "discovered models are not offered for deletion")
+  assert.match(calls.find((c) => c.type === "confirm").title, /custom-1/)
+  assert.deepEqual(calls.filter((c) => c.type === "rpc").map((c) => [c.name, c.input]), [
+    ["status", {}],
+    ["removeModel", { providerID: "proxy", modelID: "custom-1" }],
+  ])
+  assert.deepEqual(calls.find((c) => c.type === "rpc" && c.name === "removeModel").options, { location: { directory: "/remote/project" } })
+  assert.equal(toasts.at(-1).variant, "success")
+  assert.match(toasts.at(-1).message, /custom-1/)
+})
+
+test("delete custom model flow refuses discovered models and cancelled confirmation", async () => {
+  const discovered = { id: "fixture-a", name: "Fixture A", source: "discovered", context: 64000 }
+  const provider = { id: "proxy", baseURL: "https://api.example.com/v1", models: 1, modelIDs: ["fixture-a"], modelDetails: [discovered] }
+  const none = createContext({ responses: { status: { providers: [provider] } } })
+  assert.equal(await runRemoveModel(none.ctx, "proxy"), false)
+  assert.equal(none.calls.some((c) => c.type === "rpc" && c.name === "removeModel"), false)
+  assert.equal(none.toasts.at(-1).variant, "warning")
+  assert.match(none.toasts.at(-1).message, /No custom models/)
+
+  const custom = { id: "custom-1", name: "Custom One", source: "custom" }
+  const cancelled = createContext({
+    confirms: [false],
+    responses: { status: { providers: [{ ...provider, models: 1, modelIDs: ["custom-1"], modelDetails: [custom] }] } },
+  })
+  assert.equal(await runRemoveModel(cancelled.ctx, "proxy", "custom-1"), false)
+  assert.equal(cancelled.calls.some((c) => c.type === "rpc" && c.name === "removeModel"), false)
+  assert.equal(cancelled.toasts.at(-1).variant, "info")
+
+  const serverError = createContext({
+    confirms: [true],
+    responses: {
+      status: { providers: [{ ...provider, modelDetails: [custom] }] },
+      removeModel: { ok: false, code: "invalid", message: "Model 'custom-1' is not a custom model defined in the global OpenCode config." },
+    },
+  })
+  assert.equal(await runRemoveModel(serverError.ctx, "proxy", "custom-1"), false)
+  assert.equal(serverError.toasts.at(-1).variant, "error")
+  assert.equal(serverError.toasts.at(-1).title, "Delete model failed")
 })
 
 test("accounts flow adds, switches and removes accounts through RPCs", async () => {
@@ -852,6 +915,38 @@ test("fc_additionals detail Edit provider closes the dialog, runs the edit flow 
   assert.deepEqual(update.input, { providerID: "proxy", name: "Renamed" })
   assert.deepEqual(reopens, ["proxy"])
   assert.ok(env.clears >= 1, "dialog cleared before the edit prompts")
+})
+
+test("fc_additionals detail Delete custom model closes the dialog, runs the flow and reopens at the same provider", async () => {
+  const reopens = []
+  const provider = {
+    id: "proxy",
+    baseURL: "https://api.example.com/v1",
+    models: 2,
+    modelIDs: ["custom-1", "fixture-a"],
+    modelDetails: [
+      { id: "custom-1", name: "Custom One", source: "custom", context: 128000, output: 8192 },
+      { id: "fixture-a", name: "Fixture A", source: "discovered", context: 64000 },
+    ],
+  }
+  const env = await createModel({
+    select: "proxy",
+    confirms: [true],
+    onReopen: (select) => reopens.push(select),
+    responses: {
+      status: { providers: [provider] },
+      removeModel: { ok: true, message: "Model 'custom-1' removed from provider 'proxy' in opencode.jsonc." },
+    },
+  })
+  const index = env.model.rows().findIndex((row) => row.kind === "action" && row.id === "remove-model")
+  assert.ok(index >= 0, "detail view has a Delete custom model action")
+  env.model.activate(index)
+  await until(() => env.calls.some((c) => c.type === "rpc" && c.name === "removeModel"), 2000, "removeModel RPC")
+  const remove = env.calls.find((c) => c.type === "rpc" && c.name === "removeModel")
+  assert.deepEqual(remove.input, { providerID: "proxy", modelID: "custom-1" })
+  assert.deepEqual(reopens, ["proxy"])
+  assert.ok(env.clears >= 1, "dialog cleared before the picker")
+  assert.equal(env.toasts.at(-1).variant, "success")
 })
 
 test("fc_additionals list refresh re-reads status without closing the dialog", async () => {
