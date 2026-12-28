@@ -1,4 +1,4 @@
-import { errorMessage, MODEL_TYPES, rpcApi, type Context, type ModelType, type ProvidersApi } from "./client.js"
+import { errorMessage, inferApiStyle, MODEL_TYPES, rpcApi, type Context, type ModelType, type ProvidersApi } from "./client.js"
 import type { AddModelResult, AddProviderResult, ManageResult, ModelDetail, ProviderStatus, RefreshResult, SetSessionContextResult, UpdateProviderInput } from "./rpc.js"
 import { SESSION_CONTEXT_MIN, formatTokens, parseTokenCount } from "./session-context.js"
 
@@ -98,19 +98,13 @@ export async function runAddProvider(ctx: Context): Promise<boolean> {
   if (rawKey === undefined) return bail("Add provider cancelled.")
   const apiKey = rawKey.trim() || undefined
 
-  const apiStyle = await ctx.ui.dialog.select<"openai" | "anthropic">({
-    title: "API Style - wire protocol the endpoint speaks",
-    options: [
-      { title: "OpenAI Compatible", value: "openai", description: "GET /v1/models, Bearer auth, chat/completions" },
-      { title: "Anthropic Messages", value: "anthropic", description: "x-api-key auth, Anthropic Messages API (e.g. api.anthropic.com/v1)" },
-    ],
-  })
-  if (apiStyle === undefined) return bail("Add provider cancelled.")
+  // API style is inferred from the pasted URL; only non-default Anthropic is sent explicitly.
+  const apiStyle = inferApiStyle(baseURL)
 
   ctx.ui.toast.show({ message: `Discovering models from ${providerID}...`, variant: "info" })
   let result: AddProviderResult
   try {
-    const input = { providerID, baseURL, ...(apiKey ? { apiKey } : {}), ...(apiStyle !== "openai" ? { apiStyle } : {}) }
+    const input = { providerID, baseURL, ...(apiKey ? { apiKey } : {}), ...(apiStyle === "anthropic" ? { apiStyle } : {}) }
     result = await api(ctx).addProvider(input)
     if (!result.ok && result.code === "duplicate") {
       const overwrite = await ctx.ui.dialog.confirm({
@@ -471,9 +465,10 @@ export async function runRemoveProvider(ctx: Context, providerID?: string): Prom
 }
 
 /**
- * Deletes a custom (config-defined) model from one provider in the global config.
- * Without providerID / modelID they are picked first; only `source: "custom"` models are offered.
- * Returns true when the model was deleted.
+ * Deletes a model from one provider: custom config-defined models are removed from the global
+ * config, while discovered models are hidden from the current inventory until a later refresh
+ * rediscovers them. Without providerID / modelID they are picked first. Returns true when the
+ * model was deleted.
  */
 export async function runRemoveModel(ctx: Context, providerID?: string, modelID?: string): Promise<boolean> {
   const client = api(ctx)
@@ -484,8 +479,11 @@ export async function runRemoveModel(ctx: Context, providerID?: string, modelID?
     ctx.ui.toast.show({ title: "Delete model failed", message: errorMessage(error), variant: "error" })
     return false
   }
-  const customOf = (provider: ProviderStatus | undefined): readonly ModelDetail[] =>
-    provider?.modelDetails?.filter((detail) => detail.source === "custom") ?? []
+  const modelsOf = (provider: ProviderStatus | undefined): readonly ModelDetail[] => {
+    if (provider === undefined) return []
+    if (provider.modelDetails !== undefined && provider.modelDetails.length > 0) return provider.modelDetails
+    return provider.modelIDs.map((id) => ({ id, name: id }))
+  }
   const describe = (detail: ModelDetail): string => {
     const bits: string[] = []
     if (detail.name.length > 0 && detail.name !== detail.id) bits.push(detail.name)
@@ -493,22 +491,23 @@ export async function runRemoveModel(ctx: Context, providerID?: string, modelID?
     const inputTokens = detail.inputLimit ?? detail.context
     if (inputTokens !== undefined) bits.push(`${inputTokens} in`)
     if (detail.output !== undefined) bits.push(`${detail.output} out`)
-    return bits.join(" - ") || "Custom model"
+    const kind = detail.source === "custom" ? "Custom model" : detail.source === "discovered" ? "Discovered model" : "Model"
+    return bits.join(" - ") || kind
   }
 
   let selected = providerID
   if (selected === undefined) {
-    const eligible = providers.filter((provider) => customOf(provider).length > 0)
+    const eligible = providers.filter((provider) => modelsOf(provider).length > 0)
     if (eligible.length === 0) {
-      ctx.ui.toast.show({ message: "No custom models defined in the global OpenCode config.", variant: "warning" })
+      ctx.ui.toast.show({ message: "No models available to delete.", variant: "warning" })
       return false
     }
     selected = await ctx.ui.dialog.select<string>({
-      title: "Delete custom model - which provider?",
+      title: "Delete model - which provider?",
       options: eligible.map((provider) => ({
         title: provider.name && provider.name !== provider.id ? `${provider.id} - ${provider.name}` : provider.id,
         value: provider.id,
-        description: `${provider.baseURL} - ${customOf(provider).length} custom model(s)`,
+        description: `${provider.baseURL} - ${modelsOf(provider).length} model(s)`,
       })),
     })
     if (selected === undefined) {
@@ -517,32 +516,36 @@ export async function runRemoveModel(ctx: Context, providerID?: string, modelID?
     }
   }
   const provider = providers.find((entry) => entry.id === selected)
-  const custom = customOf(provider)
-  if (custom.length === 0) {
+  const models = modelsOf(provider)
+  if (models.length === 0) {
     ctx.ui.toast.show({
-      message: `No custom models defined in the global OpenCode config for '${selected}'.`,
+      message: `No models available for '${selected}'.`,
       variant: "warning",
     })
     return false
   }
-  let chosenModel = modelID !== undefined && custom.some((detail) => detail.id === modelID) ? modelID : undefined
+  let chosenModel = modelID !== undefined && models.some((detail) => detail.id === modelID) ? modelID : undefined
   if (chosenModel === undefined) {
     if (modelID !== undefined) {
-      ctx.ui.toast.show({ message: `Model '${modelID}' is not a custom model for '${selected}'.`, variant: "warning" })
+      ctx.ui.toast.show({ message: `Model '${modelID}' is not available for '${selected}'.`, variant: "warning" })
       return false
     }
     chosenModel = await ctx.ui.dialog.select<string>({
-      title: `Delete custom model - ${selected}`,
-      options: custom.map((detail) => ({ title: detail.id, value: detail.id, description: describe(detail) })),
+      title: `Delete model - ${selected}`,
+      options: models.map((detail) => ({ title: detail.id, value: detail.id, description: describe(detail) })),
     })
     if (chosenModel === undefined) {
       ctx.ui.toast.show({ message: "Delete model cancelled.", variant: "info" })
       return false
     }
   }
+  const chosenDetail = models.find((detail) => detail.id === chosenModel)
+  const custom = chosenDetail?.source === "custom"
   const confirmed = await ctx.ui.dialog.confirm({
     title: `Delete model - ${selected}/${chosenModel}`,
-    message: `Remove custom model '${chosenModel}' from provider '${selected}' in your global OpenCode config? This cannot be undone.`,
+    message: custom
+      ? `Remove custom model '${chosenModel}' from provider '${selected}' in your global OpenCode config? This cannot be undone.`
+      : `Remove model '${chosenModel}' from provider '${selected}'? It stays hidden until a future refresh rediscovers it.`,
     label: { confirm: "Delete model", cancel: "Cancel" },
   })
   if (confirmed !== true) {
@@ -559,7 +562,7 @@ export async function runRemoveModel(ctx: Context, providerID?: string, modelID?
     ctx.ui.toast.show({ message: result.message, variant: "success", duration: 6000 })
     return true
   } catch (error) {
-    ctx.ui.toast.show({ title: "Delete model failed", message: errorMessage(error), variant: "error" })
+    ctx.ui.toast.show({ title: "Delete model failed", message: errorMessage(error), variant: "error", duration: 8000 })
     return false
   }
 }
@@ -854,11 +857,11 @@ export async function runSettingsPlus(ctx: Context): Promise<boolean> {
       variant: result.persisted ? "success" : "warning",
       duration: result.persisted ? 4000 : 8000,
     })
-    return true
   } catch (error) {
     ctx.ui.toast.show({ title: "Request timeout failed", message: errorMessage(error), variant: "error" })
     return false
   }
+  return true
 }
 
 /** Sets, changes or turns off the auto-compact token threshold of the current session. */

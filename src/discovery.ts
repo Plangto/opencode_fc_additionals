@@ -239,6 +239,20 @@ interface EndpointModelResponse {
 
 // ── endpoint discovery ──
 
+/** Infers the wire protocol from a pasted base URL or endpoint (Anthropic hosts, /anthropic paths, /messages). */
+export function inferApiStyle(baseURL: string): ApiStyle {
+  let url: URL
+  try {
+    url = new URL(baseURL)
+  } catch {
+    return "openai"
+  }
+  if (/anthropic/i.test(url.hostname)) return "anthropic"
+  const pathname = url.pathname.toLowerCase().replace(/\/+$/, "")
+  if (pathname.endsWith("/messages") || /\/anthropic(\/|$)/.test(pathname)) return "anthropic"
+  return "openai"
+}
+
 export async function fetchEndpointModels(
   baseURL: string,
   apiKey?: string,
@@ -248,9 +262,10 @@ export async function fetchEndpointModels(
 
   const url = new URL(baseURL)
   const cleanPath = url.pathname.replace(/\/+$/, "")
-  const modelsPath = cleanPath.endsWith("/models")
-    ? cleanPath
-    : `${cleanPath}/models`
+  const basePath = cleanPath.replace(/\/(?:messages|chat\/completions)$/i, "")
+  const modelsPath = basePath.endsWith("/models")
+    ? basePath
+    : `${basePath}/models`
   // Set the path on a copy of the parsed URL; re-parsing it as a relative reference
   // would turn a base path such as `//other.host/v1` into a new authority.
   const modelsUrl = new URL(url.href)

@@ -484,8 +484,8 @@ test("GUI provider list rows have a trash delete button that confirms and remove
   assert.equal(editProxy.props.variant, "ghost")
   assert.equal(editProxy.props.disabled, false)
   const openProxy = gui.walk(gui.tree(), (entry) => entry.kind === "iconButton" && entry.props.label === "Open provider proxy").at(0)
-  assert.ok(openProxy, "list row has a gear open-provider icon button")
-  assert.equal(openProxy.props.icon, "settings-gear")
+  assert.ok(openProxy, "list row has a chevron open-provider icon button")
+  assert.equal(openProxy.props.icon, "chevron-right")
   assert.equal(openProxy.props.variant, "ghost")
   assert.equal(gui.buttons().some((entry) => entry.props.text === "Open"), false, "no text Open button remains")
   assert.equal(gui.buttons().some((entry) => entry.props.text === "Edit"), false, "no text Edit button remains")
@@ -573,7 +573,7 @@ test("GUI account delete icon button confirms and removes the stored account", a
   assert.match(gui.toasts.at(-1).description, /Personal/)
 })
 
-test("GUI custom model rows have a trash delete button only for config-defined models and delete through removeModel", async () => {
+test("GUI model rows have a trash delete button for every model and delete through removeModel", async () => {
   const provider = {
     id: "proxy",
     baseURL: "https://api.example.com/v1",
@@ -590,13 +590,27 @@ test("GUI custom model rows have a trash delete button only for config-defined m
     providers: [provider],
     confirm: true,
     rpcResults: {
-      removeModel: { ok: true, message: "Model 'custom-1' removed from provider 'proxy' in opencode.jsonc." },
+      removeModel: [
+        { ok: true, message: "Model 'custom-1' removed from provider 'proxy' in opencode.jsonc." },
+        { ok: true, message: "Model 'fixture-a' hidden from provider 'proxy'. A future refresh can rediscover it." },
+      ],
+      refresh: {
+        providerCount: 1,
+        totalModels: 3,
+        failures: 0,
+        updatedProviderIds: ["proxy"],
+        warnings: [],
+        errors: [],
+        providers: [provider],
+      },
     },
   })
   const deleteButtons = gui.walk(gui.tree(), (entry) => entry.kind === "iconButton" && String(entry.props.label ?? "").startsWith("Delete model "))
-  assert.deepEqual(deleteButtons.map((entry) => entry.props.label), ["Delete model custom-1"])
-  assert.equal(deleteButtons[0].props.icon, "trash")
-  assert.equal(deleteButtons[0].props.variant, "ghost")
+  assert.deepEqual(deleteButtons.map((entry) => entry.props.label), ["Delete model custom-1", "Delete model fixture-a", "Delete model legacy"])
+  for (const button of deleteButtons) {
+    assert.equal(button.props.icon, "trash")
+    assert.equal(button.props.variant, "ghost")
+  }
   const statusCalls = gui.calls.filter((call) => call.method === "status").length
 
   deleteButtons[0].props.onPress()
@@ -629,6 +643,28 @@ test("GUI custom model rows have a trash delete button only for config-defined m
   gui.handlers["config.updated"]()
   await new Promise((resolve) => setTimeout(resolve, 20))
   assert.equal(gui.hasLabel("custom-1"), true)
+
+  // Discovered models also disappear immediately, and an explicit refresh restores them.
+  const discoveredButton = gui
+    .walk(gui.tree(), (entry) => entry.kind === "iconButton" && entry.props.label === "Delete model fixture-a")
+    .at(0)
+  assert.ok(discoveredButton, "discovered model row has a trash delete button")
+  discoveredButton.props.onPress()
+  await new Promise((resolve) => setTimeout(resolve, 20))
+  assert.deepEqual(gui.calls.filter((call) => call.method === "removeModel").map((call) => call.input), [
+    { providerID: "proxy", modelID: "custom-1" },
+    { providerID: "proxy", modelID: "fixture-a" },
+  ])
+  assert.equal(gui.hasLabel("fixture-a"), false, "deleted discovered model disappears immediately")
+  assert.equal(gui.hasLabel("custom-1"), true)
+  const refreshButton = gui
+    .walk(gui.tree(), (entry) => entry.kind === "iconButton" && entry.props.label === "Refresh proxy")
+    .at(0)
+  assert.ok(refreshButton, "detail view has a refresh button")
+  refreshButton.props.onPress()
+  await new Promise((resolve) => setTimeout(resolve, 20))
+  assert.deepEqual(gui.calls.filter((call) => call.method === "refresh").map((call) => call.input), [{ providerID: "proxy" }])
+  assert.equal(gui.hasLabel("fixture-a"), true, "explicit refresh restores a rediscovered model")
 })
 
 test("GUI model delete failure reports the server error and keeps the row", async () => {
@@ -697,6 +733,8 @@ test("GUI opencode_fc_additionals settings page holds the provider request timeo
   assert.equal(gui.settingsPages["settings-plus"].title, "Settings+")
   assert.equal(gui.settingsPages["settings-plus"].description, "opencode_fc_additionals settings")
   assert.equal(Array.isArray(gui.settingsPages["settings-plus"].entries), true)
+  assert.deepEqual(gui.settingsPages["settings-plus"].entries.map((entry) => entry.id), ["request-timeout"])
+  assert.equal(gui.hasSettingsLabel("Refresh models on add"), false, "global refresh-on-add setting was removed")
   const command = gui.commands.find((entry) => entry.slash?.name === "settings-plus")
   assert.ok(command)
   assert.equal(command.title, "Settings+ - opencode_fc_additionals settings")
@@ -1218,10 +1256,11 @@ test("GUI Add account and Add provider modals include a white eye button for the
   assert.match(providerFields()[3].props.editor.Text(), /^•+$/, "the eye hides the new provider key as dots")
   assert.equal(providerFields()[3].props.readOnly, true)
   assert.equal(providerEye().props.color, "icon-strong")
-  gui
-    .walk(gui.dialogTree(), (entry) => entry.kind === "button" && entry.props.text === "Anthropic Messages")
-    .at(0)
-    .props.onPress()
+  assert.equal(
+    gui.walk(gui.dialogTree(), (entry) => entry.kind === "button" && entry.props.text === "Anthropic Messages").length,
+    0,
+    "API style is inferred by the server; no manual selector is shown",
+  )
   gui
     .walk(gui.dialogTree(), (entry) => entry.kind === "button" && entry.props.text === "Add provider")
     .at(0)
@@ -1231,7 +1270,6 @@ test("GUI Add account and Add provider modals include a white eye button for the
   assert.deepEqual(addProviderCall.input, {
     providerID: "new-proxy",
     baseURL: "https://api.new.example/v1",
-    apiStyle: "anthropic",
     name: "New Proxy",
     apiKey: "sk-test-new-provider",
   })

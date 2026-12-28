@@ -1,4 +1,4 @@
-import { discoverAndEnrich, clearModelsDevCache, type DisplayStyle } from "./discovery.js"
+import { discoverAndEnrich, clearModelsDevCache, inferApiStyle, type DisplayStyle } from "./discovery.js"
 import { isValidUrl, sanitizeErrorMessage } from "./security.js"
 import { getApiKey, type ProviderConfig } from "./types.js"
 
@@ -48,7 +48,7 @@ async function reloadOneProvider(
   const baseURL = providerConfig.options!.baseURL!
   const apiKey = getApiKey(providerConfig, providerId)
   const displayStyle: DisplayStyle = providerConfig.displayStyle ?? "name"
-  const style = providerConfig.apiStyle ?? "openai"
+  const style = providerConfig.apiStyle ?? inferApiStyle(baseURL)
 
   try {
     const models = await discoverAndEnrich(baseURL, apiKey, displayStyle, style)
@@ -142,7 +142,7 @@ export interface AddProviderParams {
   baseURL: string
   apiKey?: string
   displayStyle?: DisplayStyle
-  /** Wire protocol of the endpoint (default `openai`). */
+  /** Wire protocol override; inferred from the pasted URL when omitted. */
   apiStyle?: "openai" | "anthropic"
   /** Prefix for discovered models' display names (disambiguates duplicate model IDs). */
   modelPrefix?: string
@@ -211,8 +211,8 @@ export async function addProvider(
   params: AddProviderParams,
 ): Promise<AddProviderResult> {
   const displayStyle = params.displayStyle ?? "name"
-  const apiStyle = params.apiStyle ?? "openai"
   const baseURL = params.baseURL.trim().replace(/\/+$/, "")
+  const apiStyle = params.apiStyle ?? inferApiStyle(baseURL)
 
   try {
     const models = await discoverAndEnrich(baseURL, params.apiKey, displayStyle, apiStyle)
@@ -238,8 +238,9 @@ export async function addProvider(
       api: baseURL,
       options: { baseURL },
       dynamic: true,
+      ...(params.overwrite ? {} : { autoRefresh: false }),
       displayStyle,
-      ...(params.apiStyle ? { apiStyle } : {}),
+      ...(params.apiStyle || apiStyle === "anthropic" ? { apiStyle } : {}),
       ...(params.modelPrefix ? { modelPrefix: params.modelPrefix } : {}),
       models,
     }

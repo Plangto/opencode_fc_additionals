@@ -4,6 +4,8 @@ import * as path from "node:path"
 import { CancelledError, SafeError, containsSecret } from "./secure.js"
 import { isModelType, type ModelType } from "./rpc.js"
 
+export { inferApiStyle } from "./rpc.js"
+
 /**
  * V2 endpoint discovery and models.dev enrichment. Mirrors the V1 enrichment
  * rules, but owns its network behaviour: caller AbortSignals, a fixed redirect
@@ -596,7 +598,9 @@ export function modelsURL(baseURL: string): URL {
   target.password = ""
   target.hash = ""
   const clean = url.pathname.replace(/\/+$/, "")
-  target.pathname = clean.endsWith("/models") ? clean : `${clean}/models`
+  // A pasted endpoint (`.../messages`, `.../chat/completions`) shares the models path prefix.
+  const basePath = clean.replace(/\/(?:messages|chat\/completions)$/i, "")
+  target.pathname = basePath.endsWith("/models") ? basePath : `${basePath}/models`
   if (target.origin !== url.origin) throw new SafeError("models URL does not match the base URL origin", "invalid")
   return target
 }

@@ -238,7 +238,7 @@ export async function setProviderAutoRefreshInLocalConfig(
   if (existing === undefined) throw new Error(`Provider '${providerId}' does not exist in ${target.path}`)
   const next = applyEdits(
     original,
-    modify(original, ["provider", providerId, "autoRefresh"], enabled ? true : undefined, FORMAT),
+    modify(original, ["provider", providerId, "autoRefresh"], enabled, FORMAT),
   )
   parseConfig(next, target.path)
   await atomicWrite(target.path, next.endsWith("\n") ? next : `${next}\n`)

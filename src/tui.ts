@@ -1,6 +1,6 @@
 import type { TuiPlugin, TuiPluginApi } from "@opencode-ai/plugin/tui"
-import type { ApiStyle, DisplayStyle } from "./discovery.js"
-import type { ProviderConfig } from "./types.js"
+import type { DisplayStyle } from "./discovery.js"
+import { isAutoRefreshEnabled, type ProviderConfig } from "./types.js"
 import {
   reloadAllProviders,
   addProvider,
@@ -178,20 +178,6 @@ async function addProviderFlow(api: TuiPluginApi): Promise<void> {
   ])
   if (!displayStyle) return
 
-  const apiStyle = await showSelect<ApiStyle>(api, "API Style", [
-    {
-      title: "OpenAI Compatible",
-      value: "openai",
-      description: "GET /v1/models, Bearer auth, chat/completions",
-    },
-    {
-      title: "Anthropic Messages",
-      value: "anthropic",
-      description: "x-api-key auth, Anthropic Messages API (e.g. api.anthropic.com/v1)",
-    },
-  ])
-  if (!apiStyle) return
-
   const rawModelPrefix = await showPrompt(
     api,
     "Model Name Prefix (Optional)",
@@ -199,7 +185,7 @@ async function addProviderFlow(api: TuiPluginApi): Promise<void> {
   )
   const modelPrefix = rawModelPrefix?.trim() || undefined
 
-  const params = { providerId, baseURL, apiKey, displayStyle, apiStyle, modelPrefix, overwrite }
+  const params = { providerId, baseURL, apiKey, displayStyle, modelPrefix, overwrite }
   const validationError = validateAddProviderParams(params, providers)
   if (validationError) {
     api.ui.toast({ message: validationError, variant: "error" })
@@ -625,7 +611,7 @@ async function toggleAutoRefreshFlow(api: TuiPluginApi, providerId: string): Pro
     api.ui.toast({ message: `Provider '${providerId}' was not found.`, variant: "warning" })
     return
   }
-  const enabled = provider.autoRefresh !== true
+  const enabled = !isAutoRefreshEnabled(provider)
   try {
     const saved = await setProviderAutoRefreshInLocalConfig(providerId, enabled)
     api.ui.toast({
@@ -653,7 +639,7 @@ async function providerMenu(api: TuiPluginApi, startProviderId: string): Promise
       { title: "Add model IDs…", value: "add-model", description: "Add model IDs with models.dev metadata" },
       { title: "Delete model…", value: "delete-model", description: "Remove one model from this provider in the global config" },
       { title: "Reload models", value: "reload", description: "Re-discover models from this provider" },
-      { title: `Auto refresh (5h): ${provider.autoRefresh === true ? "ON" : "OFF"}`, value: "auto", description: "Refresh models every 5 hours" },
+      { title: `Auto refresh (5h): ${isAutoRefreshEnabled(provider) ? "ON" : "OFF"}`, value: "auto", description: "Refresh models every 5 hours (off also skips startup discovery)" },
       { title: "Delete provider…", value: "delete", description: "Remove this provider from the global config" },
       { title: "← Back", value: "back" },
       ...modelIds.map((mid) => {
@@ -719,7 +705,7 @@ async function providersMenu(api: TuiPluginApi): Promise<void> {
       ...entries.map(([pid, p]) => {
         const count = p.models && typeof p.models === "object" ? Object.keys(p.models).length : 0
         const bits = [`${count} model${count === 1 ? "" : "s"}`]
-        if (p.autoRefresh === true) bits.push("auto 5h")
+        if (isAutoRefreshEnabled(p)) bits.push("auto 5h")
         return {
           title: p.name && p.name !== pid ? `${pid} — ${p.name}` : pid,
           value: `provider:${pid}`,

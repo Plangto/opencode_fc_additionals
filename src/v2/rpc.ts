@@ -3,6 +3,24 @@
 /** Shared server/TUI contract. Plain data only, so the TUI can import it without server code. */
 export const RPC_ID = "opencode-fc-additionals-v2"
 
+/**
+ * Infers the discovery wire protocol from a pasted base URL or endpoint. Anthropic hosts,
+ * `/anthropic` paths and pasted `/messages` endpoints use the Anthropic Messages protocol;
+ * everything else is treated as OpenAI-compatible.
+ */
+export function inferApiStyle(baseURL: string): "openai" | "anthropic" {
+  let url: URL
+  try {
+    url = new URL(baseURL)
+  } catch {
+    return "openai"
+  }
+  if (/anthropic/i.test(url.hostname)) return "anthropic"
+  const pathname = url.pathname.toLowerCase().replace(/\/+$/, "")
+  if (pathname.endsWith("/messages") || /\/anthropic(\/|$)/.test(pathname)) return "anthropic"
+  return "openai"
+}
+
 // OpenCode 2.0.21 rejects JSON Schema `pattern` in RPC schemas ("patterns is set to error");
 // provider IDs are validated by the server handler instead.
 const providerID = { type: "string", minLength: 1, maxLength: 128 } as const
@@ -692,7 +710,7 @@ export interface ProviderStatus {
   readonly lastError?: string
   /** Added in this session and not yet acknowledged by a config reload. */
   readonly pending?: boolean
-  /** Per-provider 5-hour auto refresh is on (default off). */
+  /** Per-provider auto refresh is on (default on; absent when explicitly off). */
   readonly autoRefresh?: boolean
   /** Named accounts from OpenCode's credential store for this provider. */
   readonly accounts?: readonly ProviderAccount[]

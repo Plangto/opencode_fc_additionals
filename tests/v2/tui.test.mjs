@@ -189,6 +189,18 @@ test("add-provider wizard routes discovery+persist to the server with explicit l
   assertNoSecret(toasts, "toasts")
 })
 
+test("add-provider wizard infers Anthropic style from the pasted endpoint", async () => {
+  const { ctx, calls } = createContext({
+    prompts: ["claude", "https://api.anthropic.com/v1/messages", ""],
+    responses: { addProvider: { ok: true, message: "Provider 'claude' added with 1 model(s).", modelCount: 1, configPath: "/remote/project/opencode.jsonc", credentialStored: false, warnings: [] } },
+  })
+  await runAddProvider(ctx)
+  const add = calls.find((c) => c.type === "rpc" && c.name === "addProvider")
+  assert.equal(add.input.apiStyle, "anthropic")
+  assert.equal(add.input.baseURL, "https://api.anthropic.com/v1/messages")
+  assert.equal(calls.some((c) => c.type === "select"), false, "no manual API style selector")
+})
+
 test("add-provider duplicate asks to confirm overwrite; confirm retries with overwrite", async () => {
   const { ctx, calls, toasts } = createContext({
     prompts: ["dup", "http://127.0.0.1:1/v1", ""],
@@ -616,10 +628,10 @@ test("delete provider flow confirms, calls removeProvider and reports success", 
   assert.equal(toasts.at(-1).variant, "success")
 })
 
-test("delete custom model flow offers only config-defined models, confirms and calls removeModel", async () => {
+test("delete model flow offers all provider models, confirms and calls removeModel", async () => {
   const custom = { id: "custom-1", name: "Custom One", source: "custom", context: 128000, output: 8192 }
   const discovered = { id: "fixture-a", name: "Fixture A", source: "discovered", context: 64000 }
-  const { ctx, calls, confirms, toasts } = createContext({
+  const { ctx, calls, toasts } = createContext({
     selects: ["proxy", "custom-1"],
     confirms: [true],
     responses: {
@@ -635,8 +647,8 @@ test("delete custom model flow offers only config-defined models, confirms and c
   const removed = await runRemoveModel(ctx)
   assert.equal(removed, true)
   const selects = calls.filter((c) => c.type === "select")
-  assert.equal(selects[0].values.join(","), "proxy", "providers without custom models are not offered")
-  assert.deepEqual(selects[1].values, ["custom-1"], "discovered models are not offered for deletion")
+  assert.equal(selects[0].values.join(","), "proxy,other", "every provider with models is offered")
+  assert.deepEqual(selects[1].values, ["custom-1", "fixture-a"], "custom and discovered models are offered for deletion")
   assert.match(calls.find((c) => c.type === "confirm").title, /custom-1/)
   assert.deepEqual(calls.filter((c) => c.type === "rpc").map((c) => [c.name, c.input]), [
     ["status", {}],
@@ -647,14 +659,33 @@ test("delete custom model flow offers only config-defined models, confirms and c
   assert.match(toasts.at(-1).message, /custom-1/)
 })
 
-test("delete custom model flow refuses discovered models and cancelled confirmation", async () => {
+test("delete model flow deletes discovered models and handles cancellation and errors", async () => {
   const discovered = { id: "fixture-a", name: "Fixture A", source: "discovered", context: 64000 }
   const provider = { id: "proxy", baseURL: "https://api.example.com/v1", models: 1, modelIDs: ["fixture-a"], modelDetails: [discovered] }
-  const none = createContext({ responses: { status: { providers: [provider] } } })
-  assert.equal(await runRemoveModel(none.ctx, "proxy"), false)
-  assert.equal(none.calls.some((c) => c.type === "rpc" && c.name === "removeModel"), false)
-  assert.equal(none.toasts.at(-1).variant, "warning")
-  assert.match(none.toasts.at(-1).message, /No custom models/)
+  const direct = createContext({
+    confirms: [true],
+    responses: {
+      status: { providers: [provider] },
+      removeModel: { ok: true, message: "Model 'fixture-a' hidden from provider 'proxy'. A future refresh can rediscover it." },
+    },
+  })
+  assert.equal(await runRemoveModel(direct.ctx, "proxy", "fixture-a"), true)
+  assert.deepEqual(direct.calls.filter((c) => c.type === "rpc").map((c) => [c.name, c.input]), [
+    ["status", {}],
+    ["removeModel", { providerID: "proxy", modelID: "fixture-a" }],
+  ])
+  assert.equal(direct.toasts.at(-1).variant, "success")
+
+  const empty = createContext({ responses: { status: { providers: [{ ...provider, models: 0, modelIDs: [], modelDetails: [] }] } } })
+  assert.equal(await runRemoveModel(empty.ctx, "proxy"), false)
+  assert.equal(empty.calls.some((c) => c.type === "rpc" && c.name === "removeModel"), false)
+  assert.equal(empty.toasts.at(-1).variant, "warning")
+  assert.match(empty.toasts.at(-1).message, /No models/)
+
+  const unknown = createContext({ responses: { status: { providers: [provider] } } })
+  assert.equal(await runRemoveModel(unknown.ctx, "proxy", "missing"), false)
+  assert.equal(unknown.calls.some((c) => c.type === "rpc" && c.name === "removeModel"), false)
+  assert.equal(unknown.toasts.at(-1).variant, "warning")
 
   const custom = { id: "custom-1", name: "Custom One", source: "custom" }
   const cancelled = createContext({
@@ -669,7 +700,7 @@ test("delete custom model flow refuses discovered models and cancelled confirmat
     confirms: [true],
     responses: {
       status: { providers: [{ ...provider, modelDetails: [custom] }] },
-      removeModel: { ok: false, code: "invalid", message: "Model 'custom-1' is not a custom model defined in the global OpenCode config." },
+      removeModel: { ok: false, code: "invalid", message: "Model 'custom-1' could not be removed." },
     },
   })
   assert.equal(await runRemoveModel(serverError.ctx, "proxy", "custom-1"), false)
@@ -917,7 +948,7 @@ test("fc_additionals detail Edit provider closes the dialog, runs the edit flow 
   assert.ok(env.clears >= 1, "dialog cleared before the edit prompts")
 })
 
-test("fc_additionals detail Delete custom model closes the dialog, runs the flow and reopens at the same provider", async () => {
+test("fc_additionals detail Delete model closes the dialog, runs the flow and reopens at the same provider", async () => {
   const reopens = []
   const provider = {
     id: "proxy",
@@ -939,7 +970,7 @@ test("fc_additionals detail Delete custom model closes the dialog, runs the flow
     },
   })
   const index = env.model.rows().findIndex((row) => row.kind === "action" && row.id === "remove-model")
-  assert.ok(index >= 0, "detail view has a Delete custom model action")
+  assert.ok(index >= 0, "detail view has a Delete model action")
   env.model.activate(index)
   await until(() => env.calls.some((c) => c.type === "rpc" && c.name === "removeModel"), 2000, "removeModel RPC")
   const remove = env.calls.find((c) => c.type === "rpc" && c.name === "removeModel")

@@ -562,7 +562,7 @@ export function createProvidersModel(ctx: Context, options: ProvidersModelOption
           { bind: "a", title: "Add provider", group: "opencode_fc_additionals", enabled: () => view() !== "thinking", run: () => void addProvider() },
           { bind: "e", title: "Edit provider", group: "opencode_fc_additionals", enabled: () => view() === "detail", run: () => void editProvider() },
           { bind: "m", title: "Add model IDs", group: "opencode_fc_additionals", enabled: () => view() === "detail", run: () => void addModels() },
-          { bind: "x", title: "Delete custom model", group: "opencode_fc_additionals", enabled: () => view() === "detail", run: () => void removeModel() },
+          { bind: "x", title: "Delete model", group: "opencode_fc_additionals", enabled: () => view() === "detail", run: () => void removeModel() },
           { bind: "t", title: "Toggle 5h auto refresh", group: "opencode_fc_additionals", enabled: () => view() === "detail", run: () => void toggleAutoRefresh() },
           { bind: "u", title: "Accounts", group: "opencode_fc_additionals", enabled: () => view() === "detail", run: () => void manageAccounts() },
           { bind: "d", title: "Delete provider", group: "opencode_fc_additionals", enabled: () => view() === "detail", run: () => void removeProvider() },
@@ -755,7 +755,7 @@ function actionLabel(model: ProvidersModel, id: ActionID): string {
   const providerID = model.selected() ?? ""
   if (id === "edit") return `Edit provider (ID, name, base URL)…${model.isBusy(`edit:${providerID}`) ? " …" : ""}`
   if (id === "add-model") return `+ Add model IDs…${model.isBusy(`add-model:${providerID}`) ? " …" : ""}`
-  if (id === "remove-model") return `Delete custom model…${model.isBusy(`remove-model:${providerID}`) ? " …" : ""}`
+  if (id === "remove-model") return `Delete model…${model.isBusy(`remove-model:${providerID}`) ? " …" : ""}`
   if (id === "auto") {
     const on = model.selectedProvider()?.autoRefresh === true
     return `Auto refresh (5h): ${on ? "ON" : "OFF"}${model.isBusy(`auto:${providerID}`) ? " …" : ""}`
@@ -783,10 +783,7 @@ function listRowView(ctx: Context, model: ProvidersModel, row: Row): RowView {
     const provider = model.providers().find((entry) => entry.id === row.id)
     return {
       label: row.id,
-      detail:
-        provider?.name && provider.name !== row.id
-          ? `${provider.name} · ${provider.baseURL}`
-          : (provider?.baseURL ?? ""),
+      detail: provider?.name && provider.name !== row.id ? provider.name : undefined,
       badge: provider ? badgeText(provider) : undefined,
       badgeFg: provider ? providerBadgeFg(ctx, provider) : undefined,
     }
@@ -978,7 +975,7 @@ function thinkingEl(ctx: Context, model: ProvidersModel): JSX.Element {
 
 function footerHint(view: ProvidersView): string {
   if (view === "thinking") return "enter save for this chat · ← back · esc close"
-  if (view === "detail") return "enter model settings · u accounts · e edit provider · m add model IDs · x delete custom model · t auto refresh (5h) · r reload provider · d delete provider · ← back · esc close"
+  if (view === "detail") return "enter model settings · u accounts · e edit provider · m add model IDs · x delete model · t auto refresh (5h) · r reload provider · d delete provider · ← back · esc close"
   return "enter open · a add provider · r refresh all · esc close"
 }
 

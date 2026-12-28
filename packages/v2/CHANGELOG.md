@@ -5,6 +5,18 @@ All notable changes to `@plangto/opencode_fc_additionals_v2` are documented here
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [1.7.47] - 2026-12-28
+
+### Added
+- **Delete any model:** the Desktop GUI shows a trash delete icon on every model row and the TUI deletes any model, not only config-defined custom models. Custom models are still removed from `providers.<id>.models`; discovered models are hidden from the current inventory and cache until an explicit refresh rediscovers them, and `status` reflects the removal immediately.
+- **API style auto-detection:** the GUI and TUI add-provider flows no longer show a manual API style selector. The server infers `anthropic` from Anthropic hostnames, `/anthropic` paths and `/messages` endpoints (otherwise `openai`), and `modelsURL` strips trailing `/messages` or `/chat/completions` before appending `/models`.
+
+### Changed
+- **Per-provider 5h auto refresh defaults on:** providers without an `autoRefresh` option now auto-refresh every 5 hours and run startup discovery; explicit `autoRefresh: false` disables both for that provider (explicit refresh still fetches). Newly added providers persist `autoRefresh: false` in the plugin options so they start off, while existing default-on providers keep their setting. `status` reports `autoRefresh: true` for default-on providers and omits it when off.
+- **Removed global refresh-on-add:** the Settings+ GUI row, TUI entry, RPC/service/persist/cache plumbing for the global setting are gone; Settings+ only holds the provider request timeout.
+- **Provider row cleanup:** Desktop GUI provider rows show the model count, omit the base URL, move action buttons into a wrapping right-aligned row so they fit narrow windows, and use a `chevron-right` Open icon (provider settings stay in the opened provider window). TUI provider list rows also omit the base URL and show the model count.
+- READMEs, install pins and GUI manifest updated to 1.7.47.
+
 ## [1.7.46] - 2026-12-28
 
 ### Changed

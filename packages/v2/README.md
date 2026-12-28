@@ -29,9 +29,9 @@ Desktop GUI parts):
 ```jsonc
 {
   "plugins": [
-    "@plangto/opencode_fc_additionals_v2@1.7.46"
+    "@plangto/opencode_fc_additionals_v2@1.7.47"
     // or with options:
-    // { "package": "@plangto/opencode_fc_additionals_v2@1.7.46", "options": { "displayStyle": "name" } }
+    // { "package": "@plangto/opencode_fc_additionals_v2@1.7.47", "options": { "displayStyle": "name" } }
   ]
 }
 ```
@@ -83,7 +83,7 @@ absent from OpenCode's model lists.
 ```jsonc
 {
   "plugins": [{
-    "package": "@plangto/opencode_fc_additionals_v2@1.7.46",
+    "package": "@plangto/opencode_fc_additionals_v2@1.7.47",
     "options": {
       "displayStyle": "slug",                 // "slug" (model ID, default) or "name" (friendly name)
       "requestTimeoutSeconds": 180,           // whole-request timeout for managed providers (default 180; 5-86400)
@@ -93,7 +93,7 @@ absent from OpenCode's model lists.
         "named": { "displayStyle": "name" },
         "anthropic-upstream": { "apiStyle": "anthropic" },  // discovery speaks the Anthropic Messages wire protocol
         "dupes": { "modelPrefix": "dupes" },   // inject "dupes-gpt-4o" instead of "gpt-4o"
-        "watched": { "autoRefresh": true },    // re-discover this provider every 5 hours (default off)
+        "quiet": { "autoRefresh": false },     // disable startup discovery and the 5h timer (default on)
         "deepseek": {                          // usually written by Providers+ model Settings
           "models": {
             "deepseek-v4.1-flash": {
@@ -117,23 +117,30 @@ model entries always win: OpenCode applies config model overrides (name, limits,
 
 `apiStyle` (`"openai"` default or `"anthropic"`) forces the wire protocol discovery uses:
 requesting `<baseURL>/models` with `x-api-key` + `anthropic-version` headers instead of
-`Authorization: Bearer`. It is otherwise derived from the provider's package (packages containing
-`anthropic` default to the Anthropic protocol).
+`Authorization: Bearer`. The add-provider flows no longer ask: they infer it from the pasted URL
+or endpoint (`anthropic` hostnames, `/anthropic` path segments and `/messages` endpoints use the
+Anthropic protocol), and `modelsURL` strips a trailing `/messages` or `/chat/completions` before
+appending `/models`. It is otherwise derived from the provider's package (packages containing
+`anthropic` default to the Anthropic protocol). The RPC `addProvider` input still accepts an
+explicit `apiStyle` override.
 
 `modelPrefix` fixes providers whose model IDs collide with another provider's (so duplicates do
 not show up or are ambiguous in the model picker): models are injected under
 `<prefix>-<modelID>` — unique per provider — while requests still send the real upstream model
 ID (`modelID` is kept). Prefixes are 1–32 chars of letters, digits, `-` and `_`.
 
-`autoRefresh` (`true`/`false`, default off) opts a single provider into periodic re-discovery
-every **5 hours**. It never polls other providers: each opted-in provider gets its own timer, a
-fired timer re-arms itself, and disabling the toggle (or removing the provider) clears it. Toggle
-it in the Providers+ dialog (select a provider → "Auto refresh (5h)") or over RPC
-(`setAutoRefresh`); the setting is persisted per provider under this plugin's
-`options.providers.<id>.autoRefresh`. The global config is preferred when it declares this plugin
-(otherwise the project config is used if it declares it). When neither declares this plugin as an
-object entry, the toggle applies to the current session only and says so — the plugin never
-invents a second registration of itself.
+`autoRefresh` (`true`/`false`, default **on** when absent) controls per-provider periodic
+re-discovery every **5 hours** and startup discovery. `autoRefresh: false` disables both the 5h
+timer and unattempted startup/reconcile discovery for that provider (explicit refreshes still
+fetch it). It never polls other providers: each enabled provider gets its own timer, a fired timer
+re-arms itself, and disabling the toggle (or removing the provider) clears it. Newly added
+providers persist `autoRefresh: false` so they start off, while existing providers without the
+option stay default-on. Toggle it in the provider settings (Providers+ detail view / Desktop GUI
+provider window) or over RPC (`setAutoRefresh`); the setting is persisted per provider under this
+plugin's `options.providers.<id>.autoRefresh`. The global config is preferred when it declares
+this plugin (otherwise the project config is used if it declares it). When neither declares this
+plugin as an object entry, the toggle applies to the current session only and says so — the
+plugin never invents a second registration of itself.
 
 `requestTimeoutSeconds` (default `180`, whole seconds from `5` to `86400`) is the whole-request
 timeout applied at provider fold as OpenCode's `settings.timeout` (`seconds * 1000`) to every
@@ -260,17 +267,20 @@ requests only the `server-rpc` capability.
 - **command palette entries** (`Providers+: providers & models` and `opencode_fc_additionals settings`, group `opencode_fc_additionals`) and
   the `/providers` and `/settings-plus` slash commands in the Desktop GUI (`/fc-settings` is also a TUI alias).
 
-It lists all configured dynamic providers (base URL, model count, active account, pending/error/
-auto-refresh badges). Each row has a small refresh icon to refresh that provider's models, icon-only
-Edit/Delete buttons and an icon-only gear Open button; **Refresh all** refreshes every provider and
+It lists all configured dynamic providers (model count, active account, pending/error/
+auto-refresh badges, no base URL row). Each row has a small refresh icon, icon-only Edit/Delete
+buttons and an icon-only `chevron-right` Open button whose action row wraps to fit narrow windows;
+provider settings live in the opened provider window. **Refresh all** refreshes every provider and
 reloads the status (there is no separate reload-status button). Deleting a provider removes it from
 the list immediately and stale status reloads cannot resurrect it. Opening a provider shows every
 model with metadata, named accounts (**Add account** with a name and API key, **Use** to switch, and
-icon-only Edit/Delete buttons), **Add model IDs** with a type, an icon-only gear settings button on
-every model row (per-chat thinking level, max input, max output), **Refresh models**, the 5-hour
-auto refresh toggle, and icon-only **Edit provider** / **Delete provider** buttons in the top action
-row above the accounts and model list (there is no delete button after the model list). All row
-controls are icon buttons (`settings-gear` / `edit` / `trash`), never text buttons. The opened provider stays open after
+icon-only Edit/Delete buttons), **Add model IDs** with a type, an icon-only gear settings button and
+a trash delete button on every model row (custom models are removed from config; discovered models
+are hidden until an explicit refresh rediscovers them), **Refresh models**, the 5-hour auto refresh
+toggle (default on; off also skips startup discovery), and icon-only **Edit provider** /
+**Delete provider** buttons in the top action row above the accounts and model list (there is no
+delete button after the model list). All row controls are icon buttons (`chevron-right` /
+`settings-gear` / `edit` / `trash`), never text buttons. The opened provider stays open after
 a setting changes: the auto refresh switch flips immediately in place, and status updates
 during the config-save plugin hot reload keep the selected provider and its models painted
 instead of returning to the provider list. Setting saves also run independently of endpoint
@@ -296,12 +306,12 @@ and removed keys remain in OpenCode's `/connect` credential store until removed 
 
 | Surface | Name | What it does |
 |---|---|---|
-| TUI | `/providers` (`Providers+`, palette: "Providers+ - providers & models", grouped under `opencode_fc_additionals`) + the clickable `Providers+` status-bar entry | Opens the `Providers+` dialog under the top `opencode_fc_additionals` header (the umbrella where future tools can be added). List view: always offers "Add provider" and "Refresh all providers", then every configured provider (base URL, model count, error/pending/auto badges). Provider detail view: "Edit provider" (Provider ID, display name and Base URL prefilled; only changed fields are saved through `updateProvider`), "Add model IDs", "Delete custom model…" (only config-defined `source: "custom"` models; confirms and calls `removeModel`), "Auto refresh (5h)" toggle, "Reload models", Back, and **every** model row (no truncation) with its full `provider/model` ID, metadata (including model `type` and custom badge) and this chat's thinking badge; non-chat types get a type badge. The provider list shows the display name when it differs from the ID. Selecting a model with thinking options opens the session thinking/effort picker for the current chat (current choice preselected; `off` listed first; saved per chat via `setSessionThinking` and applied as the session's native variant, never a global default; with no open chat it explains thinking is per chat); models without options show an info message. The add-model wizard asks for the model type (`chat` default; `decision`, `image`, `video`, `realtime`, `embedding`, `transcription`), required max input/output tokens (defaults 128000/4096), and this chat's thinking level (skipped with an explanation when no chat is open). `/session-context` asks for the auto-compact token threshold, then its delivery mode (queue off by default). Keyboard: `enter` open/select, `a` add provider, `e` edit provider, `m` add model IDs, `x` delete custom model, `t` auto refresh, `r` refresh all / reload provider, `←` back, `esc` close. The old separate `/add-provider`, `/add-model`/`/add-models` and `/reload-models`/`/refresh-models` TUI slash commands were removed; everything is in `Providers+`. |
+| TUI | `/providers` (`Providers+`, palette: "Providers+ - providers & models", grouped under `opencode_fc_additionals`) + the clickable `Providers+` status-bar entry | Opens the `Providers+` dialog under the top `opencode_fc_additionals` header (the umbrella where future tools can be added). List view: always offers "Add provider" and "Refresh all providers", then every configured provider (display name, model count, error/pending/auto badges, no base URL row). Provider detail view: "Edit provider" (Provider ID, display name and Base URL prefilled; only changed fields are saved through `updateProvider`), "Add model IDs", "Delete model…" (custom and discovered models are offered; confirms and calls `removeModel`; discovered models stay hidden until a future refresh rediscovers them), "Auto refresh (5h)" toggle (default on; off also skips startup discovery), "Reload models", Back, and **every** model row (no truncation) with its full `provider/model` ID, metadata (including model `type` and custom badge) and this chat's thinking badge; non-chat types get a type badge. The provider list shows the display name when it differs from the ID. Selecting a model with thinking options opens the session thinking/effort picker for the current chat (current choice preselected; `off` listed first; saved per chat via `setSessionThinking` and applied as the session's native variant, never a global default; with no open chat it explains thinking is per chat); models without options show an info message. The add-provider wizard infers the API style from the pasted URL (no manual selector). The add-model wizard asks for the model type (`chat` default; `decision`, `image`, `video`, `realtime`, `embedding`, `transcription`), required max input/output tokens (defaults 128000/4096), and this chat's thinking level (skipped with an explanation when no chat is open). `/session-context` asks for the auto-compact token threshold, then its delivery mode (queue off by default). Keyboard: `enter` open/select, `a` add provider, `e` edit provider, `m` add model IDs, `x` delete model, `t` auto refresh, `r` refresh all / reload provider, `←` back, `esc` close. The old separate `/add-provider`, `/add-model`/`/add-models` and `/reload-models`/`/refresh-models` TUI slash commands were removed; everything is in `Providers+`. |
 | TUI | `/settings-plus` (aliases `/fc-settings`, palette: "opencode_fc_additionals settings", group `opencode_fc_additionals`) | Shared settings surface for `opencode_fc_additionals` and future additions. Currently edits the **Provider request timeout** (5-86400 seconds, default 180; providers with their own `settings.timeout` keep it). |
 | Agent tool | `refresh-models` | Re-discovers every dynamic provider; optional `providerID`. |
 | Agent tool | `add-provider` | Restricted add on already approved origins (see Security model): new-provider adds are credential-free; updates of an existing provider on its same approved origin use its active credential. Accepts `apiStyle` (`"openai"`/`"anthropic"`). Anything else returns `approval_required` without contacting the endpoint. |
-| GUI (OpenCode 2.6.4 Desktop) | `Providers+` panel, `opencode_fc_additionals settings` page, titlebar button, `/providers`, `/settings-plus` | Same provider/model/refresh UI as the TUI, built on the server RPC, plus an icon-only gear settings button for each model (per-chat thinking level, max input, max output), named accounts (add, switch, plus icon-only edit/delete buttons on each account row), icon-only Edit, trash Delete and gear Open buttons on every provider list row, icon-only Edit provider and Delete provider buttons in the provider detail view's top action row above the accounts and model list (the old bottom Delete provider text button was removed; deleting removes the provider from the list immediately and stale reloads are filtered), a trash delete icon button on each config-defined custom model row (discovered models cannot be deleted), and a per-provider refresh icon button. All row controls are icon buttons (`settings-gear` / `edit` / `trash`), not text buttons. The auto refresh switch flips immediately, queues rapid toggles and reverts only on genuine failure. Auto-compact is a small neutral button above the chat composer (`composer.before`) that opens a modal with the per-session threshold and a **Queue** toggle (off by default; on waits for the current turn to finish, off compacts immediately); an empty threshold turns it off, and it is not in Providers+ and not in the Context panel. Shared plugin settings live in **opencode_fc_additionals settings**, which holds the **Provider request timeout** card. Changing a setting keeps the provider open. |
-| RPC | `@plangto/opencode_fc_additionals_v2` → `status`, `refresh`, `addProvider`, `addModel`, `setAutoRefresh`, `setModelThinking`, `setModelLimit`, `getSessionContext`, `setSessionContext`, `setSessionThinking`, `setSessionAutoCompact`, `getSettings`, `setRequestTimeout`, `addAccount`, `editAccount`, `getAccountKey`, `switchAccount`, `removeAccount`, `removeProvider`, `removeModel`, `updateProvider` | Shared server contract used by the TUI and Desktop GUI (exported from `@plangto/opencode_fc_additionals_v2/rpc`). `status` includes root `requestTimeoutSeconds`, and providers include `modelDetails` (name, `type`, `source` `"custom"`/`"discovered"`, effective limits including `inputLimit`, modalities, tools, reasoning, thinking support and saved preference), `autoRefresh: true` when opted in, and secret-free `accounts` (`id`, `label`, `method`, `active`). `addModel({ providerID, modelIDs, type?, limit? })` accepts the known model types (`chat` default); missing limits default to input `128000` / output `4096`. `getSessionContext` reports `context`, `defaultContext`, `autoCompactAt`, `autoCompactQueue`, `usedTokens` and this session's `thinkingPreferences`; `setSessionAutoCompact({ sessionID, tokens, queue? })` sets/clears (`0`) the threshold and selects queue mode (default `false`, sends without `delivery`). `setSessionThinking({ sessionID, providerID, modelID, enabled, effort? })` saves that chat's thinking choice under `sessionThinking/<sessionID>` and applies it as the session's native variant (`applied`, `persisted` reported). `getSettings` reports `requestTimeoutSeconds`; `setRequestTimeout({ seconds })` saves it (5-86400). `addAccount({ providerID, label, apiKey })` stores and selects an account; `switchAccount({ providerID, accountID })` activates one; `removeAccount({ providerID, accountID })` switches away if needed and removes it from Providers+; `removeProvider({ providerID })` deletes `providers.<id>` from the global config. `removeModel({ providerID, modelID })` deletes a config-defined custom model from `providers.<id>.models` and clears matching model overrides from all matching plugin option entries; discovered, unknown and missing-provider IDs are rejected as `invalid`. `setModelLimit({ providerID, modelID, context?, input?, output? })` saves limit overrides; 0 restores the default. `setModelThinking({ providerID, modelID, enabled, effort? })` saves a model default variant for new chats (kept for compatibility/custom-model defaults; UI pickers use `setSessionThinking`). Settings writes that touch config (`setAutoRefresh`, `setModelThinking`, `setModelLimit`, `setRequestTimeout`) report `persisted: false` when the config does not declare the plugin (session-only). |
+| GUI (OpenCode 2.6.4 Desktop) | `Providers+` panel, `opencode_fc_additionals settings` page, titlebar button, `/providers`, `/settings-plus` | Same provider/model/refresh UI as the TUI, built on the server RPC, plus an icon-only gear settings button and a trash delete button on every model row (per-chat thinking level, max input, max output; custom models are removed from config, discovered models are hidden until a future refresh rediscovers them), named accounts (add, switch, plus icon-only edit/delete buttons on each account row), icon-only Edit, trash Delete and `chevron-right` Open buttons on every provider list row (no base URL row; action row wraps for narrow windows; provider settings live in the opened provider window), icon-only Edit provider and Delete provider buttons in the provider detail view's top action row above the accounts and model list (the old bottom Delete provider text button was removed; deleting removes the provider from the list immediately and stale reloads are filtered), and a per-provider refresh icon button. All row controls are icon buttons (`chevron-right` / `settings-gear` / `edit` / `trash`), not text buttons. The auto refresh switch defaults on (`autoRefresh: false` disables the 5h timer and startup discovery; new providers start off), flips immediately, queues rapid toggles and reverts only on genuine failure. The add-provider modal infers API style from the pasted URL (no manual selector). Auto-compact is a small neutral button above the chat composer (`composer.before`) that opens a modal with the per-session threshold and a **Queue** toggle (off by default; on waits for the current turn to finish, off compacts immediately); an empty threshold turns it off, and it is not in Providers+ and not in the Context panel. Shared plugin settings live in **opencode_fc_additionals settings**, which holds the **Provider request timeout** card (the old refresh-on-add setting was removed). Changing a setting keeps the provider open. |
+| RPC | `@plangto/opencode_fc_additionals_v2` → `status`, `refresh`, `addProvider`, `addModel`, `setAutoRefresh`, `setModelThinking`, `setModelLimit`, `getSessionContext`, `setSessionContext`, `setSessionThinking`, `setSessionAutoCompact`, `getSettings`, `setRequestTimeout`, `addAccount`, `editAccount`, `getAccountKey`, `switchAccount`, `removeAccount`, `removeProvider`, `removeModel`, `updateProvider` | Shared server contract used by the TUI and Desktop GUI (exported from `@plangto/opencode_fc_additionals_v2/rpc`). `status` includes root `requestTimeoutSeconds`, and providers include `modelDetails` (name, `type`, `source` `"custom"`/`"discovered"`, effective limits including `inputLimit`, modalities, tools, reasoning, thinking support and saved preference), `autoRefresh: true` when on (default on; omitted when explicitly off), and secret-free `accounts` (`id`, `label`, `method`, `active`). `addModel({ providerID, modelIDs, type?, limit? })` accepts the known model types (`chat` default); missing limits default to input `128000` / output `4096`. `getSessionContext` reports `context`, `defaultContext`, `autoCompactAt`, `autoCompactQueue`, `usedTokens` and this session's `thinkingPreferences`; `setSessionAutoCompact({ sessionID, tokens, queue? })` sets/clears (`0`) the threshold and selects queue mode (default `false`, sends without `delivery`). `setSessionThinking({ sessionID, providerID, modelID, enabled, effort? })` saves that chat's thinking choice under `sessionThinking/<sessionID>` and applies it as the session's native variant (`applied`, `persisted` reported). `getSettings` reports `requestTimeoutSeconds`; `setRequestTimeout({ seconds })` saves it (5-86400). `addAccount({ providerID, label, apiKey })` stores and selects an account; `switchAccount({ providerID, accountID })` activates one; `removeAccount({ providerID, accountID })` switches away if needed and removes it from Providers+; `removeProvider({ providerID })` deletes `providers.<id>` from the global config. `removeModel({ providerID, modelID })` deletes a config-defined custom model from `providers.<id>.models` (clearing matching model overrides) or hides a discovered model from the current inventory and cache until an explicit refresh rediscovers it; unknown and missing-provider IDs are rejected as `invalid`. `setModelLimit({ providerID, modelID, context?, input?, output? })` saves limit overrides; 0 restores the default. `setModelThinking({ providerID, modelID, enabled, effort? })` saves a model default variant for new chats (kept for compatibility/custom-model defaults; UI pickers use `setSessionThinking`). Settings writes that touch config (`setAutoRefresh`, `setModelThinking`, `setModelLimit`, `setRequestTimeout`) report `persisted: false` when the config does not declare the plugin (session-only). |
 
 In OpenCode 2.x agent tools from plugins are exposed through Code Mode
 (`tools["refresh-models"]({})` inside `execute`), not as top-level function tools.
@@ -343,12 +353,16 @@ credential-bearing setting.
 
 - One discovery per eligible provider when the plugin starts, and once more whenever a provider
   newly becomes eligible or its source changes — base URL, package, integration, or the active
-  connection (see Credentials). Other than the per-provider opt-in below there is **no polling**.
-- **Per-provider auto refresh (opt-in, default off):** a provider with `autoRefresh: true` (plugin
-  option or Providers+ toggle) is re-discovered every **5 hours** with a targeted
+  connection (see Credentials). Providers explicitly set to `autoRefresh: false` are skipped by
+  this startup/reconcile discovery; explicit refreshes still fetch them.
+- **Per-provider auto refresh (default on, opt out with `autoRefresh: false`):** each eligible
+  provider without the explicit `false` option (default-on existing provider, or newly added
+  provider after its 5h timer is enabled) is re-discovered every **5 hours** with a targeted
   `refresh({ providerID, clearCache: true })` — its own timer only; other providers are never
   contacted on it. The timer survives refreshes (it re-arms after each firing), is cleared when
   the toggle turns off or the provider leaves the config, and is disposed with the plugin.
+  Newly added providers persist `autoRefresh: false` in the plugin options, so they start with
+  both the timer and startup auto refresh off until toggled on.
 - A successful, non-empty refresh replaces the provider's discovered inventory: removed model IDs
   disappear, new ones appear.
 - Failed or empty refreshes keep the last good inventory for the same source — including across
@@ -389,6 +403,10 @@ present and non-empty, else `opencode.json` in the same directory, else a new `o
 ```jsonc
 "my-proxy": { "name": "…", "package": "@opencode/ai/providers/openai-compatible", "settings": { "baseURL": "…" } }
 ```
+
+When the config declares this plugin, a newly added provider also gets
+`plugins[].options.providers.<id>.autoRefresh: false`; existing providers keep their setting
+(absent means default-on).
 
 Comments, unknown keys and other providers are preserved (lines touched by the edit may be
 re-indented, the same `jsonc-parser` edit mechanism OpenCode uses for its own config). Malformed

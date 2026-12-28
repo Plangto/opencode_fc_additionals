@@ -15,7 +15,7 @@ export interface ProviderConfig {
    * Use it when two providers expose the same model IDs and the duplicates are ambiguous.
    */
   modelPrefix?: string
-  /** Refresh models in the background every 5 hours. */
+  /** Per-provider 5h auto refresh and startup discovery (default on; explicit `false` disables both). */
   autoRefresh?: boolean
   options?: {
     baseURL?: string
@@ -37,8 +37,13 @@ export function getApiKey(provider: ProviderConfig, providerId: string): string 
   return process.env[envKey]
 }
 
+export function isAutoRefreshEnabled(provider: ProviderConfig): boolean {
+  return provider.autoRefresh !== false
+}
+
 export function shouldDiscover(provider: ProviderConfig): boolean {
   const baseURL = provider.options?.baseURL
+  if (!isAutoRefreshEnabled(provider)) return false
   if (!baseURL || !isValidUrl(baseURL)) return false
   if (provider.dynamic === true) return true
   const models = provider.models

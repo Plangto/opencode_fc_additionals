@@ -28,9 +28,9 @@ export interface ProviderOptions {
    */
   readonly modelPrefix?: string
   /**
-   * Per-provider auto refresh: re-discover this provider's models every 5 hours
-   * (default off). Toggled from the opencode_fc_additionals / Providers+ TUI; persisted under this plugin's
-   * `options.providers.<id>.autoRefresh`.
+   * Per-provider auto refresh and startup discovery: default on when absent. Newly added
+   * providers persist `false`; toggled from the provider settings in Providers+ / the GUI.
+   * Stored under this plugin's `options.providers.<id>.autoRefresh`.
    */
   readonly autoRefresh?: boolean
   /** Per-model settings chosen in Providers+ (default thinking level for new chats, limits). */

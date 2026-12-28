@@ -48,7 +48,7 @@ import {
   type UpdateProviderInput,
 } from "./rpc.js"
 
-export { MODEL_TYPES } from "./rpc.js"
+export { inferApiStyle, MODEL_TYPES } from "./rpc.js"
 export type { ModelType } from "./rpc.js"
 
 /** Shared TUI-side plumbing: the RPC client wrapper used by the commands and the Providers+ UI. */

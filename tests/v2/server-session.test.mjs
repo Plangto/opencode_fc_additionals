@@ -283,7 +283,7 @@ test("addModel defaults custom model limits to 128k/4k, defaults thinking off, a
   }
 })
 
-test("removeModel deletes only a custom config model, clears its plugin overrides, reloads the host and rejects discovered/unknown IDs", async () => {
+test("removeModel deletes custom config models and hides discovered models until an explicit refresh", async () => {
   fixture.state.models = ["fixture-a"]
   const directory = await tempDir()
   const configPath = configFile(directory)
@@ -350,17 +350,35 @@ test("removeModel deletes only a custom config model, clears its plugin override
     assert.equal(refreshed.failures, 0, refreshed.errors.join("\n"))
     assert.deepEqual([...models(host, "proxy")].sort(), ["custom-2", "fixture-b"])
 
-    // Discovered models and unknown IDs are rejected without rewriting config.
+    // Discovered models are hidden without rewriting config, disappear from the host and return
+    // only when an explicit refresh rediscovers them.
+    const configBeforeDiscovered = await fs.readFile(configPath, "utf8")
+    const hidden = await handlers.removeModel({ providerID: "proxy", modelID: "fixture-b" })
+    assert.equal(hidden.ok, true, hidden.message)
+    assert.equal(hidden.providerID, "proxy")
+    assert.match(hidden.message, /fixture-b/)
+    assert.match(hidden.message, /refresh/i)
+    assert.deepEqual(jsonSchemaErrors(methods.removeModel.output, hidden), [])
+    assert.equal(isManageResult(hidden), true)
+    assert.equal(await fs.readFile(configPath, "utf8"), configBeforeDiscovered, "discovered delete leaves config untouched")
+    assert.deepEqual([...models(host, "proxy")].sort(), ["custom-2"], "hidden discovered model leaves the host list")
+    status = await handlers.status({})
+    proxy = status.providers.find((p) => p.id === "proxy")
+    assert.deepEqual([...proxy.modelIDs].sort(), ["custom-2"])
+    assert.equal(proxy.modelDetails.some((d) => d.id === "fixture-b"), false)
+
+    const restored = await handlers.refresh({ providerID: "proxy" })
+    assert.equal(restored.failures, 0, restored.errors.join("\n"))
+    assert.deepEqual([...models(host, "proxy")].sort(), ["custom-2", "fixture-b"], "explicit refresh rediscovers the hidden model")
+
+    // Unknown IDs and invalid inputs are rejected without rewriting config.
     const beforeInvalid = await fs.readFile(configPath, "utf8")
-    const discovered = await handlers.removeModel({ providerID: "proxy", modelID: "fixture-b" })
-    assert.equal(discovered.ok, false)
-    assert.equal(discovered.code, "invalid")
-    assert.match(discovered.message, /custom model|discovered/i)
-    assert.deepEqual(jsonSchemaErrors(methods.removeModel.output, discovered), [])
-    assert.equal(isManageResult(discovered), true)
     const unknown = await handlers.removeModel({ providerID: "proxy", modelID: "missing" })
     assert.equal(unknown.ok, false)
     assert.equal(unknown.code, "invalid")
+    assert.match(unknown.message, /fixture-b|missing|not /i)
+    assert.deepEqual(jsonSchemaErrors(methods.removeModel.output, unknown), [])
+    assert.equal(isManageResult(unknown), true)
     const missingProvider = await handlers.removeModel({ providerID: "absent", modelID: "custom-2" })
     assert.equal(missingProvider.ok, false)
     assert.equal(missingProvider.code, "invalid")

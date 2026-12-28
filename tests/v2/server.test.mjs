@@ -350,7 +350,17 @@ test("RPC outputs match their declared JSON Schemas and client guards (2.5.1 rej
     assert.deepEqual(Object.keys(afterRemove.providers.proxy.models), ["manual-2"])
     assert.equal(afterRemove.plugins[0].options.providers.proxy.discover, true)
 
-    const rejected = await handlers.removeModel({ providerID: "proxy", modelID: "vendor/gpt-4o" })
+    const hidden = await handlers.removeModel({ providerID: "proxy", modelID: "vendor/gpt-4o" })
+    assert.equal(hidden.ok, true, hidden.message)
+    assert.equal(hidden.providerID, "proxy")
+    assert.match(hidden.message, /hidden/)
+    assert.deepEqual(jsonSchemaErrors(methods.removeModel.output, hidden), [])
+    assert.equal(isManageResult(hidden), true)
+    const afterHide = JSON.parse(await fs.readFile(configPath, "utf8"))
+    assert.deepEqual(Object.keys(afterHide.providers.proxy.models), ["manual-2"], "discovered deletion leaves custom models alone")
+    assert.equal(afterHide.plugins[0].options.providers.proxy.discover, true)
+
+    const rejected = await handlers.removeModel({ providerID: "proxy", modelID: "not-a-model" })
     assert.equal(rejected.ok, false)
     assert.equal(rejected.code, "invalid")
     assert.deepEqual(jsonSchemaErrors(methods.removeModel.output, rejected), [])
@@ -690,6 +700,8 @@ test("setAutoRefresh persists per provider under the plugin's options and status
   try {
     const before = JSON.parse(await fs.readFile(configPath, "utf8"))
     assert.equal(before.plugins[0].options, undefined, "no options are invented before the first toggle")
+    const initial = await rpc(host).status({})
+    assert.equal(initial.providers.find((p) => p.id === "proxy").autoRefresh, true, "absent option defaults on")
     const result = await rpc(host).setAutoRefresh({ providerID: "proxy", enabled: true })
     assert.equal(result.ok, true, result.message)
     assert.equal(result.persisted, true)
@@ -789,7 +801,7 @@ test("setAutoRefresh accepts string plugin entries (converted in place) and reje
   }
 })
 
-test("auto refresh timers fire only for opted-in providers, repeat, and stop when disabled or disposed", async () => {
+test("auto refresh timers default on for providers without an option, skip explicit opt-outs, repeat, and stop when disabled or disposed", async () => {
   const other = await startFixture({ models: ["other-1"] })
   try {
     const directory = await tempDir()
@@ -800,21 +812,19 @@ test("auto refresh timers fire only for opted-in providers, repeat, and stop whe
         quiet: { settings: { baseURL: other.baseURL } },
       },
     })
-    const service = createService(host, parseOptions({}), { autoRefreshMs: 20 })
+    const service = createService(host, parseOptions({ providers: { quiet: { autoRefresh: false } } }), { autoRefreshMs: 20 })
     await host.integration.transform((editor) => service.transformIntegrations(editor))
     await host.provider.transform((editor) => service.transformProviders(editor))
     await host.model.transform((editor) => service.observeModels(editor))
     service.start()
     await settle(50)
-    assert.deepEqual(service.scheduledAutoRefresh(), [], "nothing polls by default")
+    assert.deepEqual(service.scheduledAutoRefresh(), ["proxy"], "absent option defaults on; explicit false opts out")
+    assert.equal(other.state.seenAuth.length, 0, "opted-out provider is skipped at startup too")
 
-    const on = await service.setAutoRefresh({ providerID: "proxy", enabled: true })
-    assert.equal(on.ok, true, on.message)
-    assert.deepEqual(service.scheduledAutoRefresh(), ["proxy"])
     const baseline = fixture.state.seenAuth.length
     await until(() => fixture.state.seenAuth.length > baseline, 2000, "first auto refresh")
     await until(() => fixture.state.seenAuth.length > baseline + 1, 2000, "auto refresh repeats")
-    assert.equal(other.state.seenAuth.length, 1, "the non-opted-in provider was never polled again")
+    assert.equal(other.state.seenAuth.length, 0, "the opted-out provider was never polled")
 
     const off = await service.setAutoRefresh({ providerID: "proxy", enabled: false })
     assert.equal(off.ok, true)
@@ -823,7 +833,8 @@ test("auto refresh timers fire only for opted-in providers, repeat, and stop whe
     await settle(80)
     assert.equal(fixture.state.seenAuth.length, after, "no discovery after disabling")
 
-    await service.setAutoRefresh({ providerID: "proxy", enabled: true })
+    const on = await service.setAutoRefresh({ providerID: "proxy", enabled: true })
+    assert.equal(on.ok, true, on.message)
     assert.deepEqual(service.scheduledAutoRefresh(), ["proxy"])
     await service.dispose()
     assert.deepEqual(service.scheduledAutoRefresh(), [], "dispose clears timers")
@@ -1201,6 +1212,36 @@ test("add-provider via RPC: discovers with the key, persists secret-free config,
   assert.deepEqual(models(host, "added"), ["fixture-a", "vendor/gpt-4o"])
   assert.equal(host.records().get("added").provider.activation, "enabled")
   decodeModels(host.records().get("added"))
+})
+
+test("newly added providers persist per-provider auto refresh off while existing default-on providers keep it", async () => {
+  const directory = await tempDir()
+  await fs.writeFile(
+    configFile(directory),
+    JSON.stringify(
+      {
+        plugins: [{ package: "@plangto/opencode_fc_additionals_v2" }],
+        providers: {
+          existing: { settings: { baseURL: fixture.baseURL } },
+          optedout: { settings: { baseURL: fixture.baseURL } },
+        },
+      },
+      null,
+      2,
+    ),
+  )
+  const { host } = await boot({ directory, configFromFile: true }, { providers: { optedout: { autoRefresh: false } } })
+  const added = await rpc(host).addProvider({ providerID: "added", baseURL: fixture.baseURL })
+  assert.equal(added.ok, true, added.message)
+  const saved = JSON.parse(await fs.readFile(configFile(directory), "utf8"))
+  assert.equal(saved.plugins[0].options.providers.added.autoRefresh, false)
+  assert.equal(saved.plugins[0].options.providers.existing, undefined, "existing providers keep their default-on option")
+  const status = await rpc(host).status({})
+  assert.equal(status.providers.find((p) => p.id === "added").autoRefresh, undefined, "new provider starts off")
+  assert.equal(status.providers.find((p) => p.id === "existing").autoRefresh, true, "existing provider stays default-on")
+  assert.equal(status.providers.find((p) => p.id === "optedout").autoRefresh, undefined, "explicit false reports off")
+  const refreshed = await rpc(host).refresh({ providerID: "optedout" })
+  assert.equal(refreshed.updatedProviderIds.includes("optedout"), true, "explicit refresh still fetches opted-out providers")
 })
 
 test("add-provider duplicates require overwrite; overwrite updates in place; invalid input never writes", async () => {

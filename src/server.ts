@@ -1,6 +1,6 @@
 ﻿import type { Plugin } from "@opencode-ai/plugin"
 import { tool } from "@opencode-ai/plugin"
-import { discoverAndEnrich } from "./discovery.js"
+import { discoverAndEnrich, inferApiStyle } from "./discovery.js"
 import { sanitizeErrorMessage, sanitizeUrl } from "./security.js"
 import { REFRESH_WORKERS, reloadAllProviders, runWithConcurrency, addProvider, validateAddProviderParams, validateEditProviderParams, persistProviderApiKey } from "./commands.js"
 import {
@@ -9,7 +9,7 @@ import {
   updateModelLimitInLocalConfig,
   updateProviderInLocalConfig,
 } from "./persist.js"
-import { shouldDiscover, getApiKey, type ProviderConfig, type OpenCodeConfig } from "./types.js"
+import { shouldDiscover, isAutoRefreshEnabled, getApiKey, type ProviderConfig, type OpenCodeConfig } from "./types.js"
 
 export const id = "opencode-fc-additionals"
 
@@ -25,13 +25,13 @@ export const server: Plugin = async ({ client }) => {
     },
   })
 
-  /** Refreshes providers with `autoRefresh: true` every 5 hours, like the V2 plugin. */
+  /** Refreshes providers whose auto refresh is on (default on unless `autoRefresh: false`) every 5 hours. */
   async function autoRefreshTick(): Promise<void> {
     const { data: config } = await client.config.get()
     const providers = (config?.provider as Record<string, ProviderConfig>) ?? {}
     const auto: Record<string, ProviderConfig> = {}
     for (const [providerId, provider] of Object.entries(providers)) {
-      if (provider.autoRefresh === true && provider.options?.baseURL) auto[providerId] = provider
+      if (isAutoRefreshEnabled(provider) && provider.options?.baseURL) auto[providerId] = provider
     }
     if (Object.keys(auto).length === 0) return
     const result = await reloadAllProviders(auto)
@@ -84,7 +84,7 @@ export const server: Plugin = async ({ client }) => {
           })
 
           const displayStyle = providerConfig.displayStyle ?? "name"
-          const style = providerConfig.apiStyle ?? "openai"
+          const style = providerConfig.apiStyle ?? inferApiStyle(baseURL)
           const models = await discoverAndEnrich(baseURL, apiKey, displayStyle, style)
           const count = Object.keys(models).length
 
@@ -191,7 +191,7 @@ export const server: Plugin = async ({ client }) => {
           apiStyle: tool.schema
             .enum(["openai", "anthropic"])
             .optional()
-            .describe("Wire protocol: 'openai' (default, OpenAI-compatible) or 'anthropic' (Anthropic Messages API)"),
+            .describe("Wire protocol override: 'openai' or 'anthropic' (inferred from the base URL when omitted)"),
           modelPrefix: tool.schema
             .string()
             .optional()

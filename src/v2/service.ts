@@ -2,7 +2,7 @@ import type { Plugin } from "@opencode/plugin"
 import type { ProviderEditor, ProviderRecord } from "@opencode/plugin/promise/provider"
 import type { IntegrationEditor } from "@opencode/plugin/promise/integration"
 import type { ModelEditor } from "@opencode/plugin/promise/model"
-import { catalogProviderModelIDs, discoverAndEnrich, enrichManualModel, normalizeModelId, refreshModelsDevCatalog, warmModelsDevCatalog, type ApiStyle, type DisplayStyle, type EnrichedModel } from "./discover.js"
+import { catalogProviderModelIDs, discoverAndEnrich, enrichManualModel, inferApiStyle, normalizeModelId, refreshModelsDevCatalog, warmModelsDevCatalog, type ApiStyle, type DisplayStyle, type EnrichedModel } from "./discover.js"
 import { applyLimitOverrides, applyNativeModel, applyThinkingPreference, thinkingVariant, toNativeModel, toNativeModels, type ModelLimitOverride, type NativeModel, type ThinkingPreference } from "./model.js"
 import type { PluginOptions, ModelOptions, ProviderOptions } from "./options.js"
 import { DEFAULT_REQUEST_TIMEOUT_SECONDS, MAX_REQUEST_TIMEOUT_SECONDS, MIN_REQUEST_TIMEOUT_SECONDS } from "./options.js"
@@ -287,6 +287,11 @@ function providerOptions(options: PluginOptions, overrides: ReadonlyMap<string, 
   if (Object.keys(models).length > 0) (merged as { models?: Readonly<Record<string, ModelOptions>> }).models = models
   else delete (merged as { models?: unknown }).models
   return merged
+}
+
+/** Per-provider auto refresh: on unless explicitly disabled. New providers persist `false`. */
+function autoRefreshEnabled(options: PluginOptions, overrides: ReadonlyMap<string, ProviderOptions>, id: string): boolean {
+  return providerOptions(options, overrides, id)?.autoRefresh !== false
 }
 
 function modelThinkingPreference(
@@ -1499,7 +1504,7 @@ export function createService(host: Host, options: PluginOptions, runtime: Servi
         ...(entry ? { refreshedAt: entry.refreshedAt } : {}),
         ...(error !== undefined ? { lastError: error } : {}),
         ...(pending.has(id) ? { pending: true } : {}),
-        ...(providerOptions(options, optionOverrides, id)?.autoRefresh === true ? { autoRefresh: true } : {}),
+        ...(autoRefreshEnabled(options, optionOverrides, id) ? { autoRefresh: true } : {}),
         ...(accounts && accounts.length > 0 ? { accounts } : {}),
       }
     })
@@ -1741,8 +1746,10 @@ export function createService(host: Host, options: PluginOptions, runtime: Servi
     const selected = [...candidates.values()].filter(
       (c) =>
         (!input.providerID || c.id === input.providerID) &&
-        // Startup/reconcile discovery only covers sources never attempted in this generation.
-        (!input.unattempted || !attempted.has(attemptKey(c))),
+        // Startup/reconcile discovery only covers sources never attempted in this generation and
+        // providers whose per-provider auto refresh is not explicitly off. Explicit refreshes
+        // still fetch disabled providers.
+        (!input.unattempted || (autoRefreshEnabled(options, optionOverrides, c.id) && !attempted.has(attemptKey(c)))),
     )
     if (input.providerID && selected.length === 0 && !input.unattempted) {
       return emptyRefresh({ failures: 1, errors: [`Provider '${input.providerID}' is not eligible for dynamic discovery.`] })
@@ -1816,11 +1823,11 @@ export function createService(host: Host, options: PluginOptions, runtime: Servi
     return serializeRefresh(signal, () => refreshLocked(input, signal), cancelledRefresh)
   }
 
-  /** Providers that currently qualify for auto refresh: eligible candidates opted in. */
+  /** Providers that currently qualify for auto refresh: eligible candidates not opted out. */
   function autoRefreshDesired(): string[] {
     const ids: string[] = []
     for (const id of candidates.keys()) {
-      if (providerOptions(options, optionOverrides, id)?.autoRefresh === true) ids.push(id)
+      if (autoRefreshEnabled(options, optionOverrides, id)) ids.push(id)
     }
     return ids
   }
@@ -1998,8 +2005,14 @@ export function createService(host: Host, options: PluginOptions, runtime: Servi
     checkpoint(signal)
 
     const secrets = [apiKey, input.apiKey, target.settingsKey]
-    // Wire protocol: explicit input wins, else the provider's configured package, else OpenAI-compatible.
-    const style: ApiStyle = input.apiStyle ?? styleOf(id, isRecord(fileEntry) && typeof fileEntry.package === "string" ? fileEntry.package : undefined, options)
+    // Wire protocol: explicit input wins, else a configured option/package, else inferred from
+    // the pasted base URL or endpoint (Anthropic hosts, /anthropic paths, /messages).
+    const style: ApiStyle =
+      input.apiStyle ??
+      opt?.apiStyle ??
+      (isRecord(fileEntry) && typeof fileEntry.package === "string"
+        ? styleOf(id, fileEntry.package, options)
+        : inferApiStyle(baseURL))
     let models: NativeModel[]
     try {
       models = toNativeModels(
@@ -2032,6 +2045,7 @@ export function createService(host: Host, options: PluginOptions, runtime: Servi
     if (hostState(id) !== startState) return conflict()
 
     let configPath: string
+    let autoRefreshWarning: string | undefined
     try {
       const result = await persistProvider(
         directory,
@@ -2046,6 +2060,25 @@ export function createService(host: Host, options: PluginOptions, runtime: Servi
         { overwrite: input.overwrite, signal, expect: { entry: fileEntry } },
       )
       configPath = result.path
+      // New providers start with per-provider auto refresh off. Existing providers keep their
+      // current setting (absent means default on). The session override applies even if the
+      // plugin entry cannot be written.
+      if (!exists) {
+        optionOverrides.set(id, { ...optionOverrides.get(id), autoRefresh: false })
+        try {
+          const savedAutoRefresh = await persistAutoRefresh(directory, id, false, { signal })
+          if (savedAutoRefresh.persisted) configPath = savedAutoRefresh.path
+        } catch (error) {
+          if (signal.aborted || (error instanceof ConfigError && error.code === "cancelled")) {
+            return {
+              ok: false,
+              code: "cancelled",
+              message: `Cancelled after '${id}' was saved to ${configPath}; auto refresh stayed off for this session only. OpenCode picks it up on its next config reload.`,
+            }
+          }
+          autoRefreshWarning = `Auto refresh could not be saved for '${id}' (${safeMessage(error, secrets)}); it stays off for this session only.`
+        }
+      }
       noteSettingsSaved()
     } catch (error) {
       if (error instanceof ConfigError && error.code === "duplicate") return { ok: false, code: "duplicate", message: error.message }
@@ -2094,7 +2127,13 @@ export function createService(host: Host, options: PluginOptions, runtime: Servi
     const stillSaved = async () => (await fileSaved()) && hostAgrees()
     if (!(await stillSaved())) return changedAfterSave()
     if (signal.aborted) return saved("the API key was not stored and models were not loaded.")
-    const entry: Inventory = { source, credential: identity, baseURL, models, refreshedAt: Date.now() }
+    const entry: Inventory = {
+      source,
+      credential: identity,
+      baseURL,
+      models,
+      refreshedAt: Date.now(),
+    }
     // A provider the host already has keeps its current source until OpenCode reloads the
     // config (core's config transform wins over plugin edits); its new inventory waits for
     // that switch. New providers are injected right away until config acknowledges them.
@@ -2146,6 +2185,7 @@ export function createService(host: Host, options: PluginOptions, runtime: Servi
       return inventory.get(id) === entry && (pending.get(id)?.source === source || candidates.get(id)?.source === source)
     }
     const warnings: string[] = []
+    if (autoRefreshWarning !== undefined) warnings.push(autoRefreshWarning)
     if (!live) warnings.push(`OpenCode switches '${id}' to the new base URL when it reloads the config.`)
     let credentialStored = false
     let owned = false
@@ -2736,10 +2776,48 @@ export function createService(host: Host, options: PluginOptions, runtime: Servi
     }
     const configuredModels = isRecord(entry.models) ? entry.models : undefined
     if (configuredModels === undefined || !Object.prototype.hasOwnProperty.call(configuredModels, modelID)) {
+      // Discovered models are not written to config: hide the model from the current inventory
+      // (and its cache) and reload the host so it disappears immediately. A later refresh
+      // re-fetches the endpoint and may restore it. Effective IDs may carry `modelPrefix`.
+      const current = inventory.get(id)
+      const prefix = providerOptions(options, optionOverrides, id)?.modelPrefix
+      const matched = current?.models.find((model) => (prefix ? `${prefix}-${model.id}` : model.id) === modelID)
+      if (current === undefined || matched === undefined) {
+        return {
+          ok: false,
+          code: "invalid",
+          message: `Model '${modelID}' is neither a custom model defined in the global OpenCode config nor a discovered model for provider '${id}'.`,
+        }
+      }
+      const nativeModelID = matched.id
+      const remaining = current.models.filter((model) => model.id !== nativeModelID)
+      if (remaining.length === 0) {
+        inventory.delete(id)
+        cachedInventories.delete(id)
+        removeCachedInventory(id)
+      } else {
+        const nextEntry: Inventory = { ...current, models: remaining }
+        inventory.set(id, nextEntry)
+        if (prepared.get(id) === current) prepared.set(id, nextEntry)
+        remember(id, nextEntry)
+      }
+      clearModelState(id, modelID)
+      if (nativeModelID !== modelID) clearModelState(id, nativeModelID)
+      let reloadWarning = ""
+      try {
+        await reloadHost(signal)
+      } catch (error) {
+        if (error instanceof CancelledError) throw error
+        reloadWarning = ` OpenCode reload failed: ${safeMessage(error)}`
+      }
+      // A stale fold must not re-expose the hidden model before the host catches up.
+      clearModelState(id, modelID)
+      if (nativeModelID !== modelID) clearModelState(id, nativeModelID)
+      await refreshAccountCache()
       return {
-        ok: false,
-        code: "invalid",
-        message: `Model '${modelID}' is not a custom model defined in the global OpenCode config for provider '${id}'; discovered models cannot be deleted here.`,
+        ok: true,
+        providerID: id,
+        message: `Model '${modelID}' hidden from provider '${id}'. A future refresh can rediscover it.${reloadWarning}`,
       }
     }
     let configPath: string
@@ -3158,9 +3236,10 @@ export function createService(host: Host, options: PluginOptions, runtime: Servi
   }
 
   /**
-   * Toggles the per-provider 5-hour auto refresh (default off). The session override applies
-   * immediately; the setting is persisted under this plugin's options in the project config
-   * when that config declares the plugin (`persisted: false` means session-only).
+   * Toggles the per-provider 5-hour auto refresh (default on; newly added providers start with
+   * `autoRefresh: false`). Off also skips startup discovery for that provider. The session
+   * override applies immediately; the setting is persisted under this plugin's options when
+   * the config declares the plugin (`persisted: false` means session-only).
    */
   async function setAutoRefreshLocked(input: { readonly providerID: string; readonly enabled: boolean }, signal: AbortSignal): Promise<SetAutoRefreshResult> {
     const idError = validateProviderId(input.providerID)

@@ -150,7 +150,6 @@ interface AddProviderDialogState {
   readonly maskEditor: TextEditor
   readonly connections: TextEditorConnection[]
   keyShown: boolean
-  apiStyle: "openai" | "anthropic"
   saving: boolean
   error: string
 }
@@ -424,7 +423,7 @@ export default plugin.defineWindow((ctx) => {
       if (list.some((provider) => provider.id === id)) list = list.filter((provider) => provider.id !== id)
       else removedProviderIDs.delete(id)
     }
-    // Same protection for deleted custom models: hide them from stale snapshots until the
+    // Same protection for deleted models: hide them from stale snapshots until the
     // provider's status no longer lists them anywhere.
     for (const [providerID, modelIDs] of [...removedModelIDs]) {
       const provider = list.find((entry) => entry.id === providerID)
@@ -533,6 +532,10 @@ export default plugin.defineWindow((ctx) => {
           )
         }
         for (const warning of res.warnings ?? []) Toast.Info("Providers+ warning", warning)
+        // An explicit refresh is authoritative: a deleted discovered model may be rediscovered
+        // and must not stay hidden by the stale-status guard.
+        if (providerID) removedModelIDs.delete(providerID)
+        else removedModelIDs.clear()
         // RefreshResult already carries the fresh status; adopt it without another RPC.
         if (Array.isArray(res.providers)) adoptProviders(res.providers)
       } catch (cause) {
@@ -585,20 +588,10 @@ export default plugin.defineWindow((ctx) => {
         })
         if (apiKeyRaw === null) return
 
-        const apiStyle = await Dialog.SelectAsync({
-          title: "Add provider — API style",
-          options: [
-            { value: "openai", label: "OpenAI-compatible", description: "GET /models with Bearer auth (default)" },
-            { value: "anthropic", label: "Anthropic Messages", description: "x-api-key and anthropic-version headers" },
-          ],
-        })
-        if (!apiStyle) return
-
         if (!begin("add-provider")) return
         const input: Record<string, unknown> = {
           providerID,
           baseURL,
-          apiStyle: apiStyle === "anthropic" ? "anthropic" : "openai",
         }
         if (nameRaw.trim()) input.name = nameRaw.trim()
         if (apiKeyRaw.trim()) input.apiKey = apiKeyRaw.trim()
@@ -1414,7 +1407,6 @@ export default plugin.defineWindow((ctx) => {
       maskEditor: addProviderMaskEditor,
       connections: [],
       keyShown: true,
-      apiStyle: "openai",
       saving: false,
       error: "",
     }
@@ -1473,7 +1465,6 @@ export default plugin.defineWindow((ctx) => {
       const input: Record<string, unknown> = {
         providerID,
         baseURL,
-        apiStyle: state.apiStyle,
       }
       if (name) input.name = name
       if (apiKey) input.apiKey = apiKey
@@ -1561,33 +1552,6 @@ export default plugin.defineWindow((ctx) => {
           onToggle: () => toggleAddProviderKey(state),
           placeholder: "sk-...",
         }),
-        ui.col({ key: "edit-add-provider-style-group", w: "full", gap: 6 }, [
-          ui.text("API style", { size: 13, weight: "medium", lineHeight: 16, color: "text-chrome" }),
-          ui.row({ gap: 6, wrap: true }, [
-            ui.button({
-              key: "add-provider-style-openai",
-              text: "OpenAI-compatible",
-              size: "small",
-              variant: state.apiStyle === "openai" ? "contrast" : "outline",
-              disabled: saving,
-              onPress: () => {
-                state.apiStyle = "openai"
-                touch()
-              },
-            }),
-            ui.button({
-              key: "add-provider-style-anthropic",
-              text: "Anthropic Messages",
-              size: "small",
-              variant: state.apiStyle === "anthropic" ? "contrast" : "outline",
-              disabled: saving,
-              onPress: () => {
-                state.apiStyle = "anthropic"
-                touch()
-              },
-            }),
-          ]),
-        ]),
         ...(state.error
           ? [
               ui.text(state.error, {
@@ -2297,9 +2261,12 @@ export default plugin.defineWindow((ctx) => {
     if (isBusy(key)) return
     task.spawn(async () => {
       try {
+        const custom = model.source === "custom"
         const confirmed = await Dialog.ConfirmAsync({
           title: `Delete model — ${model.id}`,
-          body: `Delete custom model '${model.id}' from provider '${provider.id}' in your global OpenCode config?`,
+          body: custom
+            ? `Delete custom model '${model.id}' from provider '${provider.id}' in your global OpenCode config?`
+            : `Delete model '${model.id}' from provider '${provider.id}'? It stays hidden until a future refresh rediscovers it.`,
           confirmLabel: "Delete model",
           destructive: true,
         })
@@ -2983,13 +2950,13 @@ export default plugin.defineWindow((ctx) => {
       const activeAccount = (provider.accounts ?? []).find((account) => account.active)
       const refreshing = isBusy(`refresh:${provider.id}`)
       const deleting = isBusy(`remove-provider:${provider.id}`)
+      const modelCount = `${provider.models} model${provider.models === 1 ? "" : "s"}`
       return ui.frame(
         {
           key: `provider-${provider.id}`,
-          direction: "row",
+          direction: "col",
           w: "full",
-          align: "center",
-          gap: 10,
+          gap: 6,
           px: 12,
           py: 10,
           fill: "surface-1",
@@ -2999,62 +2966,61 @@ export default plugin.defineWindow((ctx) => {
           onPress: open,
         },
         [
-          ui.col({ grow: 1, gap: 2 }, [
-            ui.row({ align: "center", gap: 6, wrap: true }, [
-              ui.text(provider.id, { size: 13, weight: "semibold", color: "text-strong" }),
-              ...badges,
-            ]),
-            ...(provider.name && provider.name !== provider.id
-              ? [ui.text(provider.name, { size: 11, color: "text-base", truncate: true })]
-              : []),
-            ui.text(provider.baseURL, { size: 11, mono: true, color: "text-weak", truncate: true }),
-            ...(activeAccount
-              ? [ui.text(`Account: ${activeAccount.label}`, { size: 11, color: "text-weak", truncate: true })]
-              : []),
-            ...(provider.lastError
-              ? [ui.text(provider.lastError, { size: 11, color: "status-danger", wrap: true })]
-              : []),
+          ui.row({ w: "full", align: "center", gap: 6, wrap: true }, [
+            ui.text(provider.id, { size: 13, weight: "semibold", color: "text-strong" }),
+            ui.text(modelCount, { size: 11, color: "text-weak" }),
+            ...badges,
           ]),
-          ui.text(`${provider.models} model${provider.models === 1 ? "" : "s"}`, { size: 11, color: "text-weak" }),
-          ui.iconButton({
-            key: `refresh-${provider.id}`,
-            icon: "refresh",
-            label: `Refresh ${provider.id}`,
-            help: refreshing ? "Refreshing models..." : "Refresh models",
-            variant: "ghost",
-            size: "small",
-            disabled: refreshing,
-            onPress: view.Handler(() => startRefresh(provider.id)),
-          }),
-          ui.iconButton({
-            key: `edit-${provider.id}`,
-            icon: "edit",
-            label: `Edit provider ${provider.id}`,
-            help: isEditingProvider(provider.id) ? "Saving..." : "Edit provider",
-            variant: "ghost",
-            size: "small",
-            disabled: isEditingProvider(provider.id),
-            onPress: view.Handler(() => openEditProvider(provider)),
-          }),
-          ui.iconButton({
-            key: `delete-${provider.id}`,
-            icon: "trash",
-            label: `Delete provider ${provider.id}`,
-            help: deleting ? "Deleting provider..." : "Delete provider",
-            variant: "ghost",
-            size: "small",
-            disabled: deleting,
-            onPress: view.Handler(() => removeProviderFlow(provider)),
-          }),
-          ui.iconButton({
-            key: `open-${provider.id}`,
-            icon: "settings-gear",
-            label: `Open provider ${provider.id}`,
-            help: "Open provider",
-            variant: "ghost",
-            size: "small",
-            onPress: open,
-          }),
+          ...(provider.name && provider.name !== provider.id
+            ? [ui.text(provider.name, { size: 11, color: "text-base", wrap: true })]
+            : []),
+          ...(activeAccount
+            ? [ui.text(`Account: ${activeAccount.label}`, { size: 11, color: "text-weak", wrap: true })]
+            : []),
+          ...(provider.lastError
+            ? [ui.text(provider.lastError, { size: 11, color: "status-danger", wrap: true })]
+            : []),
+          ui.row({ w: "full", align: "center", justify: "end", gap: 4, wrap: true }, [
+            ui.iconButton({
+              key: `refresh-${provider.id}`,
+              icon: "refresh",
+              label: `Refresh ${provider.id}`,
+              help: refreshing ? "Refreshing models..." : "Refresh models",
+              variant: "ghost",
+              size: "small",
+              disabled: refreshing,
+              onPress: view.Handler(() => startRefresh(provider.id)),
+            }),
+            ui.iconButton({
+              key: `edit-${provider.id}`,
+              icon: "edit",
+              label: `Edit provider ${provider.id}`,
+              help: isEditingProvider(provider.id) ? "Saving..." : "Edit provider",
+              variant: "ghost",
+              size: "small",
+              disabled: isEditingProvider(provider.id),
+              onPress: view.Handler(() => openEditProvider(provider)),
+            }),
+            ui.iconButton({
+              key: `delete-${provider.id}`,
+              icon: "trash",
+              label: `Delete provider ${provider.id}`,
+              help: deleting ? "Deleting provider..." : "Delete provider",
+              variant: "ghost",
+              size: "small",
+              disabled: deleting,
+              onPress: view.Handler(() => removeProviderFlow(provider)),
+            }),
+            ui.iconButton({
+              key: `open-${provider.id}`,
+              icon: "chevron-right",
+              label: `Open provider ${provider.id}`,
+              help: "Open provider",
+              variant: "ghost",
+              size: "small",
+              onPress: open,
+            }),
+          ]),
         ],
       )
     })
@@ -3110,20 +3076,16 @@ export default plugin.defineWindow((ctx) => {
           disabled: isBusy(`limit:${provider.id}:${model.id}`),
           onPress: view.Handler(() => openModelSettings(provider, model, sessionId)),
         }),
-        ...(custom
-          ? [
-              ui.iconButton({
-                key: `delete-model-${provider.id}-${model.id}`,
-                icon: "trash",
-                label: `Delete model ${model.id}`,
-                help: deletingModel ? "Deleting model..." : "Delete custom model",
-                variant: "ghost",
-                size: "small",
-                disabled: deletingModel,
-                onPress: view.Handler(() => removeModelFlow(provider, model)),
-              }),
-            ]
-          : []),
+        ui.iconButton({
+          key: `delete-model-${provider.id}-${model.id}`,
+          icon: "trash",
+          label: `Delete model ${model.id}`,
+          help: deletingModel ? "Deleting model..." : custom ? "Delete custom model" : "Delete model",
+          variant: "ghost",
+          size: "small",
+          disabled: deletingModel,
+          onPress: view.Handler(() => removeModelFlow(provider, model)),
+        }),
       ],
     )
   }
@@ -3599,7 +3561,7 @@ export default plugin.defineWindow((ctx) => {
         safeNode("Add provider", () =>
           view.Memo(
             "add-provider-dialog",
-            `${changed.Version()}|${addProviderIdEditor?.Version() ?? 0}|${addProviderNameEditor?.Version() ?? 0}|${addProviderUrlEditor?.Version() ?? 0}|${addProviderKeyEditor?.Version() ?? 0}|${addProviderMaskEditor?.Version() ?? 0}|${addProviderDialog?.saving === true ? 1 : 0}|${addProviderDialog?.error ?? ""}|${addProviderDialog?.keyShown === true ? 1 : 0}|${addProviderDialog?.apiStyle ?? ""}`,
+            `${changed.Version()}|${addProviderIdEditor?.Version() ?? 0}|${addProviderNameEditor?.Version() ?? 0}|${addProviderUrlEditor?.Version() ?? 0}|${addProviderKeyEditor?.Version() ?? 0}|${addProviderMaskEditor?.Version() ?? 0}|${addProviderDialog?.saving === true ? 1 : 0}|${addProviderDialog?.error ?? ""}|${addProviderDialog?.keyShown === true ? 1 : 0}`,
             () => addProviderDialogView(view),
           ),
         ),
