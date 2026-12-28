@@ -15,6 +15,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - **V1 TUI parity:** new `/providers` Providers+ menu (provider list, add, refresh all, edit, add models, reload one provider, auto refresh, model settings, delete), plus `/delete-provider`, `/model-settings` and per-provider 5h `autoRefresh` with a server timer. New `delete-provider` and `model-settings` agent tools.
 
 ### Changed
+- **V2 package 1.7.46**: Desktop GUI provider-list **Open** and model-row **Settings** text controls are now icon-only `settings-gear` buttons with accessible labels and the same handlers/disabled state. Warm startups replay cached models immediately and refresh those providers in the background (startup endpoint discovery capped at 15s), so status and provider actions never wait behind a slow endpoint's full request timeout.
+- **V1 package 2.5.8**: version, changelog and README sync with V2 1.7.46 (no V1 runtime changes).
 - **V2 package 1.7.45**: Desktop GUI edit/delete controls are icon-only buttons (`edit` / `trash`) on provider list rows, account rows, the provider detail view and custom model rows; the detail view Delete provider button moved to the visible top action row above the accounts and model list and the old bottom text button was removed. Versions, GUI manifest and READMEs updated.
 - **V2 package 1.7.44**: version, GUI manifest and README updated for the custom-model delete flow and provider list delete buttons.
 - **V2 package 1.7.43**: GUI manifest version/schema and README install version updated; V2 dev dependencies aligned with `@opencode/plugin` 2.6.4 and `@opentui` 0.8+; newer plugin type compatibility fixes.

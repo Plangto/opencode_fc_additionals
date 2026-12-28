@@ -54,6 +54,19 @@ export const AUTO_REFRESH_INTERVAL_MS = 5 * 60 * 60 * 1000
 /** Refresh buttons and startup discovery run up to this many providers at once; others queue. */
 export const REFRESH_WORKERS = 3
 
+/**
+ * Startup discovery never waits longer than this, even when the provider request timeout is
+ * larger: cached models are already shown, and a dead endpoint must not hold startup work.
+ */
+const STARTUP_DISCOVERY_TIMEOUT_MS = 15_000
+
+/**
+ * How long a settled status call may wait for a background startup refresh before returning
+ * the cached inventory. Fast endpoints still deliver fresh models to the first settle; slow
+ * ones never block the UI behind their full request timeout.
+ */
+const STARTUP_STATUS_WAIT_MS = 2_000
+
 /** Storage key prefix for per-session subagent auto-compact thresholds. */
 const SUBAGENT_AUTO_COMPACT_STORAGE_PREFIX = "subagentAutoCompact/"
 
@@ -378,6 +391,10 @@ export function createService(host: Host, options: PluginOptions, runtime: Servi
   const prepared = new Map<string, Inventory>()
   // `${id}\n${source}` pairs discovery ran for; cleared when a source changes or disappears.
   const attempted = new Set<string>()
+  // Latest discovery generation per provider, so a detached startup result cannot overwrite
+  // a newer explicit refresh (or a provider removed/replaced while it was in flight).
+  const discoveryStamps = new Map<string, number>()
+  let nextDiscoveryStamp = 0
   let observed = false
   // Ownership probe: a fold without any of this plugin's injections, so explicit config models
   // that share IDs with discovered ones become visible (see probeOwnership).
@@ -401,6 +418,12 @@ export function createService(host: Host, options: PluginOptions, runtime: Servi
   let activeMain = 0
   let activeRefresh = 0
   const background = new Set<Promise<unknown>>()
+  // Detached startup refreshes that already have cached models to show; tracked separately
+  // from the main queue so status/mutations never wait for a slow endpoint.
+  const startupTasks = new Set<Promise<void>>()
+  const startupControllers = new Map<AbortController, readonly string[]>()
+  // One-shot window after a detached startup refresh begins where settled status waits for it.
+  let startupWaitUntil = 0
   let flags: Reconcile = { reload: false, integrations: false, discover: false, verify: false, pending: false, ownership: false }
   let timer: ReturnType<typeof setTimeout> | undefined
   let followUp: ReturnType<typeof setTimeout> | undefined
@@ -634,6 +657,7 @@ export function createService(host: Host, options: PluginOptions, runtime: Servi
     lastErrors.delete(id)
     cachedInventories.delete(id)
     removeCachedInventory(id)
+    discoveryStamps.delete(id)
     for (const key of [...attempted]) if (key.startsWith(`${id}\n`)) attempted.delete(key)
   }
 
@@ -1102,6 +1126,8 @@ export function createService(host: Host, options: PluginOptions, runtime: Servi
     if (reload) await reloadHost(signal)
     else if (run.integrations) await reloadIntegrations(signal)
     await ensureOwnership(signal)
+    // `run.discover` is informational here: reconcile always attempts unattempted candidates
+    // (config/credential changes clear attempts) while cached providers refresh detached.
     await refreshLocked({ unattempted: true }, signal)
   }
 
@@ -1479,7 +1505,7 @@ export function createService(host: Host, options: PluginOptions, runtime: Servi
     })
   }
 
-  async function discoverCandidate(candidate: Candidate, signal: AbortSignal): Promise<Outcome> {
+  async function discoverCandidate(candidate: Candidate, signal: AbortSignal, timeoutMs = requestTimeoutSeconds * 1000): Promise<Outcome> {
     const secrets = [candidate.settingsKey, ...urlSecrets(candidate.baseURL)]
     let identity: string | undefined
     try {
@@ -1494,7 +1520,7 @@ export function createService(host: Host, options: PluginOptions, runtime: Servi
           displayStyle: candidate.displayStyle,
           style: candidate.style,
           providerID: candidate.id,
-          timeoutMs: requestTimeoutSeconds * 1000,
+          timeoutMs,
           secrets: secrets.filter((value): value is string => !!value),
         }),
         candidate.style,
@@ -1506,70 +1532,34 @@ export function createService(host: Host, options: PluginOptions, runtime: Servi
     }
   }
 
-  function emptyRefresh(extra: Partial<RefreshResult> = {}): RefreshResult {
-    return { providerCount: 0, totalModels: 0, failures: 0, updatedProviderIds: [], warnings: [], errors: [], providers: status(), ...extra }
+  /** Marks the newest discovery generation for a provider (invalidates older detached results). */
+  function markDiscovery(id: string): number {
+    const stamp = ++nextDiscoveryStamp
+    discoveryStamps.set(id, stamp)
+    return stamp
   }
 
-  function cancelledRefresh(): RefreshResult {
-    return emptyRefresh({ errors: ["Cancelled: the request was aborted or the plugin was unloaded. Nothing was changed."], cancelled: true })
+  /** Stops detached startup refreshes (all of them, or a single-provider batch for a targeted refresh). */
+  function cancelStartupDiscovery(providerID?: string): void {
+    for (const [controller, ids] of [...startupControllers]) {
+      if (providerID === undefined || (ids.length === 1 && ids[0] === providerID)) controller.abort()
+    }
   }
 
-  async function refreshLocked(
-    input: { readonly providerID?: string; readonly clearCache?: boolean; readonly unattempted?: boolean },
+  interface AppliedOutcomes {
+    readonly warnings: string[]
+    readonly errors: string[]
+    readonly updated: string[]
+    readonly failures: number
+    readonly totalModels: number
+  }
+
+  /** Applies discovery outcomes with the cache-retention rules shared by refresh and startup. */
+  async function applyOutcomes(
+    outcomes: readonly Outcome[],
     signal: AbortSignal,
-  ): Promise<RefreshResult> {
-    await ensureObserved(signal)
-    // An explicit refresh always re-establishes config ownership (deterministic recovery path).
-    if (!input.unattempted && needsOwnershipProbe()) ownershipStale = true
-    await ensureOwnership(signal, true)
-    if (hostFoldStale) await reloadHost(signal)
-    // A config save hot-reloads the plugin. For a short grace window after this plugin itself
-    // wrote options, reuse the cached inventory once instead of re-fetching every endpoint and
-    // stalling status/settings actions for seconds. Explicit refresh (unattempted=false) always fetches.
-    let reusedCache = false
-    const reloadCacheSources = input.unattempted && !input.providerID ? recentSettingsSaveSources() : undefined
-    if (reloadCacheSources !== undefined && reloadCacheSources.size > 0) {
-      for (const candidate of candidates.values()) {
-        const key = attemptKey(candidate)
-        if (attempted.has(key)) continue
-        if (!reloadCacheSources.has(candidate.source)) continue
-        const saved = cachedInventories.get(candidate.id)
-        if (saved === undefined || saved.source !== candidate.source) continue
-        if (!inventory.has(candidate.id)) {
-          inventory.set(candidate.id, {
-            source: saved.source,
-            credential: saved.credential,
-            baseURL: saved.baseURL,
-            models: saved.models,
-            refreshedAt: saved.refreshedAt,
-          })
-        }
-        attempted.add(key)
-        reusedCache = true
-      }
-    }
-    const selected = [...candidates.values()].filter(
-      (c) =>
-        (!input.providerID || c.id === input.providerID) &&
-        // Startup/reconcile discovery only covers sources never attempted in this generation.
-        (!input.unattempted || !attempted.has(attemptKey(c))),
-    )
-    if (input.providerID && selected.length === 0 && !input.unattempted) {
-      return emptyRefresh({ failures: 1, errors: [`Provider '${input.providerID}' is not eligible for dynamic discovery.`] })
-    }
-    if (selected.length === 0) {
-      if (!injectionsComplete()) await reloadModels(signal)
-      if (reusedCache) await refreshAccountCache()
-      return emptyRefresh()
-    }
-    for (const candidate of selected) attempted.add(attemptKey(candidate))
-    if (input.clearCache) refreshModelsDevCatalog()
-
-    const outcomes = await mapWithConcurrency(selected, REFRESH_WORKERS, (candidate) => discoverCandidate(candidate, signal))
-    checkpoint(signal)
-    // Config may have taken ownership meanwhile; outcomes for providers it now owns are discarded below.
-    await ensureOwnership(signal, true)
-
+    stamps?: ReadonlyMap<string, number>,
+  ): Promise<AppliedOutcomes> {
     const warnings: string[] = []
     const errors: string[] = []
     const updated: string[] = []
@@ -1578,6 +1568,7 @@ export function createService(host: Host, options: PluginOptions, runtime: Servi
     let changed = false
     for (const outcome of outcomes) {
       const { id, source } = outcome.candidate
+      if (stamps !== undefined && discoveryStamps.get(id) !== stamps.get(id)) continue
       if (candidates.get(id)?.source !== source) {
         warnings.push(`${id} changed while it was being refreshed; the result was discarded`)
         continue
@@ -1630,7 +1621,175 @@ export function createService(host: Host, options: PluginOptions, runtime: Servi
       if (!injectionsComplete()) await reloadModels(signal)
     }
     await refreshAccountCache()
-    return { providerCount: selected.length, totalModels, failures, updatedProviderIds: updated, warnings, errors, providers: status() }
+    return { warnings, errors, updated, failures, totalModels }
+  }
+
+  /**
+   * Refreshes providers that already have cached models without holding the main queue or
+   * settled status: the cached inventory stays visible immediately, and the fresh result is
+   * applied under the serialized lock when the endpoint answers.
+   */
+  function launchStartupRefresh(selected: readonly Candidate[], signal: AbortSignal): void {
+    if (selected.length === 0 || signal.aborted) return
+    for (const candidate of selected) attempted.add(attemptKey(candidate))
+    const stamps = new Map(selected.map((candidate) => [candidate.id, markDiscovery(candidate.id)]))
+    const controller = new AbortController()
+    startupControllers.set(controller, selected.map((candidate) => candidate.id))
+    startupWaitUntil = Date.now() + STARTUP_STATUS_WAIT_MS
+    const taskSignal = AbortSignal.any([signal, controller.signal])
+    const timeoutMs = Math.min(requestTimeoutSeconds * 1000, STARTUP_DISCOVERY_TIMEOUT_MS)
+    const task = (async () => {
+      try {
+        const outcomes = await mapWithConcurrency(selected, REFRESH_WORKERS, (candidate) =>
+          discoverCandidate(candidate, taskSignal, timeoutMs),
+        )
+        if (taskSignal.aborted || lifetime.signal.aborted) return
+        await serialize(
+          lifetime.signal,
+          async () => {
+            if (taskSignal.aborted || lifetime.signal.aborted) return
+            await ensureOwnership(taskSignal, true)
+            if (hostFoldStale) await reloadHost(taskSignal)
+            await applyOutcomes(outcomes, taskSignal, stamps)
+          },
+          () => undefined,
+        )
+      } catch {
+        // Startup refresh is best effort; the cached inventory remains available.
+      }
+    })()
+    startupTasks.add(task)
+    void track(task)
+      .finally(() => {
+        startupTasks.delete(task)
+        startupControllers.delete(controller)
+      })
+      .catch(() => undefined)
+  }
+
+  /** Waits briefly for detached startup refreshes so fast endpoints still update the first settle. */
+  function waitForStartupDiscovery(signal: AbortSignal): Promise<void> {
+    const tasks = [...startupTasks]
+    if (tasks.length === 0 || signal.aborted) return Promise.resolve()
+    // Only the first settle right after startup waits; later status calls return cached models
+    // immediately instead of paying the grace window again while a slow endpoint is pending.
+    const remaining = startupWaitUntil - Date.now()
+    if (remaining <= 0) return Promise.resolve()
+    return new Promise((resolve) => {
+      let finished = false
+      let timer: ReturnType<typeof setTimeout> | undefined
+      const finish = () => {
+        if (finished) return
+        finished = true
+        if (timer) clearTimeout(timer)
+        signal.removeEventListener("abort", finish)
+        resolve()
+      }
+      timer = setTimeout(finish, remaining)
+      timer.unref?.()
+      signal.addEventListener("abort", finish, { once: true })
+      void Promise.allSettled(tasks).then(finish, finish)
+    })
+  }
+
+  function emptyRefresh(extra: Partial<RefreshResult> = {}): RefreshResult {
+    return { providerCount: 0, totalModels: 0, failures: 0, updatedProviderIds: [], warnings: [], errors: [], providers: status(), ...extra }
+  }
+
+  function cancelledRefresh(): RefreshResult {
+    return emptyRefresh({ errors: ["Cancelled: the request was aborted or the plugin was unloaded. Nothing was changed."], cancelled: true })
+  }
+
+  async function refreshLocked(
+    input: { readonly providerID?: string; readonly clearCache?: boolean; readonly unattempted?: boolean },
+    signal: AbortSignal,
+  ): Promise<RefreshResult> {
+    await ensureObserved(signal)
+    // An explicit refresh is authoritative for the providers it targets; stop a detached startup
+    // batch where possible. Batched results are also invalidated per provider by discovery stamps
+    // below, so a slow refresh of one provider never cancels another provider's background update.
+    if (!input.unattempted) cancelStartupDiscovery(input.providerID)
+    // An explicit refresh always re-establishes config ownership (deterministic recovery path).
+    if (!input.unattempted && needsOwnershipProbe()) ownershipStale = true
+    await ensureOwnership(signal, true)
+    if (hostFoldStale) await reloadHost(signal)
+    // A config save hot-reloads the plugin. For a short grace window after this plugin itself
+    // wrote options, reuse the cached inventory once instead of re-fetching every endpoint and
+    // stalling status/settings actions for seconds. Explicit refresh (unattempted=false) always fetches.
+    let reusedCache = false
+    const reloadCacheSources = input.unattempted && !input.providerID ? recentSettingsSaveSources() : undefined
+    if (reloadCacheSources !== undefined && reloadCacheSources.size > 0) {
+      for (const candidate of candidates.values()) {
+        const key = attemptKey(candidate)
+        if (attempted.has(key)) continue
+        if (!reloadCacheSources.has(candidate.source)) continue
+        const saved = cachedInventories.get(candidate.id)
+        if (saved === undefined || saved.source !== candidate.source) continue
+        if (!inventory.has(candidate.id)) {
+          inventory.set(candidate.id, {
+            source: saved.source,
+            credential: saved.credential,
+            baseURL: saved.baseURL,
+            models: saved.models,
+            refreshedAt: saved.refreshedAt,
+          })
+        }
+        attempted.add(key)
+        reusedCache = true
+      }
+    }
+    const selected = [...candidates.values()].filter(
+      (c) =>
+        (!input.providerID || c.id === input.providerID) &&
+        // Startup/reconcile discovery only covers sources never attempted in this generation.
+        (!input.unattempted || !attempted.has(attemptKey(c))),
+    )
+    if (input.providerID && selected.length === 0 && !input.unattempted) {
+      return emptyRefresh({ failures: 1, errors: [`Provider '${input.providerID}' is not eligible for dynamic discovery.`] })
+    }
+    // Providers with cached models keep them on screen immediately; refresh those endpoints in
+    // the background so startup never blocks status or mutation queues on a slow request.
+    // Providers with nothing cached are still discovered here so a fresh host finishes startup
+    // with their models.
+    let blocking = selected
+    if (input.unattempted && selected.length > 0) {
+      const cached = selected.filter((candidate) => {
+        const entry = inventory.get(candidate.id)
+        return entry !== undefined && entry.source === candidate.source
+      })
+      if (cached.length > 0) {
+        launchStartupRefresh(cached, signal)
+        blocking = selected.filter((candidate) => !cached.includes(candidate))
+      }
+    }
+    if (blocking.length === 0) {
+      if (!injectionsComplete()) await reloadModels(signal)
+      if (reusedCache) await refreshAccountCache()
+      return emptyRefresh()
+    }
+    for (const candidate of blocking) {
+      attempted.add(attemptKey(candidate))
+      markDiscovery(candidate.id)
+    }
+    if (input.clearCache) refreshModelsDevCatalog()
+
+    const timeoutMs = input.unattempted
+      ? Math.min(requestTimeoutSeconds * 1000, STARTUP_DISCOVERY_TIMEOUT_MS)
+      : requestTimeoutSeconds * 1000
+    const outcomes = await mapWithConcurrency(blocking, REFRESH_WORKERS, (candidate) => discoverCandidate(candidate, signal, timeoutMs))
+    checkpoint(signal)
+    // Config may have taken ownership meanwhile; outcomes for providers it now owns are discarded below.
+    await ensureOwnership(signal, true)
+    const applied = await applyOutcomes(outcomes, signal)
+    return {
+      providerCount: blocking.length,
+      totalModels: applied.totalModels,
+      failures: applied.failures,
+      updatedProviderIds: applied.updated,
+      warnings: applied.warnings,
+      errors: applied.errors,
+      providers: status(),
+    }
   }
 
   /** True when every inventory entry is currently injected into the host model list. */
@@ -4293,6 +4452,8 @@ export function createService(host: Host, options: PluginOptions, runtime: Servi
         signal.addEventListener("abort", onAbort, { once: true })
         void pending.then(finish, finish)
       }).then(async () => {
+        if (signal.aborted) return status()
+        await waitForStartupDiscovery(signal)
         if (signal.aborted) return status()
         await refreshAccountCache(false)
         return status()

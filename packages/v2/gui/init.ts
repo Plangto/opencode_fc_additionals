@@ -3046,7 +3046,15 @@ export default plugin.defineWindow((ctx) => {
             disabled: deleting,
             onPress: view.Handler(() => removeProviderFlow(provider)),
           }),
-          ui.button({ text: "Open", size: "small", variant: "outline", onPress: open }),
+          ui.iconButton({
+            key: `open-${provider.id}`,
+            icon: "settings-gear",
+            label: `Open provider ${provider.id}`,
+            help: "Open provider",
+            variant: "ghost",
+            size: "small",
+            onPress: open,
+          }),
         ],
       )
     })
@@ -3092,10 +3100,13 @@ export default plugin.defineWindow((ctx) => {
             : []),
           ui.text(meta.join(" · "), { size: 11, color: "text-weak", wrap: true }),
         ]),
-        ui.button({
-          text: "Settings",
+        ui.iconButton({
+          key: `model-settings-${provider.id}-${model.id}`,
+          icon: "settings-gear",
+          label: `Model settings ${model.id}`,
+          help: "Model settings",
+          variant: "ghost",
           size: "small",
-          variant: "outline",
           disabled: isBusy(`limit:${provider.id}:${model.id}`),
           onPress: view.Handler(() => openModelSettings(provider, model, sessionId)),
         }),

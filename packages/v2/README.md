@@ -29,9 +29,9 @@ Desktop GUI parts):
 ```jsonc
 {
   "plugins": [
-    "@plangto/opencode_fc_additionals_v2@1.7.45"
+    "@plangto/opencode_fc_additionals_v2@1.7.46"
     // or with options:
-    // { "package": "@plangto/opencode_fc_additionals_v2@1.7.45", "options": { "displayStyle": "name" } }
+    // { "package": "@plangto/opencode_fc_additionals_v2@1.7.46", "options": { "displayStyle": "name" } }
   ]
 }
 ```
@@ -83,7 +83,7 @@ absent from OpenCode's model lists.
 ```jsonc
 {
   "plugins": [{
-    "package": "@plangto/opencode_fc_additionals_v2@1.7.45",
+    "package": "@plangto/opencode_fc_additionals_v2@1.7.46",
     "options": {
       "displayStyle": "slug",                 // "slug" (model ID, default) or "name" (friendly name)
       "requestTimeoutSeconds": 180,           // whole-request timeout for managed providers (default 180; 5-86400)
@@ -187,8 +187,8 @@ e.g. custom models that default to thinking off. The global config is preferred 
 this plugin (otherwise the project config is used if it declares it). Models without configurable
 thinking options show an info message instead.
 
-In the Desktop GUI, each model row has a **Settings** button for this chat's thinking level and the
-max context, max input and max output. Enter `0` (or leave the prompt empty) to restore the
+In the Desktop GUI, each model row has an icon-only gear settings button for this chat's thinking
+level and the max input and max output. Enter `0` (or leave the prompt empty) to restore the
 model default for that field. Limit overrides are saved under
 `options.providers.<provider>.models.<modelID>.limit` and can also be set over RPC with
 `setModelLimit({ providerID, modelID, context?, input?, output? })`. `status` reports the
@@ -261,15 +261,16 @@ requests only the `server-rpc` capability.
   the `/providers` and `/settings-plus` slash commands in the Desktop GUI (`/fc-settings` is also a TUI alias).
 
 It lists all configured dynamic providers (base URL, model count, active account, pending/error/
-auto-refresh badges). Each row has a small refresh icon to refresh that provider's models; **Refresh
-all** refreshes every provider and reloads the status (there is no separate reload-status button).
-Deleting a provider removes it from the list immediately and stale status reloads cannot resurrect
-it. Opening a provider shows every model with metadata, named accounts (**Add account** with a name and
-API key, **Use** to switch, and icon-only Edit/Delete buttons), **Add model IDs** with a type,
-**Settings** on every model row (per-chat thinking level, max context, max input, max output),
-**Refresh models**, the 5-hour auto refresh toggle, and icon-only **Edit provider** / **Delete
-provider** buttons in the top action row above the accounts and model list (there is no delete
-button after the model list). All edit/delete controls are icon buttons (`edit` / `trash`), never text buttons. The opened provider stays open after
+auto-refresh badges). Each row has a small refresh icon to refresh that provider's models, icon-only
+Edit/Delete buttons and an icon-only gear Open button; **Refresh all** refreshes every provider and
+reloads the status (there is no separate reload-status button). Deleting a provider removes it from
+the list immediately and stale status reloads cannot resurrect it. Opening a provider shows every
+model with metadata, named accounts (**Add account** with a name and API key, **Use** to switch, and
+icon-only Edit/Delete buttons), **Add model IDs** with a type, an icon-only gear settings button on
+every model row (per-chat thinking level, max input, max output), **Refresh models**, the 5-hour
+auto refresh toggle, and icon-only **Edit provider** / **Delete provider** buttons in the top action
+row above the accounts and model list (there is no delete button after the model list). All row
+controls are icon buttons (`settings-gear` / `edit` / `trash`), never text buttons. The opened provider stays open after
 a setting changes: the auto refresh switch flips immediately in place, and status updates
 during the config-save plugin hot reload keep the selected provider and its models painted
 instead of returning to the provider list. Setting saves also run independently of endpoint
@@ -299,7 +300,7 @@ and removed keys remain in OpenCode's `/connect` credential store until removed 
 | TUI | `/settings-plus` (aliases `/fc-settings`, palette: "opencode_fc_additionals settings", group `opencode_fc_additionals`) | Shared settings surface for `opencode_fc_additionals` and future additions. Currently edits the **Provider request timeout** (5-86400 seconds, default 180; providers with their own `settings.timeout` keep it). |
 | Agent tool | `refresh-models` | Re-discovers every dynamic provider; optional `providerID`. |
 | Agent tool | `add-provider` | Restricted add on already approved origins (see Security model): new-provider adds are credential-free; updates of an existing provider on its same approved origin use its active credential. Accepts `apiStyle` (`"openai"`/`"anthropic"`). Anything else returns `approval_required` without contacting the endpoint. |
-| GUI (OpenCode 2.6.4 Desktop) | `Providers+` panel, `opencode_fc_additionals settings` page, titlebar button, `/providers`, `/settings-plus` | Same provider/model/refresh UI as the TUI, built on the server RPC, plus a **Settings** button for each model (per-chat thinking level, max context, max input, max output), named accounts (add, switch, plus icon-only edit/delete buttons on each account row), icon-only Edit and trash Delete buttons on every provider list row, icon-only Edit provider and Delete provider buttons in the provider detail view's top action row above the accounts and model list (the old bottom Delete provider text button was removed; deleting removes the provider from the list immediately and stale reloads are filtered), a trash delete icon button on each config-defined custom model row (discovered models cannot be deleted), and a per-provider refresh icon button. All edit/delete controls are icon buttons (`edit` / `trash`), not text buttons. The auto refresh switch flips immediately, queues rapid toggles and reverts only on genuine failure. Auto-compact is a small neutral button above the chat composer (`composer.before`) that opens a modal with the per-session threshold and a **Queue** toggle (off by default; on waits for the current turn to finish, off compacts immediately); an empty threshold turns it off, and it is not in Providers+ and not in the Context panel. Shared plugin settings live in **opencode_fc_additionals settings**, which holds the **Provider request timeout** card. Changing a setting keeps the provider open. |
+| GUI (OpenCode 2.6.4 Desktop) | `Providers+` panel, `opencode_fc_additionals settings` page, titlebar button, `/providers`, `/settings-plus` | Same provider/model/refresh UI as the TUI, built on the server RPC, plus an icon-only gear settings button for each model (per-chat thinking level, max input, max output), named accounts (add, switch, plus icon-only edit/delete buttons on each account row), icon-only Edit, trash Delete and gear Open buttons on every provider list row, icon-only Edit provider and Delete provider buttons in the provider detail view's top action row above the accounts and model list (the old bottom Delete provider text button was removed; deleting removes the provider from the list immediately and stale reloads are filtered), a trash delete icon button on each config-defined custom model row (discovered models cannot be deleted), and a per-provider refresh icon button. All row controls are icon buttons (`settings-gear` / `edit` / `trash`), not text buttons. The auto refresh switch flips immediately, queues rapid toggles and reverts only on genuine failure. Auto-compact is a small neutral button above the chat composer (`composer.before`) that opens a modal with the per-session threshold and a **Queue** toggle (off by default; on waits for the current turn to finish, off compacts immediately); an empty threshold turns it off, and it is not in Providers+ and not in the Context panel. Shared plugin settings live in **opencode_fc_additionals settings**, which holds the **Provider request timeout** card. Changing a setting keeps the provider open. |
 | RPC | `@plangto/opencode_fc_additionals_v2` → `status`, `refresh`, `addProvider`, `addModel`, `setAutoRefresh`, `setModelThinking`, `setModelLimit`, `getSessionContext`, `setSessionContext`, `setSessionThinking`, `setSessionAutoCompact`, `getSettings`, `setRequestTimeout`, `addAccount`, `editAccount`, `getAccountKey`, `switchAccount`, `removeAccount`, `removeProvider`, `removeModel`, `updateProvider` | Shared server contract used by the TUI and Desktop GUI (exported from `@plangto/opencode_fc_additionals_v2/rpc`). `status` includes root `requestTimeoutSeconds`, and providers include `modelDetails` (name, `type`, `source` `"custom"`/`"discovered"`, effective limits including `inputLimit`, modalities, tools, reasoning, thinking support and saved preference), `autoRefresh: true` when opted in, and secret-free `accounts` (`id`, `label`, `method`, `active`). `addModel({ providerID, modelIDs, type?, limit? })` accepts the known model types (`chat` default); missing limits default to input `128000` / output `4096`. `getSessionContext` reports `context`, `defaultContext`, `autoCompactAt`, `autoCompactQueue`, `usedTokens` and this session's `thinkingPreferences`; `setSessionAutoCompact({ sessionID, tokens, queue? })` sets/clears (`0`) the threshold and selects queue mode (default `false`, sends without `delivery`). `setSessionThinking({ sessionID, providerID, modelID, enabled, effort? })` saves that chat's thinking choice under `sessionThinking/<sessionID>` and applies it as the session's native variant (`applied`, `persisted` reported). `getSettings` reports `requestTimeoutSeconds`; `setRequestTimeout({ seconds })` saves it (5-86400). `addAccount({ providerID, label, apiKey })` stores and selects an account; `switchAccount({ providerID, accountID })` activates one; `removeAccount({ providerID, accountID })` switches away if needed and removes it from Providers+; `removeProvider({ providerID })` deletes `providers.<id>` from the global config. `removeModel({ providerID, modelID })` deletes a config-defined custom model from `providers.<id>.models` and clears matching model overrides from all matching plugin option entries; discovered, unknown and missing-provider IDs are rejected as `invalid`. `setModelLimit({ providerID, modelID, context?, input?, output? })` saves limit overrides; 0 restores the default. `setModelThinking({ providerID, modelID, enabled, effort? })` saves a model default variant for new chats (kept for compatibility/custom-model defaults; UI pickers use `setSessionThinking`). Settings writes that touch config (`setAutoRefresh`, `setModelThinking`, `setModelLimit`, `setRequestTimeout`) report `persisted: false` when the config does not declare the plugin (session-only). |
 
 In OpenCode 2.x agent tools from plugins are exposed through Code Mode
@@ -355,7 +356,7 @@ credential-bearing setting.
   warning/error. A changed connection triggers fresh discovery without clearing the visible
   models first. Source changes (URL, package, integration) still retire the old source's
   inventory during reconciliation, and `status` stops listing providers that left the config.
-- The last successful discovery per provider is cached under `$XDG_CACHE_HOME` (default `~/.cache`) in `opencode-fc-additionals-v2/inventory.json` (model metadata only; no secrets). On startup it is replayed immediately, so new chats keep their models, and a failed or offline refresh keeps the cached models for the same source.
+- The last successful discovery per provider is cached under `$XDG_CACHE_HOME` (default `~/.cache`) in `opencode-fc-additionals-v2/inventory.json` (model metadata only; no secrets). On startup it is replayed immediately, so new chats keep their models; a warm startup refreshes the endpoint in the background without blocking status or actions (startup endpoint discovery capped at 15s), and a failed or offline refresh keeps the cached models for the same source.
 - Manually added (config-defined) models are never deleted or refreshed by discovery; they keep
   their config IDs, limits and default-thinking choice while discovered inventory changes around
   them.

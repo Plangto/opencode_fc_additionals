@@ -882,6 +882,53 @@ test("settings saves let the next plugin generation reuse cached models; explici
   }
 })
 
+test("warm startup shows cached models immediately and refreshes a slow endpoint in the background", async () => {
+  const directory = await tempDir()
+  const hostOptions = { directory, configProviders: { proxy: { settings: { baseURL: fixture.baseURL } } } }
+  const first = createHost(hostOptions)
+  first.options = {}
+  const cleanupFirst = await plugin.setup(first)
+  try {
+    await settle()
+    await rpc(first).status({})
+    assert.equal(fixture.state.seenAuth.length, 1, "first generation fetched and cached models")
+  } finally {
+    await cleanupFirst()
+  }
+
+  fixture.state.hold = true
+  fixture.state.held = []
+  fixture.state.models = ["fixture-b"]
+  const second = createHost(hostOptions)
+  second.options = {}
+  const cleanupSecond = await plugin.setup(second)
+  try {
+    await until(() => fixture.state.held?.length === 1, 2000, "background startup refresh in flight")
+    await until(() => models(second, "proxy")?.join() === "fixture-a,vendor/gpt-4o", 2000, "cached models injected into the host")
+    const started = Date.now()
+    const fast = await rpc(second).status({ wait: false })
+    const fastProxy = fast.providers.find((p) => p.id === "proxy")
+    assert.equal(fastProxy?.models, 2, "cached models are immediately visible before the refresh settles")
+    assert.deepEqual(fastProxy.modelIDs.sort(), ["fixture-a", "vendor/gpt-4o"])
+    assert.deepEqual(models(second, "proxy"), ["fixture-a", "vendor/gpt-4o"], "host fold also has the cached models")
+    const settled = await rpc(second).status({})
+    assert.ok(Date.now() - started < 5000, "settled status did not wait for the held endpoint")
+    const settledProxy = settled.providers.find((p) => p.id === "proxy")
+    assert.deepEqual(settledProxy.modelIDs.sort(), ["fixture-a", "vendor/gpt-4o"], "cached models stay while the refresh is slow")
+    fixture.state.hold = false
+    const held = fixture.state.held
+    fixture.state.held = []
+    for (const release of held) release()
+    await until(() => models(second, "proxy")?.join() === "fixture-b", 2000, "background refresh applied")
+    assert.equal(fixture.state.seenAuth.length, 2, "warm startup refreshed the endpoint once")
+  } finally {
+    fixture.state.hold = false
+    for (const release of fixture.state.held ?? []) release()
+    fixture.state.held = []
+    await cleanupSecond()
+  }
+})
+
 test("settings RPCs do not wait behind in-flight discovery or a waiting status call", async () => {
   fixture.state.hold = true
   fixture.state.held = []

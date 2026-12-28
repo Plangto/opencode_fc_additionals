@@ -5,6 +5,17 @@ All notable changes to `@plangto/opencode_fc_additionals_v2` are documented here
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [1.7.46] - 2026-12-28
+
+### Changed
+- **GUI icon-only open/settings controls:** provider list row **Open** and model row **Settings** are now icon-only `ui.iconButton` controls using `settings-gear` (ghost, small) with accessible labels (`Open provider <id>`, `Model settings <model>`), keeping their handlers and disabled state.
+- **Cached startup refresh:** providers with a cached inventory refresh their endpoint in the background instead of holding the main queue or settled status; the first settled status waits briefly for fast endpoints, then returns the cached models. Startup endpoint discovery is capped at 15 seconds even when `requestTimeoutSeconds` is larger.
+- README install pin updated to 1.7.46.
+
+### Fixed
+- Warm startups no longer stall status, provider actions or the Desktop GUI behind a dead endpoint's 180-second request timeout, and cached models stay immediately available in both the host model list and `status`.
+- A detached startup result can never overwrite a newer explicit refresh or a provider removed/replaced in the meantime, while credential/config changes that clear attempts still trigger discovery.
+
 ## [1.7.45] - 2026-12-24
 
 ### Added
