@@ -658,7 +658,7 @@ test("GUI model rows have a trash delete button for every model and delete throu
   assert.equal(gui.hasLabel("fixture-a"), false, "deleted discovered model disappears immediately")
   assert.equal(gui.hasLabel("custom-1"), true)
   const refreshButton = gui
-    .walk(gui.tree(), (entry) => entry.kind === "iconButton" && entry.props.label === "Refresh proxy")
+    .walk(gui.tree(), (entry) => entry.kind === "button" && entry.props.text === "Refresh models")
     .at(0)
   assert.ok(refreshButton, "detail view has a refresh button")
   refreshButton.props.onPress()
